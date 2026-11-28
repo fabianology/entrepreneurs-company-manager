@@ -76,8 +76,7 @@ struct FinancialView: View {
     @State private var shareResourceTitle: String = "All Financials"
     @State private var showShareSheet = false
     @State private var poppedCardId: String? = nil
-    @State private var pullingUpCardId: String? = nil
-    @State private var zIndexCardId: String? = nil
+    let onSelectCard: (FinancialCard, WalletCardOrigin?) -> Void
     @State private var paymentLoan: Loan? = nil
     @State private var paymentDraft = LoanPayment(id: UUID(), userId: UUID(), loanId: UUID(), date: Date(), amount: 0.0)
     @State private var showLoanPaymentHUD = false
@@ -287,6 +286,7 @@ struct FinancialView: View {
                                 editableLoanIDs: editableLoanIDs,
                                 canAccessCredentials: canAccessCredentials,
                                 fitsCompactWidth: duoLayout.isStandardIPhone || duoLayout.usesCompactLayout,
+                                onSelectCard: openCard,
                                 onEditInst: { if canEditResource("institution", $0.id) { editingInst = $0 } },
                                 onEditCard: { if canEditResource("card", $0.id) { editingCard = $0 } },
                                 onEditLoan: { if canEditResource("loan", $0.id) { editingLoan = $0 } }
@@ -426,17 +426,18 @@ struct FinancialView: View {
             }
         }
         .frame(maxWidth: .infinity)
+        .clipped()
     }
-    
+
+    private func openCard(_ card: FinancialCard, from origin: WalletCardOrigin? = nil) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onSelectCard(card, origin)
+    }
+
     private func handleDeepLink(id: UUID?, proxy: ScrollViewProxy) {
         guard let id = id else { return }
         if let c = cards.first(where: { $0.id == id }) {
-            poppedCardId = c.id.uuidString
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) {
-                    proxy.scrollTo(c.id, anchor: .center)
-                }
-            }
+            openCard(c)
             vm.deepLinkModelId = nil
         } else if let i = institutions.first(where: { $0.id == id }) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
@@ -465,64 +466,6 @@ struct FinancialView: View {
             || (loan.principalAmount > 0 && loan.remainingBalance <= 0.005)
     }
     
-    private func togglePop(for cardId: String) {
-        if poppedCardId == cardId {
-            // Collapsing the current card
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                pullingUpCardId = cardId
-                poppedCardId = nil
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                if pullingUpCardId == cardId {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                        pullingUpCardId = nil
-                        zIndexCardId = nil
-                    }
-                }
-            }
-        } else {
-            // If another card is popped, collapse it first
-            let oldPoppedId = poppedCardId
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            
-            if let oldId = oldPoppedId {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                    pullingUpCardId = cardId
-                    poppedCardId = nil
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    if pullingUpCardId == cardId {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                            poppedCardId = cardId
-                            zIndexCardId = cardId
-                            pullingUpCardId = nil
-                        }
-                    }
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    if zIndexCardId == oldId {
-                        zIndexCardId = nil
-                    }
-                }
-            } else {
-                // Standard pop open X (no card was popped)
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                    pullingUpCardId = cardId
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    if pullingUpCardId == cardId {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                            poppedCardId = cardId
-                            zIndexCardId = cardId
-                            pullingUpCardId = nil
-                        }
-                    }
-                }
-            }
-        }
-    }
-    
     private func actionButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -541,81 +484,6 @@ struct FinancialView: View {
     }
     
     @ViewBuilder
-    private func walletStackForInstitution(inst: Institution, instCards: [FinancialCard], instLoans: [Loan]) -> some View {
-        let foremostPeekOffset: CGFloat = 20
-        let stackedPeekOffset: CGFloat = 40
-        let cardH: CGFloat = 110
-        let fullCardH: CGFloat = 210
-        
-        ZStack(alignment: .top) {
-            if !instCards.isEmpty {
-                ForEach(Array(instCards.enumerated()), id: \.element.id) { index, card in
-                    let isPopped = poppedCardId == card.id.uuidString
-                    let isPulling = pullingUpCardId == card.id.uuidString
-                    let isFront = zIndexCardId == card.id.uuidString
-                    
-                    let yOffset = isPopped ? 16.0 : (isPulling ? -140.0 : -(foremostPeekOffset + CGFloat(index) * stackedPeekOffset))
-                    let scale = (isPopped || isPulling) ? 1.0 : max(0.88, 1.0 - CGFloat(index) * 0.03)
-                    let rotationAngle: Double = isPopped ? 0 : (isPulling ? -1.0 : -4 - Double(index) * 1.5)
-                    let shadowRadius: CGFloat = (isPopped || isPulling) ? 20 : 4
-                    let shadowOpacity: Double = (isPopped || isPulling) ? 0.5 : 0.15
-                    let zIndex = (isPopped || isFront) ? 25.0 : Double(instCards.count - index)
-                    
-                    FinancialCardVisual(card: card, isPopped: isPopped, canAccessCredentials: canAccessCredentials)
-                        .id(card.id)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: isPopped ? fullCardH : cardH)
-                        .scaleEffect(scale, anchor: .bottom)
-                        .rotation3DEffect(
-                            .degrees(rotationAngle),
-                            axis: (x: 1, y: 0, z: 0),
-                            anchor: .bottom,
-                            perspective: 0.3
-                        )
-                        .offset(y: yOffset)
-                        .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius, y: isPopped ? 12 : 2)
-                        .zIndex(zIndex)
-                        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: poppedCardId)
-                        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: pullingUpCardId)
-                        .onTapGesture {
-                            togglePop(for: card.id.uuidString)
-                        }
-                        .onLongPressGesture {
-                            if canEditResource("card", card.id) { editingCard = card }
-                        }
-                        .highPriorityGesture(
-                            DragGesture(minimumDistance: 10)
-                                .onEnded { value in
-                                    if isPopped && value.translation.height < -10 {
-                                        togglePop(for: card.id.uuidString)
-                                    }
-                                },
-                            including: isPopped ? .gesture : .none
-                        )
-                }
-            }
-            
-            InstitutionCardView(
-                institution: inst,
-                totalMonthlyPayment: instLoans.reduce(0) { $0 + $1.monthlyPayment },
-                cardCount: instCards.count,
-                loanCount: instLoans.count,
-                loans: instLoans,
-                vm: vm,
-                onEdit: { if canEditResource("institution", inst.id) { editingInst = inst } },
-                onEditLoan: { if canEditResource("loan", $0.id) { editingLoan = $0 } },
-                canEdit: canEditResource("institution", inst.id),
-                editableLoanIDs: editableLoanIDs,
-                canAccessCredentials: canAccessCredentials
-            )
-            .id(inst.id)
-            .zIndex(20)
-        }
-        .padding(.top, instCards.isEmpty ? 0 : (foremostPeekOffset + CGFloat(instCards.count - 1) * stackedPeekOffset) + 16)
-        .padding(.bottom, 24)
-    }
-
-    @ViewBuilder
     private func standaloneWalletStack(cards: [FinancialCard]) -> some View {
         let peekOffset: CGFloat = 36
         let fullCardH: CGFloat = 210
@@ -623,59 +491,21 @@ struct FinancialView: View {
         if !cards.isEmpty {
             ZStack(alignment: .bottom) {
                 ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
-                    let isPopped = poppedCardId == card.id.uuidString
-                    let yOffset = isPopped ? 0.0 : -(CGFloat(index) * peekOffset)
-                    let scale = isPopped ? 1.0 : max(0.88, 1.0 - CGFloat(index) * 0.03)
-                    let rotationAngle: Double = isPopped ? 0 : -3 - Double(index) * 1.0
-                    let shadowRadius: CGFloat = isPopped ? 20 : 4
-                    let shadowOpacity: Double = isPopped ? 0.5 : 0.15
-                    
-                    FinancialCardVisual(card: card, isPopped: isPopped, canAccessCredentials: canAccessCredentials)
-                        .id(card.id)
+                    FinancialCardVisual(card: card, isPopped: false, canAccessCredentials: canAccessCredentials)
                         .frame(maxWidth: .infinity)
                         .frame(height: fullCardH)
-                        .scaleEffect(scale, anchor: .bottom)
-                        .rotation3DEffect(
-                            .degrees(rotationAngle),
-                            axis: (x: 1, y: 0, z: 0),
-                            anchor: .bottom,
-                            perspective: 0.3
-                        )
-                        .offset(y: yOffset)
-                        .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius, y: isPopped ? 12 : 2)
-                        .zIndex(isPopped ? 150 : Double(cards.count - index))
-                        .animation(
-                            isPopped
-                                ? .spring(response: 0.55, dampingFraction: 0.78, blendDuration: 0.1)
-                                : .spring(response: 0.4, dampingFraction: 0.82, blendDuration: 0.05),
-                            value: isPopped
-                        )
-                        .animation(
-                            .spring(response: 0.5, dampingFraction: 0.8),
-                            value: poppedCardId
-                        )
-                        .onTapGesture {
-                            if poppedCardId == card.id.uuidString {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                poppedCardId = nil
-                            } else {
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                poppedCardId = card.id.uuidString
-                            }
-                        }
+                        .scaleEffect(max(0.88, 1 - CGFloat(index) * 0.03), anchor: .bottom)
+                        .rotation3DEffect(.degrees(-3 - Double(index)), axis: (x: 1, y: 0, z: 0),
+                                          anchor: .bottom, perspective: 0.3)
+                        .modifier(WalletCardTapSource(id: card.id, exposedHeight: index == 0 ? fullCardH - 120 : peekOffset,
+                                                      hasSlantedLip: index == 0) {
+                            openCard(card, from: $0)
+                        })
                         .onLongPressGesture {
                             if canEditResource("card", card.id) { editingCard = card }
                         }
-                        .highPriorityGesture(
-                            DragGesture(minimumDistance: 10)
-                                .onEnded { value in
-                                    if isPopped && value.translation.height < -10 {
-                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        poppedCardId = nil
-                                    }
-                                },
-                            including: isPopped ? .gesture : .none
-                        )
+                        .offset(y: -CGFloat(index) * peekOffset)
+                        .zIndex(Double(cards.count - index))
                 }
                 
                 // Front Leather Sleeve

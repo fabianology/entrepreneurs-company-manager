@@ -13,6 +13,7 @@ struct EntityHomeView: View {
     let allLoans: [Loan]
     let canEdit: Bool
     let canAccessCredentials: Bool
+    let onSelectFinancialCard: (FinancialCard, WalletCardOrigin?) -> Void
     @Bindable var vm: AppViewModel
 
     // MARK: - Design Tokens
@@ -132,7 +133,8 @@ struct EntityHomeView: View {
                 hideActionBar: true,
                 topContentInset: usesNativeTabs || reservesTabRow ? 12 : nil,
                 canEdit: canEdit,
-                canAccessCredentials: canAccessCredentials
+                canAccessCredentials: canAccessCredentials,
+                onSelectCard: onSelectFinancialCard
             )
             .id("financialSection")
         case .subscriptions:

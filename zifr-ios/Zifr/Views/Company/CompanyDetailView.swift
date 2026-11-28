@@ -592,6 +592,10 @@ struct CompanyDetailView: View {
     @State private var showSubscriptionReport = false
     @State private var showTransactionCenter = false
     @State private var phoneAddReferenceView: UIView?
+    @State private var selectedCardID: UUID?
+    @State private var cardOrigin: WalletCardOrigin?
+    @State private var cardReturn: WalletCardReturn?
+    @State private var walletTop: CGFloat = 0
     @State private var showPhoneAddUnavailable = false
     @State private var showEntityCashFlow = false
     @State private var duoReport: DuoEntityReport?
@@ -623,8 +627,45 @@ struct CompanyDetailView: View {
 
     private var isDuoDevice: Bool { duoLayout.isDuoDevice }
 
-    @ViewBuilder
     var body: some View {
+        let selectedCard = selectedCardID.flatMap { id in cards.first { $0.id == id } }
+        let restingTop = walletTop
+        commandCenterSurface
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { top in
+                if selectedCardID == nil { walletTop = top }
+            }
+            // Hiding the navigation bar changes the safe area. Keep the pocket in place under the card.
+            .visualEffect { content, geometry in
+                content.offset(y: selectedCard == nil ? 0 : restingTop - geometry.frame(in: .global).minY)
+            }
+            .environment(\.presentedWalletCardID, selectedCard?.id)
+            .environment(\.walletCardReturn, cardReturn)
+            .allowsHitTesting(selectedCard == nil)
+            .accessibilityHidden(selectedCard != nil)
+            .overlay {
+                if let selectedCard {
+                    FinancialCardDetailPanel(card: selectedCard, canAccessCredentials: canAccessCompanyCredentials,
+                                             origin: cardOrigin, onReturn: { cardReturn = $0 }) {
+                        selectCard(nil)
+                    }
+                    .id(selectedCard.id)
+                    .toolbar(.hidden, for: .navigationBar, .tabBar)
+                    .transition(.identity)
+                }
+            }
+            .onChange(of: company.id) { selectedCardID = nil }
+            .onChange(of: vm.activeTab) { selectedCardID = nil }
+            .onDisappear { selectedCardID = nil }
+    }
+
+    private func selectCard(_ id: UUID?, from origin: WalletCardOrigin? = nil) {
+        cardReturn = nil
+        if id != nil { cardOrigin = origin }
+        selectedCardID = id
+    }
+
+    @ViewBuilder
+    private var commandCenterSurface: some View {
         if #available(iOS 26.0, *), duoLayout.usesPadSideNavigation {
             companySurface()
                 .safeAreaInset(edge: .trailing, spacing: 8) {
@@ -1457,6 +1498,7 @@ struct CompanyDetailView: View {
             allLoans: allLoans,
             canEdit: canEditCompany,
             canAccessCredentials: canAccessCompanyCredentials,
+            onSelectFinancialCard: { selectCard($0.id, from: $1) },
             vm: vm,
             activeInternalTab: selection,
             usesNativeTabs: isDuoDevice || duoLayout.usesPhoneAndPadGlassNavigation,
