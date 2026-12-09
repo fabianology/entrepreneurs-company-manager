@@ -2,6 +2,10 @@ import SwiftUI
 
 /// Entity identity and section shortcuts on the Dashboard.
 struct CompanyCardView: View {
+    @Environment(MiloomDuoLayoutState.self) private var duoLayout
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var phoneShortcutLabelSize = 9.0
+
     let company: Company
     let institutionsCount: Int?
     let subscriptionsCount: Int?
@@ -14,6 +18,8 @@ struct CompanyCardView: View {
     var isSharedByMe: Bool = false
     var sharedBy: String? = nil
     var usesCompactLayout = false
+    let institutions: [Institution]
+    let onOpenInstitution: (Institution) -> Void
 
     // Tap callbacks
     let onTapSubscriptions: (() -> Void)?
@@ -37,7 +43,9 @@ struct CompanyCardView: View {
         onTapInstitutions: (() -> Void)? = nil,
         onTapDocuments: (() -> Void)? = nil,
         onTapMain: (() -> Void)? = nil,
-        usesCompactLayout: Bool = false
+        usesCompactLayout: Bool = false,
+        institutions: [Institution] = [],
+        onOpenInstitution: @escaping (Institution) -> Void = { _ in }
     ) {
         self.company = company
         self.institutionsCount = institutionsCount
@@ -55,6 +63,8 @@ struct CompanyCardView: View {
         self.onTapDocuments = onTapDocuments
         self.onTapMain = onTapMain
         self.usesCompactLayout = usesCompactLayout
+        self.institutions = institutions
+        self.onOpenInstitution = onOpenInstitution
     }
 
     private var resolvedBrandColor: Color {
@@ -64,71 +74,151 @@ struct CompanyCardView: View {
     var body: some View {
         if usesCompactLayout {
             compactCard
+        } else if duoLayout.isStandardIPhone {
+            phoneCard
         } else {
             standardCard
         }
     }
 
-    private var standardCard: some View {
-        VStack(spacing: 0) {
-            // ── Top Row (Brand Canvas Header) ───────────────────────────
-            HStack(alignment: .center, spacing: 0) {
-                HStack(alignment: .center, spacing: 0) {
-                    // Logo
-                    CompanyAvatar(company: company, size: 48)
-                        .padding(.trailing, 14)
+    private var phoneCard: some View {
+        let shape = RoundedRectangle(cornerRadius: PhoneBentoStyle.panelRadius)
+        return VStack(spacing: PhoneBentoSpacing.item) {
+            standardHeader
+                .padding(.horizontal, PhoneBentoSpacing.tileInset)
+                .frame(minHeight: 63)
+                .background { PhoneDashboardHeaderGlass() }
 
-                    // Name + Structure
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(companyName)
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        
-                        HStack(spacing: 6) {
-                            Text(company.structure)
-                                .font(.system(size: 12, weight: .regular))
-                                .foregroundStyle(Color.white.opacity(0.4))
-                            
-                            if isSharedWithMe {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "person.2.fill")
-                                        .font(.system(size: 9))
-                                    Text(shareRole ?? "Viewer")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .textCase(.uppercase)
-                                        .tracking(0.3)
-                                }
-                                .foregroundStyle(Color(hex: "#818cf8"))
-                            } else if isSharedByMe {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "person.crop.circle.badge.checkmark")
-                                        .font(.system(size: 9))
-                                    Text("Owner")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .textCase(.uppercase)
-                                        .tracking(0.3)
-                                }
-                                .foregroundStyle(Color(hex: "#34d399"))
+            phoneShortcuts
+
+            if !institutions.isEmpty {
+                InstitutionLogoStrip(institutions: institutions, onOpen: onOpenInstitution)
+                    .padding(.vertical, PhoneBentoSpacing.tileInset)
+            }
+        }
+        .padding(PhoneBentoSpacing.panelInset)
+        .modifier(PhoneCommandCenterContentWidth())
+        .background {
+            PhoneReportSectionGlass()
+            Color.clear.contentShape(shape).onTapGesture { onTapMain?() }
+        }
+    }
+
+    @ViewBuilder
+    private var phoneShortcuts: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: 8) { phoneShortcutButtons }
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { phoneShortcutButtons }
+                VStack(spacing: 8) { phoneShortcutButtons }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var phoneShortcutButtons: some View {
+        phoneShortcut(title: "Financials", icon: "dollarsign.bank.building",
+                      count: institutionsCount, action: onTapInstitutions)
+        phoneShortcut(title: "Services", icon: "square.3.layers.3d",
+                      count: subscriptionsCount, action: onTapSubscriptions)
+        phoneShortcut(title: "Vault", icon: EntityHomeTab.documents.icon,
+                      count: docsCount, action: onTapDocuments)
+    }
+
+    private func phoneShortcut(title: String, icon: String, count: Int?, action: (() -> Void)?) -> some View {
+        Button {
+            action?()
+        } label: {
+            VStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: icon)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(PhoneBentoStyle.inactiveReportAmount)
+                    Text(count.map(String.init) ?? "–")
+                        .font(.system(.callout, design: .default, weight: .semibold))
+                        .foregroundStyle(PhoneBentoStyle.inactiveReportAmount)
+                }
+                Text(title.uppercased())
+                    .font(.system(size: phoneShortcutLabelSize, weight: .bold))
+                    .foregroundStyle(Color(hex: "#AFB7B2"))
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(PhoneBentoStyle.inactiveReportTile, in: RoundedRectangle(cornerRadius: 11))
+            .contentShape(RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(.plain)
+        .disabled(action == nil)
+        .accessibilityLabel(Text("\(companyName), \(title)"))
+        .accessibilityValue(count.map(String.init) ?? "Count unavailable")
+    }
+
+    private var standardHeader: some View {
+        HStack(alignment: .center, spacing: 0) {
+            HStack(alignment: .center, spacing: 0) {
+                // Logo
+                CompanyAvatar(company: company, size: duoLayout.isStandardIPhone ? 44 : 48)
+                    .padding(.trailing, 14)
+
+                // Name + Structure
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(companyName)
+                        .font(duoLayout.isStandardIPhone ? .headline : .system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+
+                    HStack(spacing: 6) {
+                        Text(company.structure)
+                            .font(duoLayout.isStandardIPhone ? .caption : .system(size: 12, weight: .regular))
+                            .foregroundStyle(Color.white.opacity(duoLayout.isStandardIPhone ? 0.55 : 0.4))
+
+                        if isSharedWithMe {
+                            HStack(spacing: 3) {
+                                Image(systemName: "person.2.fill")
+                                    .font(.system(size: 9))
+                                Text(shareRole ?? "Viewer")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .textCase(.uppercase)
+                                    .tracking(0.3)
                             }
+                            .foregroundStyle(Color(hex: "#818cf8"))
+                        } else if isSharedByMe {
+                            HStack(spacing: 3) {
+                                Image(systemName: "person.crop.circle.badge.checkmark")
+                                    .font(.system(size: 9))
+                                Text("Owner")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .textCase(.uppercase)
+                                    .tracking(0.3)
+                            }
+                            .foregroundStyle(Color(hex: "#34d399"))
                         }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    onTapMain?()
-                }
-                
-                managementButtons
             }
-            .frame(minHeight: 58)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .background(companyHeaderFill, in: RoundedRectangle(cornerRadius: 16))
-            .padding(.horizontal, 16)
-            .padding(.top, 16)
-            .padding(.bottom, 18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onTapMain?()
+            }
+
+            managementButtons
+        }
+    }
+
+    private var standardCard: some View {
+        VStack(spacing: 0) {
+            standardHeader
+                .frame(minHeight: 58)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(companyHeaderFill, in: RoundedRectangle(cornerRadius: 16))
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 18)
 
             // ── Status Row ───────────────────────────────────────────────
             HStack {

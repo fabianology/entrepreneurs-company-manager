@@ -5,6 +5,81 @@ import enum SwiftUI.DynamicTypeSize
 @testable import Zifr
 
 final class PremiumEngineTests: XCTestCase {
+    func testIPhoneCardSpendingScopesPostedPurchasesToCardAndCurrency() throws {
+        let owner = UUID(), company = UUID()
+        let card = FinancialCard(userId: owner, companyId: company, plaidAccountId: "card-plaid")
+        let bank = Institution(userId: owner, companyId: company, accounts: [
+            InstitutionAccount(id: "card-alias", type: "Credit Card", linkedCardId: card.id.uuidString)
+        ])
+        func charge(_ id: String, _ day: String, _ amount: Double) -> Transaction {
+            var value = Transaction()
+            value.userId = owner
+            value.companyId = company
+            value.accountId = id
+            value.date = day
+            value.name = "Office supply"
+            value.amount = amount
+            return value
+        }
+        let current = charge("card-alias", "2026-12-02", 20)
+        let boundary = charge(card.id.uuidString.lowercased(), "2026-11-26", 3)
+        let previous = charge("card-plaid", "2026-11-25", 10)
+        var pending = current
+        pending.pending = true
+        var payment = current
+        payment.name = "Payment - Thank You"
+        var foreign = current
+        foreign.currency = "EUR"
+        foreign.amount = 100
+        var otherOwner = current
+        otherOwner.userId = UUID()
+        var otherEntity = current
+        otherEntity.companyId = UUID()
+        let unrelated = charge("another-card", "2026-12-02", 500)
+        let refund = charge("card-alias", "2026-12-02", -8)
+        let entries = CardSpendingEntry.posted(for: card, institutions: [bank],
+            transactions: [current, boundary, previous, pending, payment, foreign, otherOwner, otherEntity, unrelated, refund],
+            overrides: [])
+        let now = try XCTUnwrap(SearchText.date("2026-12-02"))
+        let usd = entries.filter { $0.currency == "USD" }
+        let week = CardSpendingPeriod.week.summarize(usd, now: now)
+        XCTAssertEqual(week.total, 23)
+        XCTAssertEqual(week.previous, 10)
+        XCTAssertEqual(week.points.count, 7)
+        XCTAssertEqual(CardSpendingPeriod.day.summarize(usd, now: now).total, 20)
+        XCTAssertEqual(CardSpendingPeriod.all.summarize(usd, now: now).total, 33)
+        XCTAssertEqual(CardSpendingPeriod.week.summarize(entries.filter { $0.currency == "EUR" }, now: now).total, 100)
+        XCTAssertFalse(CardSpendingPeriod.week.summarize([], now: now).hasActivity)
+    }
+
+    func testCardActivityKeepsPendingAndRefundsButLastPaymentRequiresPostedCardCredit() {
+        let owner = UUID(), company = UUID()
+        let card = FinancialCard(userId: owner, companyId: company, plaidAccountId: "studio-card")
+        func entry(_ name: String, _ amount: Double, _ day: String) -> Transaction {
+            var tx = Transaction()
+            tx.userId = owner
+            tx.companyId = company
+            tx.sourceAccountId = "studio-card"
+            tx.date = "2026-12-" + day
+            tx.amount = amount
+            tx.name = name
+            return tx
+        }
+        let paid = entry("Card payment", -200, "05")
+        let purchase = entry("Netflix", 24, "07")
+        let refund = entry("Store return", -19, "08")
+        var pending = entry("Payment received", -300, "09")
+        pending.pending = true
+        var otherCard = entry("Payment received", -450, "10")
+        otherCard.sourceAccountId = "different-card"
+        let records = CardSpendingEntry.activity(for: card, institutions: [],
+            transactions: [paid, purchase, refund, pending, otherCard], overrides: [])
+        XCTAssertEqual(records.map(\.id), [pending.id, refund.id, purchase.id, paid.id])
+        XCTAssertEqual(CardSpendingEntry.lastPayment(in: records)?.id, paid.id)
+        XCTAssertEqual(CardSpendingEntry.posted(records).map(\.amount), [24])
+        XCTAssertNil(CardSpendingEntry.lastPayment(in: Array(records.dropLast())))
+    }
+
     func testReceiptSplitsMonthlyAndYearlyChargesByIndependentServiceType() {
         let owner = UUID(), company = UUID()
         let bill = Subscription(userId: owner, companyId: company, name: "Vehicle", cost: 400, subServices: [
@@ -1611,11 +1686,16 @@ final class PremiumEngineTests: XCTestCase {
         loan.personalFinancePrimary = "LOAN_PAYMENTS"
         var pending = purchase("Pending authorization", 1500)
         pending.pending = true
+        let income = purchase("Income", -5000)
+        var correction = TransactionOverride(userId: owner, transactionId: payment.id)
+        correction.flowOverride = .expense
         let rows = [monitor, payment, loan, purchase("Dinner", 40), desk, pending, laptop,
-                    purchase("Income", -5000), purchase("Old purchase", 3100, "2027-07-01")]
-        let records = TransactionIntelligence.resolveAll(rows, companies: [], institutions: [], cards: [])
+                    income, purchase("Old purchase", 3100, "2027-07-01")]
+        let records = TransactionIntelligence.resolveAll(rows, companies: [], institutions: [], cards: [],
+            overrides: [correction])
         let report = CashFlowInsightEngine.analyze(records: records, anchorDate: utcDate("2027-08-30"))
         XCTAssertEqual(report.largestPurchases.map(\.id), [laptop.id, desk.id, monitor.id])
+        XCTAssertEqual(report.largestTransactions.map(\.id), [income.id, laptop.id, desk.id])
     }
 
     func testCashFlowInsightsReportNoActivityOutsideCurrentWindow() {

@@ -1343,6 +1343,37 @@ final class PortfolioCacheTests: XCTestCase {
             institutions: [bank], cards: [card], loans: [loan], documents: [doc])
     }
 
+    func testInvestmentChartObservationsRemainScopedAndSurviveReopening() async throws {
+        let owner = UUID(), bank = UUID()
+        let store = cache()
+        let start = Calendar.current.startOfDay(for: Date()).addingTimeInterval(3600)
+        let first = InvestmentBalancePoint(date: start, value: 100)
+        let repeated = InvestmentBalancePoint(date: start.addingTimeInterval(60), value: 100)
+        let changed = InvestmentBalancePoint(date: start.addingTimeInterval(120), value: 102)
+        for point in [first, repeated, changed, first] {
+            _ = try await store.investmentHistory(ownerID: owner, institutionID: bank, currency: "USD", observation: point)
+        }
+        let reopened = cache()
+        let history = try await reopened.investmentHistory(ownerID: owner, institutionID: bank, currency: "USD", observation: nil)
+        XCTAssertEqual(history, [first, changed])
+        let account = try await store.investmentHistory(ownerID: owner, institutionID: bank, currency: "USD",
+            accountID: "roth", observation: repeated)
+        let otherAccount = try await reopened.investmentHistory(ownerID: owner, institutionID: bank, currency: "USD",
+            accountID: "brokerage", observation: nil)
+        let institutionTotal = try await reopened.investmentHistory(ownerID: owner, institutionID: bank,
+            currency: "USD", observation: nil)
+        XCTAssertEqual(account, [repeated])
+        XCTAssertTrue(otherAccount.isEmpty)
+        XCTAssertEqual(institutionTotal, history)
+        for (user, institution, currency) in [(UUID(), bank, "USD"), (owner, UUID(), "USD"), (owner, bank, "EUR")] {
+            let other = try await reopened.investmentHistory(ownerID: user, institutionID: institution, currency: currency, observation: nil)
+            XCTAssertTrue(other.isEmpty)
+        }
+        await reopened.remove(for: owner)
+        let cleared = try await reopened.investmentHistory(ownerID: owner, institutionID: bank, currency: "USD", observation: nil)
+        XCTAssertTrue(cleared.isEmpty)
+    }
+
     func testDeviceKeychainKeyCanSaveRestoreAndRemoveSnapshot() async throws {
         // A random fixture account exercises the real device Keychain without
         // reading or modifying an authenticated user's key.

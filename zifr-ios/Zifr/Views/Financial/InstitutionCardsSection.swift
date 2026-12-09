@@ -5,6 +5,7 @@ import SwiftData
 struct InstitutionCardsSection: View {
     @Environment(AppState.self) private var appState
     let cards: [FinancialCard]
+    var phoneRows = false
     var canAdd: Bool = false
     var editableCardIDs: Set<UUID> = []
     let onAdd: () -> Void
@@ -12,6 +13,27 @@ struct InstitutionCardsSection: View {
     let onDelete: (FinancialCard) -> Void
 
     var body: some View {
+        if phoneRows {
+            PhoneInstitutionLinkedRows(items: cards, editableIDs: editableCardIDs,
+                addTitle: "Add card", deleteTitle: "Delete Card", canAdd: canAdd,
+                onAdd: onAdd, onEdit: onEdit, onDelete: onDelete) { card in
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                    Text(card.name.isEmpty ? "Unnamed Card" : card.name).font(PhoneBentoStyle.rowTitle)
+                    Text([card.type, card.last4.flatMap { $0.isEmpty ? nil : "•••• " + $0 }].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    if card.type.lowercased() == "debit" && hasLinkedAccount(for: card) {
+                        Text("Linked to \(linkedAccountText(for: card))").font(.caption)
+                    } else if !(card.paidFrom ?? "").isEmpty {
+                        Text("Paid from \(paidFromWithInstitution(for: card))").font(.caption)
+                    }
+                }
+            }
+        } else {
+            legacySection
+        }
+    }
+
+    private var legacySection: some View {
         ZifrSheetCard(
             title: "CARDS",
             icon: "creditcard",

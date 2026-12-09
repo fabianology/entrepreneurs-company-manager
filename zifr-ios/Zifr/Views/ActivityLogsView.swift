@@ -400,6 +400,7 @@ struct MessageRowView: View {
 private let inboxRowIconTint = Color(hex: "#A8D5B8")
 
 private struct InboxRowActions: ViewModifier {
+    let phoneInboxStyle: Bool
     let isRead: Bool
     let markRead: () -> Void
     let markUnread: () -> Void
@@ -407,8 +408,10 @@ private struct InboxRowActions: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .padding(.horizontal, phoneInboxStyle ? PhoneBentoSpacing.panelInset : 0)
             .modifier(ZifrMessageSwipeModifier(
-                onReadToggle: markRead, onDelete: delete, isRead: isRead, markReadOnly: true
+                onReadToggle: markRead, onDelete: delete, isRead: isRead, markReadOnly: true,
+                phoneInboxStyle: phoneInboxStyle
             ))
             .contextMenu {
                 Button(action: isRead ? markUnread : markRead) {
@@ -870,9 +873,11 @@ struct NotificationInboxView: View {
 
     @Bindable var vm: AppViewModel
     var presentation: Presentation = .sheet
+    var onOpenSharedItems: (() -> Void)? = nil
     let onOpenRoute: (NotificationRoute) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(AppState.self) private var appState
     @Environment(\.timeZone) private var timeZone
     @Environment(\.scenePhase) private var scenePhase
@@ -931,39 +936,63 @@ struct NotificationInboxView: View {
         }
     }
 
+    private var isPhoneSheet: Bool { presentation == .sheet && layout.isStandardIPhone }
+
+    @ViewBuilder
+    private func inboxGroup<Rows: View>(_ title: String? = nil, legacyHeading: Bool = true,
+                                        fullWidthRows: Bool = false, @ViewBuilder rows: () -> Rows) -> some View {
+        if isPhoneSheet {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                if let title { Text(title).phoneSectionHeading() }
+                VStack(alignment: .leading, spacing: 0, content: rows)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, fullWidthRows ? 0 : PhoneBentoSpacing.panelInset)
+                    .padding(.vertical, fullWidthRows ? 0 : PhoneBentoSpacing.label)
+                    .phoneSwipeActionPanel()
+            }
+        } else {
+            if let title, legacyHeading { inboxSectionHeading(title) }
+            rows()
+        }
+    }
+
     @ViewBuilder
     private func inboxSections(_ timeline: InboxTimeline) -> some View {
         switch section {
         case .alerts:
-            if !timeline.reconnect.isEmpty || !timeline.attention.isEmpty {
-                inboxSectionHeading("Needs attention")
-                ForEach(timeline.reconnect) { bank in
-                    bankIssueRow(bank)
+            let hasAttention = !timeline.reconnect.isEmpty || !timeline.attention.isEmpty
+            if hasAttention {
+                inboxGroup("Needs attention", fullWidthRows: true) {
+                    ForEach(timeline.reconnect) { bank in
+                        bankIssueRow(bank)
+                            .padding(.horizontal, isPhoneSheet ? PhoneBentoSpacing.panelInset : 0)
+                    }
+                    alertRows(timeline.attention)
                 }
-                alertRows(timeline.attention)
             }
             if !timeline.upcoming.isEmpty {
-                inboxSectionHeading("Upcoming")
-                alertRows(timeline.upcoming)
+                inboxGroup("Upcoming", fullWidthRows: true) { alertRows(timeline.upcoming) }
             }
             if !timeline.recentAlerts.isEmpty {
-                if !timeline.upcoming.isEmpty || !timeline.reconnect.isEmpty || !timeline.attention.isEmpty {
-                    inboxSectionHeading("Recent")
+                inboxGroup("Recent", legacyHeading: hasAttention || !timeline.upcoming.isEmpty, fullWidthRows: true) {
+                    alertRows(timeline.recentAlerts)
                 }
-                alertRows(timeline.recentAlerts)
             }
             olderMessages(timeline.olderAlerts, rows: alertRows)
         case .invitations:
-            ForEach(timeline.pendingInvites) { invitation in
-                invitationRow(invitation)
+            if !timeline.pendingInvites.isEmpty {
+                inboxGroup("Pending invitations", legacyHeading: false) {
+                    ForEach(timeline.pendingInvites) { invitation in invitationRow(invitation) }
+                }
             }
             if !timeline.recentInvites.isEmpty {
-                inboxSectionHeading("Recent outcomes")
-                invitationOutcomes(timeline.recentInvites)
+                inboxGroup("Recent outcomes") { invitationOutcomes(timeline.recentInvites) }
             }
             olderMessages(timeline.olderInvites, rows: invitationOutcomes)
         case .activity:
-            activityRows(timeline.recentActivity)
+            if !timeline.recentActivity.isEmpty {
+                inboxGroup("Recent activity", legacyHeading: false, fullWidthRows: true) { activityRows(timeline.recentActivity) }
+            }
             olderMessages(timeline.olderActivity, rows: activityRows)
         }
     }
@@ -998,18 +1027,19 @@ struct NotificationInboxView: View {
     ) -> some View {
         if !groups.isEmpty {
             let tab = section
-            InboxOlderMessagesButton(isExpanded: Binding(
-                get: { expandedHistory.contains(tab) },
-                set: { expanded in
-                    if expanded { expandedHistory.insert(tab) }
-                    else { expandedHistory.remove(tab) }
-                }
-            ))
-            .padding(.top, 8)
+            inboxGroup {
+                InboxOlderMessagesButton(isExpanded: Binding(
+                    get: { expandedHistory.contains(tab) },
+                    set: { expanded in
+                        if expanded { expandedHistory.insert(tab) }
+                        else { expandedHistory.remove(tab) }
+                    }
+                ))
+            }
+            .padding(.top, isPhoneSheet ? 0 : 8)
             if expandedHistory.contains(tab) {
                 ForEach(groups) { group in
-                    inboxSectionHeading(group.topic.rawValue)
-                    rows(group.rows)
+                    inboxGroup(group.topic.rawValue, fullWidthRows: tab != .invitations) { rows(group.rows) }
                 }
             }
         }
@@ -1097,6 +1127,11 @@ struct NotificationInboxView: View {
         let unreadCount = unreadCount(for: timeline)
         Group {
             switch presentation {
+            case .sheet where isPhoneSheet:
+                phoneInbox(timeline, unreadCount: unreadCount)
+                    .presentationDragIndicator(.visible)
+                    .presentationBackground(.black)
+                    .accessibilityAction(.escape) { dismiss() }
             case .sheet:
                 reportInbox(timeline, unreadCount: unreadCount)
                     .frame(maxWidth: 580, maxHeight: .infinity, alignment: .top)
@@ -1157,6 +1192,67 @@ struct NotificationInboxView: View {
         }
     }
 
+    private func phoneInbox(_ timeline: InboxTimeline, unreadCount: Int) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
+                HStack(spacing: PhoneBentoSpacing.item) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 38, height: 38)
+                            .background(.black.opacity(0.55), in: Circle())
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Close Inbox")
+                    .keyboardShortcut(.cancelAction)
+
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                        Text("INBOX")
+                            .font(.callout.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityFocused($headingFocused)
+                        Text(inboxCountLabel(unreadCount))
+                            .font(PhoneBentoStyle.rowSubtitle)
+                            .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    }
+                    Spacer(minLength: 0)
+                    inboxActions(unreadCount).accessibilityLabel("Inbox actions")
+                }
+
+                PhoneReportPillPicker(options: InboxSection.allCases, selection: $section) {
+                    Text($0.rawValue)
+                }
+                .accessibilityLabel("Inbox section")
+
+                if let empty = emptySection(timeline) {
+                    VStack(spacing: PhoneBentoSpacing.item) {
+                        Image(systemName: empty.icon)
+                            .font(.title2.weight(.regular))
+                            .foregroundStyle(Color.zifrGold)
+                            .accessibilityHidden(true)
+                        Text(empty.message).font(PhoneBentoStyle.rowTitle)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, PhoneBentoSpacing.section)
+                    .background { PhoneReportSectionGlass() }
+                } else {
+                    LazyVStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
+                        inboxSections(timeline)
+                    }
+                }
+            }
+            .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+            .padding(.vertical, PhoneBentoSpacing.section)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .scrollIndicators(.never)
+        .refreshable { await refreshInbox() }
+    }
+
     private func reportInbox(_ timeline: InboxTimeline, unreadCount: Int) -> some View {
         Group {
             DuoGlassReportBody {
@@ -1193,6 +1289,12 @@ struct NotificationInboxView: View {
 
     private func inboxActions(_ unreadCount: Int) -> some View {
         Menu {
+            if isPhoneSheet, let onOpenSharedItems {
+                Button(action: onOpenSharedItems) {
+                    Label("Shared items", systemImage: "folder")
+                }
+                Divider()
+            }
             if section != .invitations {
                 Button {
                     Task { await markAllRead() }
@@ -1207,7 +1309,7 @@ struct NotificationInboxView: View {
             } label: {
                 Label("Refresh", systemImage: "arrow.clockwise")
             }
-            if presentation == .sheet {
+            if presentation == .sheet && !isPhoneSheet {
                 Divider()
                 Button("Close Inbox") { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -1243,6 +1345,7 @@ struct NotificationInboxView: View {
     private func reportDivider(beforeNext: Bool) -> some View {
         if beforeNext {
             Rectangle().fill(DuoGlassReportStyle.border).frame(height: 1)
+                .padding(.horizontal, isPhoneSheet ? PhoneBentoSpacing.panelInset : 0)
                 .accessibilityHidden(true)
         }
     }
@@ -1289,7 +1392,7 @@ struct NotificationInboxView: View {
             .accessibilityElement(children: .combine)
             .accessibilityValue(log.isRead ? "" : "Unread")
             .modifier(InboxRowActions(
-                isRead: log.isRead,
+                phoneInboxStyle: isPhoneSheet, isRead: log.isRead,
                 markRead: { Task { await setActivityRead(log, read: true) } },
                 markUnread: { Task { await setActivityRead(log, read: false) } },
                 delete: { Task { await deleteActivity(log) } }
@@ -1394,7 +1497,7 @@ struct NotificationInboxView: View {
             .accessibilityHint(expanded ? "Collapses payment details" : "Expands payment details")
             .accessibilityAction { toggle() }
             .modifier(InboxRowActions(
-                isRead: notification.isRead,
+                phoneInboxStyle: isPhoneSheet, isRead: notification.isRead,
                 markRead: { Task { await setNotification(notification, read: true) } },
                 markUnread: { Task { await setNotification(notification, read: false) } },
                 delete: { Task { await deleteNotification(notification) } }
@@ -1405,6 +1508,7 @@ struct NotificationInboxView: View {
                     onOpenRoute(route)
                     if presentation == .sheet { dismiss() }
                 }
+                .padding(.horizontal, isPhoneSheet ? PhoneBentoSpacing.panelInset : 0)
                 .padding(.leading, 40)
                 .padding(.trailing, 13)
                 .padding(.top, 12)
@@ -1447,7 +1551,7 @@ struct NotificationInboxView: View {
             .accessibilityAction { activate() }
 
         return tappableRow.modifier(InboxRowActions(
-            isRead: notification.isRead,
+            phoneInboxStyle: isPhoneSheet, isRead: notification.isRead,
             markRead: { Task { await setNotification(notification, read: true) } },
             markUnread: { Task { await setNotification(notification, read: false) } },
             delete: { Task { await deleteNotification(notification) } }
@@ -1662,6 +1766,7 @@ struct InvitationAcceptanceSheet: View {
     let token: String
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(AppState.self) private var appState
     @State private var invitation: IncomingResourceInvitation?
     @State private var isLoading = true
@@ -1676,73 +1781,10 @@ struct InvitationAcceptanceSheet: View {
                         .tint(Color.zifrGold)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let invitation {
-                    ScrollView {
-                        VStack(spacing: 20) {
-                            ZifrSheetCard(title: "SHARED WITH YOU", icon: "person.2.badge.gearshape") {
-                                VStack(alignment: .leading, spacing: 14) {
-                                    HStack(spacing: 12) {
-                                        ZStack {
-                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                                .fill(Color.zifrGold.opacity(0.13))
-                                            Image(systemName: resourceIcon(invitation.resourceType))
-                                                .font(.system(size: 21, weight: .bold))
-                                                .foregroundStyle(Color.zifrGold)
-                                        }
-                                        .frame(width: 52, height: 52)
-
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(invitation.resourceTitle)
-                                                .font(.system(size: 17, weight: .bold))
-                                                .foregroundStyle(.white)
-                                            Text(invitation.companyTitle)
-                                                .font(.system(size: 12, weight: .semibold))
-                                                .foregroundStyle(Color.white.opacity(0.52))
-                                        }
-                                        Spacer(minLength: 0)
-                                    }
-
-                                    Divider().overlay(Color.white.opacity(0.08))
-
-                                    invitationDetail("INVITED BY", value: invitation.inviterEmail)
-                                    invitationDetail("ACCESS", value: invitation.role)
-                                    invitationDetail("EXPIRES", value: relativeExpiration(invitation.expiresAt))
-                                }
-                            }
-
-                            ZifrSheetCard(title: "BEFORE YOU ACCEPT", icon: "lock.shield") {
-                                Text("Accepting adds this shared resource to your Miloom account. The owner can change or revoke your access later. Vault secrets require a separate encrypted grant in a later phase.")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(Color.white.opacity(0.62))
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-
-                            HStack(spacing: 12) {
-                                Button("Decline", role: .destructive) {
-                                    Task { await respond(accept: false) }
-                                }
-                                .buttonStyle(.bordered)
-                                .tint(.red)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-
-                                Button {
-                                    Task { await respond(accept: true) }
-                                } label: {
-                                    if isResponding {
-                                        ProgressView().tint(.black)
-                                    } else {
-                                        Text("Accept").fontWeight(.semibold)
-                                    }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(Color.zifrGold)
-                                .foregroundStyle(.black)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                            }
-                            .disabled(isResponding)
-                        }
-                        .padding(.horizontal, 20)
-                        .padding(.top, 16)
-                        .padding(.bottom, 40)
+                    if layout.isStandardIPhone {
+                        phoneInvitation(invitation)
+                    } else {
+                        legacyInvitation(invitation)
                     }
                 } else {
                     ContentUnavailableView(
@@ -1752,15 +1794,23 @@ struct InvitationAcceptanceSheet: View {
                     )
                 }
             }
-            .background(Color(hex: "#1C1C1E").ignoresSafeArea())
+            .background {
+                if layout.isStandardIPhone { PhoneReportLightLeak().ignoresSafeArea() }
+                else { Color(hex: "#1C1C1E").ignoresSafeArea() }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color(hex: "#1C1C1E"), for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarBackground(layout.isStandardIPhone ? .hidden : .visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    Text("Invitation")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(Color.zifrGold)
+                    if layout.isStandardIPhone {
+                        Text("INVITATION").font(.callout.weight(.semibold)).foregroundStyle(.white)
+                            .accessibilityAddTraits(.isHeader)
+                    } else {
+                        Text("Invitation")
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(Color.zifrGold)
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
@@ -1768,10 +1818,166 @@ struct InvitationAcceptanceSheet: View {
                 }
             }
         }
+        .preferredColorScheme(layout.isStandardIPhone ? .dark : nil)
         .task { await loadInvitation() }
         .presentationDetents([.fraction(0.72), .large])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(24)
+    }
+
+    private func phoneInvitation(_ invitation: IncomingResourceInvitation) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
+                invitationSection("Shared with you") {
+                    HStack(spacing: PhoneBentoSpacing.tileInset) {
+                        Image(systemName: resourceIcon(invitation.resourceType))
+                            .font(.title3.weight(.medium)).foregroundStyle(Color.miloomGold)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                            Text(invitation.resourceTitle).font(PhoneBentoStyle.detailTitle)
+                            Text(invitation.companyTitle)
+                                .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        }
+                    }
+                    Divider()
+                    phoneDetail("Invited by", value: invitation.inviterEmail)
+                    phoneDetail("Access", value: invitation.role)
+                    phoneDetail("Expires", value: relativeExpiration(invitation.expiresAt))
+                }
+                invitationSection("Before you accept", spacing: PhoneBentoSpacing.item) {
+                    Text(accessSummary(invitation)).font(.subheadline)
+                    Text("Private documents and passwords stay private. The owner can change or revoke your access.")
+                        .font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+                HStack(spacing: PhoneBentoSpacing.item) {
+                    Button(role: .destructive) {
+                        Task { await respond(accept: false) }
+                    } label: {
+                        Text("Decline").frame(maxWidth: .infinity, minHeight: 46)
+                            .background(PhoneBentoStyle.red, in: RoundedRectangle(cornerRadius: 13))
+                    }
+                    Button {
+                        Task { await respond(accept: true) }
+                    } label: {
+                        Group {
+                            if isResponding { ProgressView().tint(.white) }
+                            else { Text("Accept") }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                        .background(PhoneBentoStyle.activeReportTile, in: RoundedRectangle(cornerRadius: 13))
+                    }
+                }
+                .disabled(isResponding)
+                .buttonStyle(.plain)
+                .font(PhoneBentoStyle.rowTitle)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+            .padding(.top, 16)
+            .padding(.bottom, PhoneBentoSpacing.section)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func invitationSection<Content: View>(_ title: LocalizedStringKey, spacing: CGFloat = PhoneBentoSpacing.panelInset,
+                                                 @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+            Text(title).phoneSectionHeading()
+            VStack(alignment: .leading, spacing: spacing, content: content)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(PhoneBentoSpacing.panelInset)
+                .background { PhoneReportSectionGlass() }
+        }
+    }
+
+    private func phoneDetail(_ title: LocalizedStringKey, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: PhoneBentoSpacing.item) {
+            Text(title).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            Spacer(minLength: 0)
+            Text(value).fontWeight(.semibold).multilineTextAlignment(.trailing)
+        }
+        .font(.subheadline)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func accessSummary(_ invitation: IncomingResourceInvitation) -> LocalizedStringKey {
+        let scope = EntitySharingScope(rawValue: invitation.resourceType.lowercased())
+        if scope == .documents && invitation.role.caseInsensitiveCompare("Viewer") == .orderedSame {
+            return "You’ll be able to view current and future shared documents from \(invitation.companyTitle)."
+        }
+        if let scope { return LocalizedStringKey(scope.explanation) }
+        return "Accepting adds this shared resource to your MILOOM account with \(invitation.role) access."
+    }
+
+    private func legacyInvitation(_ invitation: IncomingResourceInvitation) -> some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                ZifrSheetCard(title: "SHARED WITH YOU", icon: "person.2.badge.gearshape") {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(Color.zifrGold.opacity(0.13))
+                                Image(systemName: resourceIcon(invitation.resourceType))
+                                    .font(.system(size: 21, weight: .bold))
+                                    .foregroundStyle(Color.zifrGold)
+                            }
+                            .frame(width: 52, height: 52)
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(invitation.resourceTitle)
+                                    .font(.system(size: 17, weight: .bold))
+                                    .foregroundStyle(.white)
+                                Text(invitation.companyTitle)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(Color.white.opacity(0.52))
+                            }
+                            Spacer(minLength: 0)
+                        }
+
+                        Divider().overlay(Color.white.opacity(0.08))
+
+                        invitationDetail("INVITED BY", value: invitation.inviterEmail)
+                        invitationDetail("ACCESS", value: invitation.role)
+                        invitationDetail("EXPIRES", value: relativeExpiration(invitation.expiresAt))
+                    }
+                }
+
+                ZifrSheetCard(title: "BEFORE YOU ACCEPT", icon: "lock.shield") {
+                    Text("Accepting adds this shared resource to your Miloom account. The owner can change or revoke your access later. Vault secrets require a separate encrypted grant in a later phase.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.white.opacity(0.62))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                HStack(spacing: 12) {
+                    Button("Decline", role: .destructive) {
+                        Task { await respond(accept: false) }
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+
+                    Button {
+                        Task { await respond(accept: true) }
+                    } label: {
+                        if isResponding {
+                            ProgressView().tint(.black)
+                        } else {
+                            Text("Accept").fontWeight(.semibold)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.zifrGold)
+                    .foregroundStyle(.black)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .disabled(isResponding)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 40)
+        }
     }
 
     @ViewBuilder

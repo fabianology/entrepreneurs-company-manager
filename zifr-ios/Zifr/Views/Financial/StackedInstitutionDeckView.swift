@@ -11,20 +11,20 @@ struct StackedInstitutionDeckView: View {
     var editableLoanIDs: Set<UUID> = []
     var canAccessCredentials: Bool = true
     var fitsCompactWidth = false
+    let onSelectCard: (FinancialCard, WalletCardOrigin?) -> Void
     let onEditInst: (Institution) -> Void
     let onEditCard: (FinancialCard) -> Void
     let onEditLoan: (Loan) -> Void
     
     @State private var expandedInstId: UUID? = nil
-    @State private var poppedCardId: String? = nil
-    @State private var pullingUpCardId: String? = nil
-    @State private var zIndexCardId: String? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // Drag tracking for subscription-style pull animation
     @State private var draggingCardId: UUID? = nil
     @State private var dragOffset: CGFloat = 0
     
+    private let frontCardPeek: CGFloat = 52
+    private let stackedCardPeek: CGFloat = 48
     private let dragCommitDistance: CGFloat = 24
     private let projectedDragCommitDistance: CGFloat = 64
     private let maximumDragPreview: CGFloat = 28
@@ -47,7 +47,7 @@ struct StackedInstitutionDeckView: View {
     var body: some View {
         let expandedIndex = institutions.firstIndex { $0.id == expandedInstId }
         let walletCount = expandedIndex.map { associatedCards(for: institutions[$0]).count } ?? 0
-        let walletHeight: CGFloat = walletCount > 0 ? 36 + CGFloat(walletCount - 1) * 40 : 0
+        let walletHeight: CGFloat = walletCount > 0 ? frontCardPeek + CGFloat(walletCount - 1) * stackedCardPeek + 16 : 0
 
         VStack(spacing: 0) {
             ForEach(Array(institutions.enumerated()), id: \.element.id) { index, inst in
@@ -66,7 +66,6 @@ struct StackedInstitutionDeckView: View {
                     setExpandedInstitutionWithoutAnimation(institutionIds[0])
                 }
             } else if institutionIds.count > previousInstitutionIds.count {
-                poppedCardId = nil
                 setExpandedInstitutionWithoutAnimation(nil)
             } else if let expandedInstId, !institutionIds.contains(expandedInstId) {
                 self.expandedInstId = nil
@@ -101,9 +100,7 @@ struct StackedInstitutionDeckView: View {
         let underlap: CGFloat = !showFullCard && !isLast ? nextPeekHeight + 24 : 0
 
         ZStack(alignment: .top) {
-            if isExpanded {
-                cardFanOut(instCards: instCards)
-            }
+            cardFanOut(instCards: isExpanded ? instCards : [], institutionID: inst.id)
             InstitutionCardView(
                 institution: inst,
                 totalMonthlyPayment: instLoans.reduce(0) { $0 + $1.monthlyPayment },
@@ -116,7 +113,6 @@ struct StackedInstitutionDeckView: View {
                 onCollapse: {
                     withAnimation(reduceMotion ? nil : .cardDeckReveal) {
                         expandedInstId = isExpanded ? nil : inst.id
-                        poppedCardId = nil
                     }
                 },
                 onDragChanged: { handleDragChange(value: $0, inst: inst) },
@@ -129,7 +125,6 @@ struct StackedInstitutionDeckView: View {
         .padding(.top, peekHeight)
         .padding(.bottom, isExpanded && !isLast ? 8 : 0)
         .offset(y: dragPreviewOffset(for: index))
-        .zIndex(isExpanded && zIndexCardId != nil ? Double(institutions.count) : Double(index))
     }
 
     private func dragPreviewOffset(for index: Int) -> CGFloat {
@@ -173,20 +168,17 @@ struct StackedInstitutionDeckView: View {
                 // Drag down -> expand card
                 if expandedInstId != inst.id {
                     expandedInstId = inst.id
-                    poppedCardId = nil
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 }
             } else if dy < 0 && (dy < -dragCommitDistance || projectedDy < -projectedDragCommitDistance) {
                 // Drag up -> collapse card
                 if expandedInstId == inst.id {
                     expandedInstId = nil
-                    poppedCardId = nil
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 } else if index > 0 {
                     let aboveInst = institutions[index - 1]
                     if expandedInstId == aboveInst.id {
                         expandedInstId = nil
-                        poppedCardId = nil
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     }
                 }
@@ -209,123 +201,28 @@ struct StackedInstitutionDeckView: View {
     // MARK: - Card Fan-Out
     
     @ViewBuilder
-    private func cardFanOut(instCards: [FinancialCard]) -> some View {
-        let foremostPeekOffset: CGFloat = 20
-        let stackedPeekOffset: CGFloat = 40
+    private func cardFanOut(instCards: [FinancialCard], institutionID: UUID) -> some View {
         let cardH: CGFloat = 110
-        let fullCardH: CGFloat = 210
-        
-        if !instCards.isEmpty {
-            ForEach(Array(instCards.enumerated()), id: \.element.id) { index, card in
-                cardFanItem(card: card, index: index, totalCards: instCards.count,
-                           foremostPeekOffset: foremostPeekOffset, stackedPeekOffset: stackedPeekOffset,
-                           cardH: cardH, fullCardH: fullCardH)
-            }
-        }
-    }
-    
-    @ViewBuilder
-    private func cardFanItem(card: FinancialCard, index: Int, totalCards: Int,
-                             foremostPeekOffset: CGFloat, stackedPeekOffset: CGFloat,
-                             cardH: CGFloat, fullCardH: CGFloat) -> some View {
-        let isPopped = poppedCardId == card.id.uuidString
-        let isPulling = pullingUpCardId == card.id.uuidString
-        let isFront = zIndexCardId == card.id.uuidString
-        
-        let yOffset = isPopped ? 16.0 : (isPulling ? -140.0 : -(foremostPeekOffset + CGFloat(index) * stackedPeekOffset))
-        let scale = (isPopped || isPulling) ? 1.0 : max(0.88, 1.0 - CGFloat(index) * 0.03)
-        let rotationAngle: Double = isPopped ? 0 : (isPulling ? -1.0 : -4 - Double(index) * 1.5)
-        let shadowRadius: CGFloat = (isPopped || isPulling) ? 20 : 4
-        let shadowOpacity: Double = (isPopped || isPulling) ? 0.5 : 0.15
-        let zIndex = (isPopped || isFront) ? 25.0 : Double(totalCards - index)
-        
-        FinancialCardVisual(card: card, isPopped: isPopped, canAccessCredentials: canAccessCredentials)
-            .id(card.id)
-            .frame(height: isPopped ? fullCardH : cardH)
-            .scaleEffect(scale, anchor: .bottom)
-            .rotation3DEffect(
-                .degrees(rotationAngle),
-                axis: (x: 1, y: 0, z: 0),
-                anchor: .bottom,
-                perspective: 0.3
-            )
-            .offset(y: yOffset)
-            .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius, y: isPopped ? 12 : 2)
-            .zIndex(zIndex)
-            .transition(.offset(y: 20).combined(with: .opacity))
-            .animation(.spring(response: 0.4, dampingFraction: 0.8), value: poppedCardId)
-            .animation(.spring(response: 0.4, dampingFraction: 0.8), value: pullingUpCardId)
-            .onTapGesture {
-                togglePop(for: card.id.uuidString)
-            }
-            .onLongPressGesture {
-                if editableCardIDs.contains(card.id) { onEditCard(card) }
-            }
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 10)
-                    .onEnded { value in
-                        if isPopped && value.translation.height < -10 {
-                            togglePop(for: card.id.uuidString)
-                        }
-                    },
-                including: isPopped ? .gesture : .none
-            )
-    }
-    
-    // MARK: - Helpers
-    
-    private func togglePop(for cardId: String) {
-        if poppedCardId == cardId {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                pullingUpCardId = cardId
-                poppedCardId = nil
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                if pullingUpCardId == cardId {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                        pullingUpCardId = nil
-                        zIndexCardId = nil
-                    }
+
+        ForEach(Array(instCards.enumerated()), id: \.element.id) { index, card in
+            let depth = frontCardPeek + CGFloat(index) * stackedCardPeek
+            FinancialCardVisual(card: card, isPopped: false, canAccessCredentials: canAccessCredentials)
+                .frame(height: cardH)
+                .scaleEffect(max(0.88, 1 - CGFloat(index) * 0.03), anchor: .bottom)
+                .rotation3DEffect(.degrees(-4 - Double(index) * 1.5), axis: (x: 1, y: 0, z: 0),
+                                  anchor: .bottom, perspective: 0.3)
+                .contentShape(Rectangle())
+                .modifier(WalletCardTapSource(id: card.id, institutionID: institutionID,
+                                              exposedHeight: index == 0 ? frontCardPeek : stackedCardPeek) {
+                    onSelectCard(card, $0)
+                })
+                .onLongPressGesture {
+                    if editableCardIDs.contains(card.id) { onEditCard(card) }
                 }
-            }
-        } else {
-            let oldPoppedId = poppedCardId
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            
-            if let oldId = oldPoppedId {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                    pullingUpCardId = cardId
-                    poppedCardId = nil
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    if pullingUpCardId == cardId {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                            poppedCardId = cardId
-                            zIndexCardId = cardId
-                            pullingUpCardId = nil
-                        }
-                    }
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    if zIndexCardId == oldId {
-                        zIndexCardId = nil
-                    }
-                }
-            } else {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                    pullingUpCardId = cardId
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    if pullingUpCardId == cardId {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                            poppedCardId = cardId
-                            zIndexCardId = cardId
-                            pullingUpCardId = nil
-                        }
-                    }
-                }
-            }
+                .offset(y: -depth)
+                .shadow(color: .black.opacity(0.15), radius: 4, y: 2)
+                .zIndex(Double(instCards.count - index) / Double(instCards.count + 1))
+                .transition(.offset(y: depth))
         }
     }
 }

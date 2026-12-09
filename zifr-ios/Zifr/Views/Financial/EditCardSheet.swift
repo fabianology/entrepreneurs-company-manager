@@ -8,6 +8,8 @@ struct EditCardSheet: View {
     let institutions: [Institution]
     let cards: [FinancialCard]
     let isNew: Bool
+    var offersCardPlacement = false
+    var allowsEmptyInstitution = false
     var isInstitutionContext: Bool = false
     var customTitle: String? = nil
     @Environment(AppState.self) private var appState
@@ -46,6 +48,15 @@ struct EditCardSheet: View {
             (isNew || resourceCredentialStatus == "not_ready" || resourceCredentialStatus == "legacy")
     }
     
+    @Environment(MiloomDuoLayoutState.self) private var layout
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var showPhonePaymentSettings = false
+    @State private var originalPhoneCard: FinancialCard?
+    @State private var groupUnderBank = false
+    @State private var showPhoneInstitution = false
+    @State private var showPhoneRelationships = false
+    @State private var showPhonePaysFor = false
+    @State private var showPhoneNotes = false
     @State private var showFinancials = false
     @State private var showPaymentPicker = false
     @State private var isNewInstitution: Bool = false
@@ -110,8 +121,18 @@ struct EditCardSheet: View {
         (card.institutionName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var showsCardPlacement: Bool {
+        layout.isStandardIPhone && offersCardPlacement && isNew && !isInstitutionContext
+    }
+
+    private var requiresCardName: Bool {
+        if showsCardPlacement { return !groupUnderBank }
+        return layout.isStandardIPhone && allowsEmptyInstitution && institutionName.isEmpty
+    }
+
     private var canSave: Bool {
-        !institutionName.isEmpty
+        if requiresCardName { return !card.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return allowsEmptyInstitution || !institutionName.isEmpty
     }
 
     private func suggestedInstitutionWebsite(for name: String) -> String {
@@ -196,6 +217,51 @@ struct EditCardSheet: View {
         return "\(simplifiedName).com"
     }
 
+    private var institutionMatches: [Institution] {
+        institutions.filter { ($0.name ?? "").lowercased().contains((card.institutionName ?? "").lowercased()) && ($0.name ?? "").lowercased() != (card.institutionName ?? "").lowercased() }
+    }
+
+    private func updateInstitutionName(_ name: String) {
+        card.institutionName = name
+        instWebsite = suggestedInstitutionWebsite(for: name)
+    }
+
+    private func selectInstitution(_ institution: Institution?) {
+        isNewInstitution = false
+        card.institutionName = institution?.name
+        instWebsite = institution?.loginUrl ?? ""
+        instLogin = institution?.username ?? ""
+        instPass = institution?.password ?? ""
+        instEmail = institution?.email ?? ""
+        instTwoFactor = institution?.twoFactor ?? ""
+        isEditingInstitution = false
+    }
+
+    private func updateCardNumber(_ number: String) {
+        let digits = number.filter { $0.isNumber }
+        if card.cardNumber != digits { card.cardNumber = digits }
+        switch digits.first {
+        case "4": card.network = "Visa"
+        case "5": card.network = "Mastercard"
+        case "3": card.network = "Amex"
+        case "6": card.network = "Discover"
+        default: break
+        }
+        card.last4 = String(digits.suffix(card.network == "Amex" ? 5 : 4))
+    }
+
+    private func updateExpiry(old: String?, new: String?) {
+        var digits = (new ?? "").filter { $0.isNumber }
+        if old?.count == 3, old?.hasSuffix("/") == true, new?.count == 2 {
+            digits = String(digits.prefix(1))
+        }
+        if digits.count > 2 {
+            digits.insert("/", at: digits.index(digits.startIndex, offsetBy: 2))
+        }
+        let expiry = String(digits.prefix(5))
+        if card.expiry != expiry { card.expiry = expiry }
+    }
+
     @ViewBuilder private var institutionDetailsSection: some View {
         if isNewInstitution && card.userId == appState.portfolioUserID {
             VStack(alignment: .leading, spacing: 8) {
@@ -205,28 +271,19 @@ struct EditCardSheet: View {
                     text: Binding(
                         get: { card.institutionName ?? "" },
                         set: { newName in
-                            card.institutionName = newName
-                            instWebsite = suggestedInstitutionWebsite(for: newName)
+                            updateInstitutionName(newName)
                         }
                     )
                 )
                 
-                let matches = institutions.filter { ($0.name ?? "").lowercased().contains((card.institutionName ?? "").lowercased()) && ($0.name ?? "").lowercased() != (card.institutionName ?? "").lowercased() }
                 
-                if !matches.isEmpty && !(card.institutionName ?? "").isEmpty {
+                if !institutionMatches.isEmpty && !(card.institutionName ?? "").isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(matches.prefix(3)) { inst in
+                            ForEach(institutionMatches.prefix(3)) { inst in
                                 Button {
                                     withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
-                                        isNewInstitution = false
-                                        card.institutionName = inst.name
-                                        instWebsite = inst.loginUrl ?? ""
-                                        instLogin = inst.username ?? ""
-                                        instPass = inst.password ?? ""
-                                        instEmail = inst.email ?? ""
-                                        instTwoFactor = inst.twoFactor ?? ""
-                                        isEditingInstitution = false
+                                        selectInstitution(inst)
                                     }
                                 } label: {
                                     Text("Switch to \(inst.name)")
@@ -269,13 +326,7 @@ struct EditCardSheet: View {
                     Menu {
                         ForEach(institutions) { inst in
                             Button(inst.name.isEmpty ? "Unnamed" : inst.name) {
-                                card.institutionName = inst.name
-                                instWebsite = inst.loginUrl ?? ""
-                                instLogin = inst.username ?? ""
-                                instPass = inst.password ?? ""
-                                instEmail = inst.email ?? ""
-                                instTwoFactor = inst.twoFactor ?? ""
-                                isEditingInstitution = false
+                                selectInstitution(inst)
                             }
                         }
                     } label: {
@@ -333,25 +384,7 @@ struct EditCardSheet: View {
                         showCardScanner = true
                     }
                 )
-                .onChange(of: card.cardNumber) { old, new in
-                    let newStr = new ?? ""
-                    let filtered = newStr.filter { $0.isNumber }
-                    if (card.cardNumber ?? "") != filtered { card.cardNumber = filtered }
-                    
-                    if let first = filtered.first {
-                        if first == "4" { card.network = "Visa" }
-                        else if first == "5" { card.network = "Mastercard" }
-                        else if first == "3" { card.network = "Amex" }
-                        else if first == "6" { card.network = "Discover" }
-                    }
-                    
-                    let maxLen = card.network == "Amex" ? 5 : 4
-                    if filtered.count >= maxLen {
-                        card.last4 = String(filtered.suffix(maxLen))
-                    } else {
-                        card.last4 = filtered
-                    }
-                }
+                .onChange(of: card.cardNumber) { _, number in updateCardNumber(number ?? "") }
                 } else {
                     Label {
                         Text("Use Secure Credentials above when available. Access is specific to this resource and device.")
@@ -484,19 +517,7 @@ struct EditCardSheet: View {
             }
             
             ZifrField(label: "EXPIRES", placeholder: "MM/YY", text: Binding(get: { card.expiry ?? "" }, set: { card.expiry = $0 }), keyboardType: .numberPad)
-                .onChange(of: card.expiry) { old, new in
-                    var filtered = (new ?? "").filter { $0.isNumber }
-                    if (old ?? "").count == 3 && (old ?? "").hasSuffix("/") && (new ?? "").count == 2 {
-                        filtered = String(filtered.prefix(1))
-                    }
-                    if filtered.count > 2 {
-                        filtered.insert("/", at: filtered.index(filtered.startIndex, offsetBy: 2))
-                    }
-                    if filtered.count > 5 {
-                        filtered = String(filtered.prefix(5))
-                    }
-                    if (card.expiry ?? "") != filtered { card.expiry = filtered }
-                }
+                .onChange(of: card.expiry, updateExpiry)
         }
     }
 
@@ -621,223 +642,27 @@ struct EditCardSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var phoneSaveEnabled: Bool {
+        canSave && (isNew || originalPhoneCard.map { $0 != card } == true)
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 20) {
-                    SharedItemOverrideBanner(resourceId: card.id, defaultCompanyId: card.companyId)
-
-                    if !isNew {
-                        ResourceConnectionsSection(
-                            reference: ResourceReference(kind: .card, resourceId: card.id)
-                        )
-                        ResourceCredentialAccessCard(
-                            resourceType: "card", resourceID: card.id,
-                            ownerUserID: card.userId,
-                            onStatusChange: { resourceCredentialStatus = $0 }
-                        )
-                    }
-
-                    Group {
-                        if !isInstitutionContext {
-                            ZifrSheetCard(title: "FINANCIAL INSTITUTION", icon: "building.columns") {
-                                institutionSelectorRow
-                            }
-                        }
-
-                        // MARK: - Card Details Card
-                        ZifrSheetCard(title: "CARD DETAILS", icon: "creditcard") {
-                            VStack(spacing: 16) {
-                                row1
-                                row2
-                                if card.type.lowercased() != "debit" {
-                                    row3
-                                    row4
-                                }
-                                row5
-                                paysForRow
-                                
-                                Button(action: {
-                                    showTransactions = true
-                                }) {
-                                    HStack {
-                                        Text("TRANSACTIONS")
-                                            .font(.system(size: 14, weight: .bold))
-                                            .tracking(0.5)
-                                            .foregroundStyle(.white)
-                                        Spacer()
-                                        Image(systemName: "receipt")
-                                            .foregroundStyle(Color.white.opacity(0.4))
-                                    }
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 14)
-                                    .background(Color(hex: "#2C2C2E"))
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.06), lineWidth: 1))
-                                }
-                                .buttonStyle(PremiumButtonStyle())
-                                .padding(.top, 4)
-                            }
-                        }
-
-                        // MARK: - Financial Details Card
-                        ZifrSheetCard(title: "FINANCIALS", icon: "chart.line.uptrend.xyaxis") {
-                            VStack(spacing: 12) {
-                                HStack(spacing: 12) {
-                                    moneyField(label: "BALANCE", value: Binding(get: { card.balance }, set: { card.balance = $0 }))
-                                    if card.type == "Credit" {
-                                        moneyField(label: "CREDIT LIMIT", value: Binding(get: { card.limit }, set: { card.limit = $0 }))
-                                    } else {
-                                        Color.clear.frame(maxWidth: .infinity)
-                                    }
-                                }
-
-                                HStack(spacing: 12) {
-                                    moneyField(label: "MO. PAYMENT", value: Binding(get: { card.moPayment }, set: { card.moPayment = $0 }))
-                                    Color.clear.frame(maxWidth: .infinity)
-                                }
-
-                                if card.type == "Credit" {
-                                    HStack(spacing: 12) {
-                                        aprField(label: "APR%", value: $card.apr)
-                                            .frame(maxWidth: .infinity)
-                                        
-                                        aprField(label: "PROMO APR%", value: $card.promoApr)
-                                            .frame(maxWidth: .infinity)
-                                        
-                                        datePicker(label: "ENDS", selection: Binding(get: { card.promoEnds ?? Date() }, set: { card.promoEnds = $0 }))
-                                    }
-                                }
-                            }
-                        }
-
-                        // MARK: - Notes Card
-                        ZifrSheetCard(title: "NOTES", icon: "note.text") {
-                            VStack(alignment: .leading, spacing: 6) {
-                                TextField("Add notes...", text: Binding(get: { card.notes ?? "" }, set: { card.notes = $0 }), axis: .vertical)
-                                    .lineLimit(3...6)
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(.white)
-                                    .padding(14)
-                                    .background(Color(hex: "#2C2C2E"))
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.06), lineWidth: 1))
-                            }
-                        }
-
-                        // MARK: - Actions Card
-                        if !isNew {
-                            if canManageSharing {
-                                ZifrSheetCard(title: "ACTIONS", icon: "slider.horizontal.3") {
-                                    VStack(spacing: 12) {
-                                        // Share Card
-                                        Button {
-                                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                            showShareSheet = true
-                                        } label: {
-                                            VStack(spacing: 4) {
-                                                HStack(spacing: 6) {
-                                                    Image(systemName: "person.crop.circle.badge.plus")
-                                                    Text("Share Card")
-                                                }
-                                                .font(.system(size: 13, weight: .semibold))
-                                                Text("Generate a share link for collaborators")
-                                                    .font(.system(size: 10, weight: .regular))
-                                                    .foregroundStyle(Color.white.opacity(0.6))
-                                            }
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 10)
-                                        }
-                                        .buttonStyle(MiloomSecondaryButtonStyle())
-                                    }
-                                }
-
-                            }
-                            // ── Unencapsulated Bottom Delete Button ─────
-                            Button(role: .destructive) {
-                                UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-                                showDeleteConfirm = true
-                            } label: {
-                                HStack {
-                                    Spacer()
-                                    Image(systemName: "trash")
-                                    Text("Delete \(card.name.isEmpty ? "Card" : card.name)")
-                                    Spacer()
-                                }
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.red)
-                                .padding(.vertical, 14)
-                                .background(Color.white.opacity(0.05))
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                            }
-                            .buttonStyle(.plain)
-                            .confirmationDialog("Delete Card?", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
-                                Button("Delete Card", role: .destructive) {
-                                    let instNameStr = card.institutionName ?? ""
-                                    vm.deleteCard(card, appState: appState)
-                                    
-                                    let remainingCards = cards.filter { ($0.institutionName ?? "").lowercased() == instNameStr.lowercased() && $0.id != card.id }
-                                    if let orphanedInst = institutions.first(where: { $0.name.lowercased() == instNameStr.lowercased() }) {
-                                        if orphanedInst.userId == appState.portfolioUserID && remainingCards.isEmpty && orphanedInst.accounts.isEmpty {
-                                            institutionToDelete = orphanedInst
-                                            
-                                            // Slight delay so the first sheet closes cleanly before showing second
-                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                                                showDeleteInstitutionConfirm = true
-                                            }
-                                        } else {
-                                            dismiss()
-                                        }
-                                    } else {
-                                        dismiss()
-                                    }
-                                }
-                                Button("Cancel", role: .cancel) {}
-                            }
-                            .alert("Delete Empty Institution?", isPresented: $showDeleteInstitutionConfirm) {
-                                Button("Yes, Delete", role: .destructive) {
-                                    if let inst = institutionToDelete, inst.userId == appState.portfolioUserID {
-                                        vm.deleteInstitution(inst, appState: appState)
-                                    }
-                                    dismiss()
-                                }
-                                Button("No, Keep Institution", role: .cancel) {
-                                    dismiss()
-                                }
-                            } message: {
-                                Text("This was the last item for \(institutionToDelete?.name ?? "this institution"). Do you want to delete the institution profile too?")
-                            }
-                        }
-                    } // End Group
-                    .disabled(isViewer)
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 16)
-                .padding(.bottom, 40)
+            Group {
+                if layout.isStandardIPhone { phoneEditor } else { legacyEditor }
             }
-            .scrollDismissesKeyboard(.interactively)
-            .background(Color(hex: "#1C1C1E"))
             .disabled(isSaving)
             .sheet(isPresented: $showCardScanner) {
                 CardScannerView { result in
                     if let number = result.cardNumber {
-                        card.cardNumber = number
-                        let filtered = number.filter { $0.isNumber }
-                        if let first = filtered.first {
-                            if first == "4" { card.network = "Visa" }
-                            else if first == "5" { card.network = "Mastercard" }
-                            else if first == "3" { card.network = "Amex" }
-                            else if first == "6" { card.network = "Discover" }
-                        }
-                        let maxLen = card.network == "Amex" ? 5 : 4
-                        if filtered.count >= maxLen {
-                            card.last4 = String(filtered.suffix(maxLen))
-                        } else {
-                            card.last4 = filtered
-                        }
+                        updateCardNumber(number)
                     }
                     if let expiry = result.expiry {
-                        card.expiry = expiry
+                        if layout.isStandardIPhone, let slash = expiry.firstIndex(of: "/") {
+                            card.expiry = String(expiry[...slash]) + String(expiry.suffix(2))
+                        } else {
+                            card.expiry = expiry
+                        }
                     }
                     if let holder = result.cardHolder {
                         card.cardHolder = holder
@@ -857,56 +682,18 @@ struct EditCardSheet: View {
                                 )
             }
             .onAppear {
+                if layout.isStandardIPhone {
+                    guard originalPhoneCard == nil else { return }
+                    originalPhoneCard = card
+                }
                 if card.userId != appState.portfolioUserID {
                     isNewInstitution = false
                 } else if isNew {
-                    isNewInstitution = institutions.isEmpty
+                    isNewInstitution = !showsCardPlacement && institutions.isEmpty
                 } else {
                     isNewInstitution = (card.institutionName ?? "").isEmpty || !institutions.contains(where: { $0.name.lowercased() == (card.institutionName ?? "").lowercased() })
                 }
                 if snapshot == nil { snapshot = currentSnapshot }
-            }
-            .navigationTitle(customTitle ?? (isNew ? "New Card" : card.name))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Text(customTitle ?? (isNew ? "New Card" : card.name))
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(Color(hex: "#C1AA78"))
-                }
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        // Never DELETE a draft, including after an uncertain save.
-                        dismiss()
-                    }
-                    .disabled(isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if !isViewer {
-                        Button(isSaving ? "Saving…" : "Save") {
-                            guard !isSaving else { return }
-                            isSaving = true
-                            card.institutionName = institutionName
-                            Task { @MainActor in
-                                defer { isSaving = false }
-                                do {
-                                    if try await saveInstitutionData() { institutionChangeSaved = true }
-                                    try await vm.saveCardConfirmed(card, appState: appState)
-                                    dismiss()
-                                } catch {
-                                    var message = ResourceSaveFailure.message(for: error, resource: "card")
-                                    if institutionChangeSaved {
-                                        message += " Institution changes that were already confirmed remain saved."
-                                    }
-                                    saveError = message
-                                }
-                            }
-                        }
-                        .fontWeight(.semibold)
-                        .tint(canSave && isDirty ? .green : nil)
-                        .disabled(!canSave || isSaving)
-                    }
-                }
             }
             .interactiveDismissDisabled(isNew || isSaving)
             .alert("Card Not Saved", isPresented: Binding(
@@ -926,13 +713,564 @@ struct EditCardSheet: View {
                         currentMethodId: nil,
                         companyId: card.companyId,
                         institutions: institutions,
-                        cards: cards
+                        cards: cards,
+                        sourceName: card.name
                     ) { _, name in
                         card.paidFrom = name
                     }
                 }
             }
         }
+    }
+
+    private func saveCard() {
+        guard canSave, !isSaving else { return }
+        isSaving = true
+        let standalone = showsCardPlacement && !groupUnderBank
+        var draft = card
+        draft.institutionName = standalone || institutionName.isEmpty ? nil : institutionName
+        Task { @MainActor in
+            defer { isSaving = false }
+            do {
+                if !standalone, try await saveInstitutionData() { institutionChangeSaved = true }
+                try await vm.saveCardConfirmed(draft, appState: appState)
+                dismiss()
+            } catch {
+                var message = ResourceSaveFailure.message(for: error, resource: "card")
+                if institutionChangeSaved {
+                    message += " Institution changes that were already confirmed remain saved."
+                }
+                saveError = message
+            }
+        }
+    }
+
+    private var legacyEditor: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                SharedItemOverrideBanner(resourceId: card.id, defaultCompanyId: card.companyId)
+
+                if !isNew {
+                    ResourceConnectionsSection(
+                        reference: ResourceReference(kind: .card, resourceId: card.id)
+                    )
+                    ResourceCredentialAccessCard(
+                        resourceType: "card", resourceID: card.id,
+                        ownerUserID: card.userId,
+                        onStatusChange: { resourceCredentialStatus = $0 }
+                    )
+                }
+
+                Group {
+                    if !isInstitutionContext {
+                        ZifrSheetCard(title: "FINANCIAL INSTITUTION", icon: "building.columns") {
+                            institutionSelectorRow
+                        }
+                    }
+
+                    // MARK: - Card Details Card
+                    ZifrSheetCard(title: "CARD DETAILS", icon: "creditcard") {
+                        VStack(spacing: 16) {
+                            row1
+                            row2
+                            if card.type.lowercased() != "debit" {
+                                row3
+                                row4
+                            }
+                            row5
+                            paysForRow
+
+                            Button(action: {
+                                showTransactions = true
+                            }) {
+                                HStack {
+                                    Text("TRANSACTIONS")
+                                        .font(.system(size: 14, weight: .bold))
+                                        .tracking(0.5)
+                                        .foregroundStyle(.white)
+                                    Spacer()
+                                    Image(systemName: "receipt")
+                                        .foregroundStyle(Color.white.opacity(0.4))
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 14)
+                                .background(Color(hex: "#2C2C2E"))
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.06), lineWidth: 1))
+                            }
+                            .buttonStyle(PremiumButtonStyle())
+                            .padding(.top, 4)
+                        }
+                    }
+
+                    // MARK: - Financial Details Card
+                    ZifrSheetCard(title: "FINANCIALS", icon: "chart.line.uptrend.xyaxis") {
+                        VStack(spacing: 12) {
+                            HStack(spacing: 12) {
+                                moneyField(label: "BALANCE", value: Binding(get: { card.balance }, set: { card.balance = $0 }))
+                                if card.type == "Credit" {
+                                    moneyField(label: "CREDIT LIMIT", value: Binding(get: { card.limit }, set: { card.limit = $0 }))
+                                } else {
+                                    Color.clear.frame(maxWidth: .infinity)
+                                }
+                            }
+
+                            HStack(spacing: 12) {
+                                moneyField(label: "MO. PAYMENT", value: Binding(get: { card.moPayment }, set: { card.moPayment = $0 }))
+                                Color.clear.frame(maxWidth: .infinity)
+                            }
+
+                            if card.type == "Credit" {
+                                HStack(spacing: 12) {
+                                    aprField(label: "APR%", value: $card.apr)
+                                        .frame(maxWidth: .infinity)
+
+                                    aprField(label: "PROMO APR%", value: $card.promoApr)
+                                        .frame(maxWidth: .infinity)
+
+                                    datePicker(label: "ENDS", selection: Binding(get: { card.promoEnds ?? Date() }, set: { card.promoEnds = $0 }))
+                                }
+                            }
+                        }
+                    }
+
+                    // MARK: - Notes Card
+                    ZifrSheetCard(title: "NOTES", icon: "note.text") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            TextField("Add notes...", text: Binding(get: { card.notes ?? "" }, set: { card.notes = $0 }), axis: .vertical)
+                                .lineLimit(3...6)
+                                .font(.system(size: 14))
+                                .foregroundStyle(.white)
+                                .padding(14)
+                                .background(Color(hex: "#2C2C2E"))
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.06), lineWidth: 1))
+                        }
+                    }
+
+                    // MARK: - Actions Card
+                    if !isNew {
+                        if canManageSharing {
+                            ZifrSheetCard(title: "ACTIONS", icon: "slider.horizontal.3") {
+                                VStack(spacing: 12) {
+                                    // Share Card
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        showShareSheet = true
+                                    } label: {
+                                        VStack(spacing: 4) {
+                                            HStack(spacing: 6) {
+                                                Image(systemName: "person.crop.circle.badge.plus")
+                                                Text("Share Card")
+                                            }
+                                            .font(.system(size: 13, weight: .semibold))
+                                            Text("Generate a share link for collaborators")
+                                                .font(.system(size: 10, weight: .regular))
+                                                .foregroundStyle(Color.white.opacity(0.6))
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                    }
+                                    .buttonStyle(MiloomSecondaryButtonStyle())
+                                }
+                            }
+
+                        }
+                        // ── Unencapsulated Bottom Delete Button ─────
+                        deleteButton
+                    }
+                } // End Group
+                .disabled(isViewer)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 40)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Color(hex: "#1C1C1E"))
+        .navigationTitle(customTitle ?? (isNew ? "New Card" : card.name))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text(customTitle ?? (isNew ? "New Card" : card.name))
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(Color(hex: "#C1AA78"))
+            }
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") {
+                    // Never DELETE a draft, including after an uncertain save.
+                    dismiss()
+                }
+                .disabled(isSaving)
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                if !isViewer {
+                    Button(isSaving ? "Saving…" : "Save", action: saveCard)
+                        .fontWeight(.semibold)
+                        .tint(canSave && isDirty ? .green : nil)
+                        .disabled(!canSave || isSaving)
+                }
+            }
+        }
+    }
+
+    private var deleteButton: some View {
+        Button(role: .destructive) {
+            UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+            showDeleteConfirm = true
+        } label: {
+            if layout.isStandardIPhone {
+                HStack {
+                    Text("Delete card")
+                    Spacer()
+                    Image(systemName: "trash")
+                }
+                .foregroundStyle(PhoneBentoStyle.red)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            } else {
+                HStack {
+                    Spacer()
+                    Image(systemName: "trash")
+                    Text("Delete \(card.name.isEmpty ? "Card" : card.name)")
+                    Spacer()
+                }
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.red)
+                .padding(.vertical, 14)
+                .background(Color.white.opacity(0.05))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+            }
+        }
+        .buttonStyle(.plain)
+        .confirmationDialog("Delete Card?", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+            Button("Delete Card", role: .destructive) {
+                let instNameStr = card.institutionName ?? ""
+                vm.deleteCard(card, appState: appState)
+
+                let remainingCards = cards.filter { ($0.institutionName ?? "").lowercased() == instNameStr.lowercased() && $0.id != card.id }
+                if let orphanedInst = institutions.first(where: { $0.name.lowercased() == instNameStr.lowercased() }) {
+                    if orphanedInst.userId == appState.portfolioUserID && remainingCards.isEmpty && orphanedInst.accounts.isEmpty {
+                        institutionToDelete = orphanedInst
+
+                        // Slight delay so the first sheet closes cleanly before showing second
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            showDeleteInstitutionConfirm = true
+                        }
+                    } else {
+                        dismiss()
+                    }
+                } else {
+                    dismiss()
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Delete Empty Institution?", isPresented: $showDeleteInstitutionConfirm) {
+            Button("Yes, Delete", role: .destructive) {
+                if let inst = institutionToDelete, inst.userId == appState.portfolioUserID {
+                    vm.deleteInstitution(inst, appState: appState)
+                }
+                dismiss()
+            }
+            Button("No, Keep Institution", role: .cancel) {
+                dismiss()
+            }
+        } message: {
+            Text("This was the last item for \(institutionToDelete?.name ?? "this institution"). Do you want to delete the institution profile too?")
+        }
+    }
+
+    private var phoneEditor: some View {
+        PhoneReviewSheet(title: customTitle.map { LocalizedStringKey($0) } ?? (isNew ? "New Card" : "Edit Card"),
+                         subtitle: isNew ? appState.companies.first { $0.id == card.companyId }?.name : originalPhoneCard?.name) {
+            HStack(spacing: 6) {
+                Button("Cancel") { dismiss() }
+                    .buttonStyle(PhoneReviewButtonStyle(compact: true))
+                if !isViewer {
+                    Button(action: saveCard) {
+                        Text(isSaving ? "Saving…" : "Save")
+                            .font(PhoneBentoStyle.rowTitle)
+                            .padding(.horizontal, 14).frame(minHeight: 34)
+                            .background(phoneSaveEnabled ? Color.zifrBG : Color.white.opacity(0.10), in: Capsule())
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).disabled(!phoneSaveEnabled)
+                }
+            }
+        } content: {
+            SharedItemOverrideBanner(resourceId: card.id, defaultCompanyId: card.companyId)
+            Group {
+                if isNew && !isInstitutionContext { phoneInstitution }
+                phoneCardDetails
+                if !isNew && !isInstitutionContext { phoneInstitution }
+                if card.type.lowercased() != "debit" {
+                    phoneDisclosure("Payment settings", expanded: $showPhonePaymentSettings) {
+                        Toggle("Autopay", isOn: autoPayBinding).tint(.zifrBG)
+                        PhoneReviewField("Paid on") {
+                            Picker("Paid on", selection: paidOnBinding) {
+                                ForEach(1...31, id: \.self) { Text(ordinal($0)).tag($0) }
+                            }.labelsHidden()
+                        }
+                        PhoneReviewField("Paid from") {
+                            Button { showPaymentPicker = true } label: {
+                                HStack {
+                                    Text((card.paidFrom ?? "").isEmpty ? "None" : paidFromWithInstitution)
+                                    Spacer()
+                                    Image(systemName: "chevron.forward").foregroundStyle(.secondary)
+                                }.frame(minHeight: 44).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+                phoneDisclosure("Financials", expanded: $showFinancials) {
+                    phonePair {
+                        phoneValue("Balance", value: $card.balance, unit: "$")
+                        if card.type == "Credit" { phoneValue("Credit limit", value: $card.limit, unit: "$") }
+                    }
+                    phoneValue(card.type.caseInsensitiveCompare("Credit") == .orderedSame ? "Minimum payment" : "Monthly payment",
+                               value: $card.moPayment, unit: "$")
+                    if card.type == "Credit" {
+                        phonePair {
+                            phoneValue("APR", value: $card.apr, unit: "%")
+                            phoneValue("Promo APR", value: $card.promoApr, unit: "%")
+                        }
+                        PhoneReviewField("Promotion ends") {
+                            DatePicker("Promotion ends", selection: Binding(get: { card.promoEnds ?? Date() }, set: { card.promoEnds = $0 }), displayedComponents: .date)
+                                .labelsHidden()
+                        }
+                    }
+                }
+            }
+            .disabled(isViewer)
+            if !isNew {
+                ResourceCredentialAccessCard(
+                    resourceType: "card", resourceID: card.id, ownerUserID: card.userId,
+                    usesPhoneDisclosure: true, onStatusChange: { resourceCredentialStatus = $0 }
+                )
+                phoneDisclosure("Relationships", expanded: $showPhoneRelationships) {
+                    ResourceConnectionsSection(reference: ResourceReference(kind: .card, resourceId: card.id))
+                }
+            }
+            Group {
+                if isNew {
+                    phoneNotes
+                    PhoneReviewPanel(title: Text("Pays for")) { phoneServices }
+                } else {
+                    phoneDisclosure("Pays for", expanded: $showPhonePaysFor) { phoneServices }
+                }
+                Button { showTransactions = true } label: {
+                    HStack {
+                        Text("Transactions").font(PhoneBentoStyle.rowTitle)
+                        Spacer()
+                        Image(systemName: "chevron.forward").foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, PhoneBentoSpacing.panelInset).frame(minHeight: 48)
+                    .background { PhoneReportSectionGlass() }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if !isNew {
+                    phoneNotes
+                    PhoneReviewPanel(title: Text("Actions")) {
+                        if canManageSharing {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                showShareSheet = true
+                            } label: {
+                                HStack {
+                                    Text("Share card")
+                                    Spacer()
+                                    Image(systemName: "square.and.arrow.up")
+                                }.frame(minHeight: 44).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                            Divider()
+                        }
+                        deleteButton
+                    }
+                }
+            }
+            .disabled(isViewer)
+        }
+    }
+
+    private var phoneNotes: some View {
+        phoneDisclosure("Notes", expanded: $showPhoneNotes) {
+            PhoneReviewField {
+                TextField("Add notes…", text: Binding(get: { card.notes ?? "" }, set: { card.notes = $0 }), axis: .vertical)
+                    .lineLimit(3...6).accessibilityLabel("Card notes")
+            }
+        }
+    }
+
+    @ViewBuilder private var phoneServices: some View {
+        if paysForServices.isEmpty {
+            Text("No linked services").font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+        } else {
+            ForEach(Array(paysForServices.enumerated()), id: \.offset) { _, service in
+                LabeledContent(service.name, value: "\(service.cost.currencyString)/mo")
+            }
+        }
+    }
+
+    @ViewBuilder private var phoneInstitution: some View {
+        if showsCardPlacement {
+            PhoneReviewPanel(title: Text("Where should this card appear?")) {
+                PhoneReportPillPicker(options: [false, true], selection: $groupUnderBank) {
+                    Text($0 ? "Select existing" : "Keep standalone")
+                }
+                Text(groupUnderBank
+                     ? "Appears with the cards at the bank you choose."
+                     : "Appears as a standalone card, with no institution attached.")
+                    .font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                if groupUnderBank {
+                    phoneBankMenu
+                    if isNewInstitution { phoneInstitutionName }
+                }
+            }
+        } else if isNew {
+            PhoneReviewPanel(title: Text("Financial institution")) { phoneInstitutionFields }
+        } else {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                Text("Financial institution").phoneSectionHeading()
+                phoneDisclosure(LocalizedStringKey(institutionName.isEmpty ? "Select institution…" : institutionName), expanded: $showPhoneInstitution) {
+                    phoneInstitutionFields
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var phoneInstitutionFields: some View {
+        if !institutions.isEmpty && card.userId == appState.portfolioUserID {
+            PhoneReportPillPicker(options: [false, true], selection: Binding(get: { isNewInstitution }, set: { new in
+                guard new != isNewInstitution else { return }
+                selectInstitution(nil)
+                isNewInstitution = new
+            })) { Text($0 ? "Create new" : "Select existing") }
+        }
+        if isNewInstitution && card.userId == appState.portfolioUserID {
+            phoneInstitutionName
+        } else {
+            phoneBankMenu
+            if card.userId != appState.portfolioUserID {
+                Text("Choose an existing institution to save this card. Manage institutions separately from the Financial tab if you have access.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var phoneInstitutionName: some View {
+        PhoneReviewField("Institution name") {
+            TextField("e.g. Chase Bank", text: Binding(get: { card.institutionName ?? "" }, set: { updateInstitutionName($0) }))
+                .accessibilityLabel("Institution name")
+        }
+        if !institutionName.isEmpty {
+            ForEach(institutionMatches.prefix(3)) { inst in
+                Button("Switch to \(inst.name)") { selectInstitution(inst) }
+                    .buttonStyle(PhoneReviewButtonStyle(compact: true))
+            }
+        }
+    }
+
+    private var phoneBankMenu: some View {
+        PhoneReviewField(showsCardPlacement ? "Financial institution" : nil) {
+            Menu {
+                ForEach(institutions) { inst in
+                    Button(inst.name.isEmpty ? "Unnamed" : inst.name) { selectInstitution(inst) }
+                }
+                if showsCardPlacement && card.userId == appState.portfolioUserID {
+                    Divider()
+                    Button("Create new institution…") {
+                        selectInstitution(nil)
+                        isNewInstitution = true
+                    }
+                }
+            } label: {
+                HStack {
+                    Text(showsCardPlacement && isNewInstitution ? "Create new institution…" : (institutionName.isEmpty ? "Select institution…" : institutionName))
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down").foregroundStyle(.secondary)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.accessibilityLabel("Financial institution").accessibilityValue(institutionName)
+        }
+    }
+
+    private var phoneCardDetails: some View {
+        PhoneReviewPanel(title: Text("Card details")) {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.tileInset) {
+                PhoneReviewField(requiresCardName ? "Card nickname (required)" : "Card nickname") {
+                    TextField("e.g. Sapphire", text: $card.name).accessibilityLabel("Card nickname")
+                }
+                PhoneReviewField("Name on card") {
+                    TextField("Jane Doe", text: Binding(get: { card.cardHolder ?? "" }, set: { card.cardHolder = $0 }))
+                        .textContentType(.name).accessibilityLabel("Name on card")
+                }
+                if canAccessCredentials {
+                    PhoneReviewField("Card number") {
+                        HStack {
+                            TextField("0000 0000 0000 0000", text: Binding(get: { card.cardNumber ?? "" }, set: { updateCardNumber($0) }))
+                                .keyboardType(.numberPad).accessibilityLabel("Card number")
+                            Button { showCardScanner = true } label: {
+                                Image(systemName: "camera").foregroundStyle(Color.miloomGold)
+                                    .frame(width: 44, height: 44)
+                            }.buttonStyle(.plain).accessibilityLabel("Scan card")
+                        }
+                    }
+                } else if isNew {
+                    Text("Use Secure Credentials above when available. Access is specific to this resource and device.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if isNew && hasLinkedAccount { linkedToRow }
+                phonePair {
+                    phonePicker("Type", value: $card.type, options: FinancialCard.types)
+                    phonePicker("Network", value: $card.network, options: FinancialCard.networks)
+                }
+                phonePair {
+                    phonePicker("Role", value: $card.cardHolderType, options: ["Mine", "Assigned"])
+                    PhoneReviewField("Expiration") {
+                        TextField("MM/YY", text: Binding(get: { card.expiry ?? "" }, set: { updateExpiry(old: card.expiry, new: $0) }))
+                            .keyboardType(.numberPad).accessibilityLabel("Expiration")
+                    }
+                }
+                if !isNew && hasLinkedAccount {
+                    LabeledContent("Linked to", value: linkedAccountText)
+                        .font(.subheadline)
+                }
+            }
+        }
+    }
+
+    private func phoneValue(_ title: LocalizedStringKey, value: Binding<Double>, unit: String) -> some View {
+        PhoneReviewField(title) {
+            HStack {
+                if unit == "$" { Text(unit).foregroundStyle(.secondary) }
+                DoubleField(placeholder: "0.00", value: value).accessibilityLabel(Text(title))
+                if unit == "%" { Text(unit).foregroundStyle(.secondary) }
+            }
+        }
+    }
+
+    private func phonePicker(_ title: LocalizedStringKey, value: Binding<String>, options: [String]) -> some View {
+        PhoneReviewField(title) {
+            Picker(title, selection: value) {
+                ForEach(options, id: \.self) { Text($0).tag($0) }
+            }.labelsHidden().tint(.white)
+        }
+    }
+
+    private func phonePair<C: View>(@ViewBuilder content: () -> C) -> some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: PhoneBentoSpacing.item)) : AnyLayout(HStackLayout(alignment: .top, spacing: PhoneBentoSpacing.item))
+        return layout { content() }
+    }
+
+    private func phoneDisclosure<C: View>(_ title: LocalizedStringKey, expanded: Binding<Bool>, @ViewBuilder content: @escaping () -> C) -> some View {
+        DisclosureGroup(isExpanded: expanded) {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.tileInset) { content() }
+                .padding(.top, PhoneBentoSpacing.item)
+        } label: {
+            Text(title).font(PhoneBentoStyle.rowTitle)
+        }
+        .tint(.white)
+        .padding(PhoneBentoSpacing.panelInset)
+        .background { PhoneReportSectionGlass() }
     }
 
     private func datePicker(label: String, selection: Binding<Date>) -> some View {

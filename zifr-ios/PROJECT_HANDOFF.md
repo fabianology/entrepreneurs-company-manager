@@ -11,6 +11,10 @@ Snapshot reviewed on 2026-08-24 at commit `0ef7405c`.
 - Prior development described the product as a dark, high-density workspace for entrepreneurs managing companies or entities, financial accounts, subscriptions, and documents. Confirm product or roadmap changes with the owner rather than treating this description as a requirement.
 - The established interface uses dark surfaces, glass/material effects, compact typography, pill-shaped active controls, and haptic feedback. Reuse the existing tokens and components before introducing new visual patterns.
 
+## Standard iPhone v3 mockups
+
+Use the repository [MILOOM v3 iPhone design guide](../DESIGN.md) for mockups and implementation. It contains the shared typography, spacing, colors, materials, controls, and horizontal row actions, with links to the approved Figma specimens and SwiftUI definitions.
+
 ## Verified architecture
 
 - The app targets iOS 17 and uses Swift 5.9 settings.

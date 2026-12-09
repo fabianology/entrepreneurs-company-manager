@@ -6,6 +6,8 @@ struct EditProfileView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AuthViewModel.self) private var authVM
     
+    @Environment(MiloomDuoLayoutState.self) private var duoLayout
+
     @Binding var userEmail: String
     
     @State private var newEmail: String = ""
@@ -14,7 +16,141 @@ struct EditProfileView: View {
     @State private var isLoading: Bool = false
     @State private var errorMessage: String? = nil
     
+    private var canSaveEmail: Bool {
+        !newEmail.isEmpty && newEmail != userEmail && !isLoading
+    }
+
     var body: some View {
+        Group {
+            if duoLayout.isStandardIPhone { phoneEditor }
+            else { legacyEditor }
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
+        .presentationBackground(Color(hex: "#1C1C1E"))
+        .onChange(of: selectedItem) { _, newItem in
+            Task {
+                if let data = try? await newItem?.loadTransferable(type: Data.self),
+                   let uiImage = UIImage(data: data) {
+                    selectedImage = Image(uiImage: uiImage)
+                    await uploadPhoto(data: data)
+                }
+            }
+        }
+        .onAppear {
+            newEmail = userEmail
+        }
+    }
+
+    private var phoneEditor: some View {
+        ZStack {
+            PhoneReportLightLeak().ignoresSafeArea()
+            VStack(spacing: 0) {
+                HStack {
+                    Text("EDIT PROFILE")
+                        .font(.callout.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button("Done") { dismiss() }
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 17)
+                        .frame(minHeight: 44)
+                        .background(.white.opacity(0.08), in: Capsule())
+                        .disabled(isLoading)
+                }
+                .padding(.top, 12)
+                .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+
+                ScrollView {
+                    VStack(spacing: PhoneBentoSpacing.section) {
+                        phoneSection("Profile photo") {
+                            PhotosPicker(selection: $selectedItem, matching: .images) {
+                                HStack(spacing: PhoneBentoSpacing.tileInset) {
+                                    profileImageContent
+                                        .frame(width: 60, height: 60)
+                                        .clipShape(RoundedRectangle(cornerRadius: 15))
+                                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                                        Text(userEmail)
+                                            .font(.headline).lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+                                        Text("Change photo")
+                                            .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                                    }
+                                    Spacer(minLength: 4)
+                                    if isLoading {
+                                        ProgressView().tint(.white)
+                                    } else {
+                                        Image(systemName: "pencil").foregroundStyle(PhoneBentoStyle.secondaryInk)
+                                    }
+                                }
+                                .padding(PhoneBentoSpacing.panelInset)
+                                .background { PhoneDashboardHeaderGlass() }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isLoading)
+                            .accessibilityLabel("Change photo")
+                            .accessibilityValue(userEmail)
+                        }
+
+                        phoneSection("Account email") {
+                            VStack(alignment: .leading, spacing: PhoneBentoSpacing.tileInset) {
+                                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                                    Text("Email address").font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                                    TextField("name@example.com", text: $newEmail)
+                                        .keyboardType(.emailAddress)
+                                        .textContentType(.emailAddress)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                        .accessibilityLabel("Email address")
+                                        .padding(.horizontal, PhoneBentoSpacing.tileInset)
+                                        .frame(minHeight: 48)
+                                        .background(PhoneBentoStyle.financialTile, in: RoundedRectangle(cornerRadius: 12))
+                                        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.07)) }
+                                }
+                                Button {
+                                    Task { await saveEmail() }
+                                } label: {
+                                    HStack(spacing: PhoneBentoSpacing.item) {
+                                        if isLoading { ProgressView().tint(.white) }
+                                        Text(isLoading ? "Saving…" : "Save Changes")
+                                            .font(PhoneBentoStyle.rowTitle)
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: 46)
+                                    .foregroundStyle(canSaveEmail ? Color.white : PhoneBentoStyle.secondaryInk)
+                                    .background(canSaveEmail ? PhoneBentoStyle.activeReportTile : PhoneBentoStyle.inactiveReportTile.opacity(0.72),
+                                                in: RoundedRectangle(cornerRadius: 12))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!canSaveEmail)
+                                if let errorMessage {
+                                    Text(errorMessage).font(.footnote).foregroundStyle(.red)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+                    .padding(.top, 18)
+                    .padding(.bottom, PhoneBentoSpacing.section)
+                }
+                .scrollIndicators(.hidden)
+            }
+            .foregroundStyle(.white)
+        }
+    }
+
+    private func phoneSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+            Text(title).phoneSectionHeading()
+            content()
+                .padding(PhoneBentoSpacing.panelInset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background { PhoneReportSectionGlass() }
+        }
+    }
+
+    private var legacyEditor: some View {
         NavigationStack {
             ZStack {
                 Color(hex: "#1C1C1E").ignoresSafeArea()
@@ -73,15 +209,7 @@ struct EditProfileView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .onChange(of: selectedItem) { _, newItem in
-                                Task {
-                                    if let data = try? await newItem?.loadTransferable(type: Data.self),
-                                       let uiImage = UIImage(data: data) {
-                                        selectedImage = Image(uiImage: uiImage)
-                                        await uploadPhoto(data: data)
-                                    }
-                                }
-                            }
+
                         }
 
                         ZifrSheetCard(title: "ACCOUNT EMAIL") {
@@ -110,7 +238,7 @@ struct EditProfileView: View {
                                     .frame(height: 48)
                                 }
                                 .buttonStyle(MiloomPrimaryButtonStyle())
-                                .disabled(newEmail == userEmail || newEmail.isEmpty || isLoading)
+                                .disabled(!canSaveEmail)
                                 .opacity(newEmail == userEmail || newEmail.isEmpty ? 0.5 : 1)
 
                                 if let errorMessage {
@@ -145,13 +273,6 @@ struct EditProfileView: View {
                 }
             }
         }
-        .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
-        .presentationCornerRadius(24)
-        .presentationBackground(Color(hex: "#1C1C1E"))
-        .onAppear {
-            newEmail = userEmail
-        }
     }
 
     @ViewBuilder
@@ -185,12 +306,13 @@ struct EditProfileView: View {
 
     private var profilePhotoPlaceholder: some View {
         ZStack {
-            Color.zifrTabBarFill.opacity(0.70)
+            if duoLayout.isStandardIPhone { Color.white.opacity(0.14) }
+            else { Color.zifrTabBarFill.opacity(0.70) }
             Image(systemName: "person.crop.circle.fill")
                 .resizable()
                 .scaledToFit()
-                .frame(width: 82, height: 82)
-                .foregroundStyle(Color.white.opacity(0.18))
+                .frame(width: duoLayout.isStandardIPhone ? 33 : 82, height: duoLayout.isStandardIPhone ? 33 : 82)
+                .foregroundStyle(.white.opacity(duoLayout.isStandardIPhone ? 0.83 : 0.18))
         }
     }
     private func saveEmail() async {

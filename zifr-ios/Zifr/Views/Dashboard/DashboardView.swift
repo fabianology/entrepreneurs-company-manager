@@ -18,6 +18,7 @@ struct DashboardView: View {
     @State private var phoneActionTab: AppViewModel.PhoneTab?
     @State private var showAddCompany = false
     @State private var showSharedWithMe = false
+    @State private var openSharedItemsAfterInbox = false
     @State private var editingCompany: Company?
     @State private var companyToDelete: Company?
     @State private var companyToShare: Company?
@@ -54,6 +55,9 @@ struct DashboardView: View {
     private let bottomControlInset: CGFloat = 12
     private let dashboardHeaderHeight: CGFloat = 52
     private let dashboardHeaderInsets = EdgeInsets(top: 3, leading: 0, bottom: 7, trailing: 0)
+    #if DEBUG
+    @State private var pendingAdminLaunch = ProcessInfo.processInfo.arguments.contains("-miloomOpenAdmin")
+    #endif
     @State private var adminCenterY: CGFloat?
     @State private var footerCenterY: CGFloat?
     
@@ -92,6 +96,7 @@ struct DashboardView: View {
                 NavigationStack(path: $vm.path) {
                     portfolioPresentedPanels(portfolioDestinations(dashboardWithToolbar))
                 }
+                .id(duoLayout.isStandardIPhone ? vm.phoneReportRevision : [:])
             }
         }
         .onChange(of: duoLayout.usesPhoneTabs, initial: true) { _, enabled in
@@ -118,6 +123,9 @@ struct DashboardView: View {
             phoneTabs
         } else {
             phoneStack(for: .dashboard) { dashboardWithToolbar }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if usesDashboardCommandBar && !showSharedWithMe { dashboardCommandBar }
+                }
         }
     }
 
@@ -165,6 +173,7 @@ struct DashboardView: View {
                             ProgressView("Loading entities…")
                         }
                     }
+                    .id(vm.phoneReportRevision[section, default: 0])
                 }
             }
             Tab("Add", systemImage: "plus", value: AppViewModel.PhoneTab.add, role: phoneAddRole) {
@@ -259,41 +268,9 @@ struct DashboardView: View {
                     showPortraitBriefing = false
                     dismissPortraitInbox()
                 }
-        } else if #available(iOS 26.0, *), duoLayout.usesPhoneTabs {
+        } else if duoLayout.isStandardIPhone {
             dashboardSurface
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            presentBriefing(source: "dashboard_header_receipt")
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "receipt")
-                                    .accessibilityHidden(true)
-                                Text("Briefing")
-                            }
-                            .font(.subheadline.weight(.semibold))
-                        }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button(action: openDashboardInbox) {
-                            dashboardInboxLabel
-                        }
-                        .badge(appState.unreadNotificationCount)
-                    }
-                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            dashboardSharingChoices
-                        } label: {
-                            Label("Add entity", systemImage: "plus")
-                        } primaryAction: {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            requestAddCompany()
-                        }
-                    }
-                }
+                .toolbar(.hidden, for: .navigationBar)
         } else if #available(iOS 26.0, *), duoLayout.usesPhoneAndPadGlassNavigation {
             dashboardSurface
                 .navigationBarTitleDisplayMode(.inline)
@@ -760,18 +737,28 @@ struct DashboardView: View {
     private var dashboardSurface: some View {
             ZStack(alignment: .top) {
                 if !duoLayout.usesStackedPortraitLayout {
-                    Color.zifrBG.ignoresSafeArea()
+                    if duoLayout.isStandardIPhone {
+                        PhoneReportLightLeak().ignoresSafeArea()
+                    } else {
+                        Color.zifrBG.ignoresSafeArea()
+                    }
                 }
 
                 VStack(spacing: 0) {
-                    if !duoLayout.usesPhoneAndPadGlassNavigation && !usesDuoLandscapeDashboard && !duoLayout.usesStackedPortraitLayout {
+                    if duoLayout.isStandardIPhone {
+                        phoneDashboardHeader
+                    } else if !duoLayout.usesPhoneAndPadGlassNavigation && !usesDuoLandscapeDashboard && !duoLayout.usesStackedPortraitLayout {
                         dashboardHeader
                     }
                     portfolioPanels
                 }
                 .safeAreaInset(edge: .bottom, spacing: duoLayout.usesStackedPortraitLayout ? 0 : nil) {
-                    if #available(iOS 26.0, *), duoLayout.usesPhoneTabs {
-                        phoneDashboardControls
+                    if duoLayout.isStandardIPhone {
+                        if !usesDashboardCommandBar {
+                            phoneDashboardControls
+                        } else if !duoLayout.usesPhoneTabs {
+                            dashboardCommandBar
+                        }
                     } else if !duoLayout.usesPadSideNavigation && !usesDuoLandscapeDashboard && !duoLayout.usesStackedPortraitLayout {
                         dashboardBottomControls
                     }
@@ -910,19 +897,199 @@ struct DashboardView: View {
         return abs(adjustment) <= 44 ? adjustment : 0
     }
 
-    @available(iOS 26.0, *)
-    private var phoneDashboardControls: some View {
-        HStack(spacing: 10) {
-            dashboardAdminControl
-                .labelStyle(.iconOnly)
-                .buttonStyle(.glass(.clear.tint(Color.zifrBG.opacity(0.45))))
-                .buttonBorderShape(.circle)
-                .controlSize(.large)
-            dashboardSearchButton
-            dashboardAssistantButton
+    private var phoneDashboardHeader: some View {
+        VStack(spacing: 20) {
+            Image("miloom_dashboard_wordmark")
+                .renderingMode(.original)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 202, height: 32)
+                .accessibilityLabel("MILOOM")
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity)
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 20) { phoneDashboardHeaderActions }
+                VStack(spacing: 8) { phoneDashboardHeaderActions }
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color(hex: "#F3F1E8"))
         }
         .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
-        .padding(.bottom, bottomControlInset)
+        .padding(.top, 6)
+        .padding(.bottom, 20)
+    }
+
+    @ViewBuilder
+    private var phoneDashboardHeaderActions: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            presentBriefing(source: "dashboard_header_receipt")
+        } label: {
+            phoneHeaderLabel("Briefing", symbol: "receipt")
+        }
+        .accessibilityHint("Opens the personal or business monthly briefing")
+
+        Button(action: openDashboardInbox) {
+            phoneHeaderLabel("Inbox", symbol: StackedDashboardTab.inbox.icon)
+                .overlay(alignment: .topTrailing) {
+                    if appState.unreadNotificationCount > 0 {
+                        Text(appState.unreadNotificationCount > 99 ? "99+" : "\(appState.unreadNotificationCount)")
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 5)
+                            .frame(minWidth: 22, minHeight: 22)
+                            .background(PhoneBentoStyle.red, in: Capsule())
+                            .offset(x: -3, y: -7)
+                            .accessibilityHidden(true)
+                    }
+                }
+        }
+        .accessibilityValue(appState.unreadNotificationCount == 0
+            ? "No unread alerts"
+            : "\(appState.unreadNotificationCount) unread alerts")
+    }
+
+    private func phoneHeaderLabel(_ title: LocalizedStringKey, symbol: String) -> some View {
+        Label(title, systemImage: symbol)
+            .font(.subheadline.weight(.semibold))
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(minWidth: 132, minHeight: 44)
+            .background(PhoneBentoStyle.inactiveReportTile, in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var usesDashboardCommandBar: Bool {
+        duoLayout.isStandardIPhone && !onboardingState.isTutorialActive && !onboardingState.isSpotlightingAssistant
+    }
+
+    @ViewBuilder
+    private var dashboardCommandBar: some View {
+        if vm.path.isEmpty && !showSharedWithMe {
+            HStack(spacing: PhoneBentoSpacing.label) {
+                HStack(spacing: 0) {
+                    Button(action: openDashboardAdmin) {
+                        Image(systemName: "person.crop.circle")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Admin settings")
+                    Spacer(minLength: 0)
+                    Button(action: openDashboardSearch) {
+                        Image(systemName: "magnifyingglass")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Search")
+                }
+                .frame(maxWidth: .infinity)
+                Button(action: openDashboardAssistant) {
+                    HStack(spacing: PhoneBentoSpacing.item) {
+                        Image(systemName: "sparkles")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(Color.miloomGold)
+                            .accessibilityHidden(true)
+                        Text("Assistant")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
+                    .padding(.horizontal, 18)
+                    .frame(minHeight: 44)
+                    .overlay { DashboardAssistantOutline().allowsHitTesting(false).accessibilityHidden(true) }
+                    .contentShape(Capsule())
+                }
+                .layoutPriority(1)
+                .accessibilityHint("Opens Gemini Live")
+                phoneDashboardAddMenu
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .font(.system(size: 20, weight: .medium))
+            .foregroundStyle(Color(white: 0.62))
+            .buttonStyle(.plain)
+            .padding(.horizontal, 12)
+            .padding(.top, 3)
+            .background(Color.black.ignoresSafeArea(edges: .bottom))
+        } else {
+            PhoneCommandBar(vm: vm, selected: nil, companyID: nil,
+                           onReport: { tab in
+                               guard let company = phoneCompany else { requestAddCompany(); return }
+                               showSharedWithMe = false
+                               vm.activeTab = tab
+                               vm.touchCompany(company, appState: appState)
+                               vm.openCompany(company, replacingPath: true)
+                           }, onSearch: openDashboardSearch, onAssistant: openDashboardAssistant,
+                           onAllEntities: { showSharedWithMe = false; vm.returnToDashboard() }) {
+                phoneDashboardAddMenu
+            }
+        }
+    }
+
+    private var phoneDashboardAddMenu: some View {
+        Menu {
+            if duoLayout.usesPhoneTabs {
+                dashboardSharingChoices
+            } else {
+                legacyDashboardSharingChoices
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 18, weight: .medium))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        } primaryAction: {
+            requestAddCompany()
+        }
+        .accessibilityLabel("Add entity")
+    }
+
+    private var phoneDashboardControls: some View {
+        HStack(spacing: 10) {
+            Button(action: openDashboardAdmin) {
+                phoneFooterIcon("Admin settings", symbol: "person.crop.circle")
+            }
+            Button(action: openDashboardSearch) {
+                Label("Search", systemImage: "magnifyingglass")
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                    .padding(.horizontal, 14)
+                    .frame(maxWidth: .infinity, minHeight: 45, alignment: .leading)
+                    .modifier(PhoneDashboardGlass(shape: Capsule()))
+            }
+            .background { tutorialControlFrame($tutorialSearchFrame) }
+
+            Button(action: openDashboardAssistant) {
+                phoneFooterIcon("Open Gemini Live", symbol: "sparkle")
+            }
+            .accessibilityHint("Starts a voice conversation with Miloom")
+            .spotlightTarget(isActive: onboardingState.isSpotlightingAssistant)
+            .background { tutorialControlFrame($tutorialAssistantFrame) }
+
+            Menu {
+                if duoLayout.usesPhoneTabs {
+                    dashboardSharingChoices
+                } else {
+                    legacyDashboardSharingChoices
+                }
+            } label: {
+                phoneFooterIcon("Add entity", symbol: "plus")
+            } primaryAction: {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                requestAddCompany()
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color(hex: "#F3F1E8"))
+        .padding(.horizontal, 10)
+        .padding(.bottom, 4)
+    }
+
+    private func phoneFooterIcon(_ title: LocalizedStringKey, symbol: String) -> some View {
+        Label(title, systemImage: symbol)
+            .labelStyle(.iconOnly)
+            .font(.system(size: 19, weight: .semibold))
+            .frame(width: 45, height: 45)
+            .modifier(PhoneDashboardGlass(shape: Circle()))
     }
 
     private var dashboardBottomControlsRow: some View {
@@ -1001,30 +1168,37 @@ struct DashboardView: View {
         .accessibilityLabel("Admin settings")
     }
 
+    private func openDashboardSearch() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        vm.showSearch = true
+    }
+
+    private func openDashboardAssistant() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        showAssistant = true
+    }
+
+    @ViewBuilder
+    private func tutorialControlFrame(_ frame: Binding<CGRect>) -> some View {
+        if onboardingState.isTutorialActive {
+            GeometryReader { geometry in
+                Color.clear
+                    .onChange(of: geometry.frame(in: .global), initial: true) { _, next in
+                        frame.wrappedValue = next
+                    }
+            }
+        }
+    }
+
     private var dashboardSearchButton: some View {
-        MiloomFooterButton(borderShape: .capsule) {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            vm.showSearch = true
-        } label: {
+        MiloomFooterButton(borderShape: .capsule, action: openDashboardSearch) {
             Label("Search", systemImage: "magnifyingglass")
                 .frame(maxWidth: .infinity, alignment: .leading)
         } legacyLabel: {
             dashboardSearchPill
         }
         .accessibilityLabel("Search")
-        .background(
-            Group {
-                if onboardingState.isTutorialActive {
-                    GeometryReader { geo in
-                        Color.clear.onAppear {
-                            tutorialSearchFrame = geo.frame(in: .global)
-                        }.onChange(of: geo.frame(in: .global)) { _, f in
-                            tutorialSearchFrame = f
-                        }
-                    }
-                }
-            }
-        )
+        .background { tutorialControlFrame($tutorialSearchFrame) }
     }
 
     private var dashboardSearchPill: some View {
@@ -1060,10 +1234,7 @@ struct DashboardView: View {
     }
 
     private var dashboardAssistantButton: some View {
-        MiloomFooterButton(borderShape: .circle) {
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            showAssistant = true
-        } label: {
+        MiloomFooterButton(borderShape: .circle, action: openDashboardAssistant) {
             Label("Open Gemini Live", systemImage: "sparkle")
                 .labelStyle(.iconOnly)
         } legacyLabel: {
@@ -1074,19 +1245,7 @@ struct DashboardView: View {
         .accessibilityLabel("Open Gemini Live")
         .accessibilityHint("Starts a voice conversation with Miloom")
         .spotlightTarget(isActive: onboardingState.isSpotlightingAssistant)
-        .background(
-            Group {
-                if onboardingState.isTutorialActive {
-                    GeometryReader { geo in
-                        Color.clear.onAppear {
-                            tutorialAssistantFrame = geo.frame(in: .global)
-                        }.onChange(of: geo.frame(in: .global)) { _, f in
-                            tutorialAssistantFrame = f
-                        }
-                    }
-                }
-            }
-        )
+        .background { tutorialControlFrame($tutorialAssistantFrame) }
     }
 
     private func portfolioDestinations<Content: View>(_ content: Content, includesShared: Bool = true) -> some View {
@@ -1108,11 +1267,14 @@ struct DashboardView: View {
                 if route == .adminSettings {
                     AdminSettingsView(vm: vm)
                         .toolbar(duoLayout.usesPhoneTabs ? .hidden : .automatic, for: .tabBar)
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            if usesDashboardCommandBar && !duoLayout.usesPhoneTabs { dashboardCommandBar }
+                        }
                 }
             }
             .navigationDestination(isPresented: includesShared ? $showSharedWithMe : .constant(false)) {
-                if let uid = currentUserId {
-                    SharedWithMeView(vm: vm, currentUserId: uid)
+                if currentUserId != nil {
+                    SharedWithMeView()
                         .toolbar(duoLayout.usesPhoneTabs ? .hidden : .automatic, for: .tabBar)
                 }
             }
@@ -1132,6 +1294,13 @@ struct DashboardView: View {
         content
             .onAppear {
                 onboardingState.evaluateState(appState: appState)
+                #if DEBUG
+                if pendingAdminLaunch && duoLayout.isStandardIPhone {
+                    pendingAdminLaunch = false
+                    vm.returnToDashboard()
+                    openDashboardAdmin()
+                }
+                #endif
             }
             .onChange(of: appState.companies.count) { _, _ in
                 let previousStep = onboardingState.currentStep
@@ -1294,8 +1463,16 @@ struct DashboardView: View {
             .sheet(item: $selectedDocument) { doc in
                 EditDocumentSheet(doc: doc, vm: vm, isNew: false, companyStructure: companies.first(where: { $0.id == doc.companyId })?.structure ?? "LLC")
             }
-            .sheet(isPresented: $showNotificationInbox) {
-                NotificationInboxView(vm: vm) { route in
+            .sheet(isPresented: $showNotificationInbox, onDismiss: {
+                if openSharedItemsAfterInbox {
+                    openSharedItemsAfterInbox = false
+                    showSharedWithMe = currentUserId != nil
+                }
+            }) {
+                NotificationInboxView(vm: vm, onOpenSharedItems: duoLayout.isStandardIPhone && currentUserId != nil ? {
+                    openSharedItemsAfterInbox = true
+                    showNotificationInbox = false
+                } : nil) { route in
                     showNotificationInbox = false
                     Task { @MainActor in
                         try? await Task.sleep(for: .milliseconds(250))
@@ -1387,7 +1564,9 @@ struct DashboardView: View {
 
     @ViewBuilder
     private var portfolioPanels: some View {
-        if duoLayout.usesPadSideNavigation {
+        if duoLayout.isStandardIPhone {
+            entityList()
+        } else if duoLayout.usesPadSideNavigation {
             HStack(spacing: 12) {
                 if duoLayout.usesPadSplit {
                     inlineBriefingPanel(isActive: vm.path.isEmpty)
@@ -1523,12 +1702,13 @@ struct DashboardView: View {
                             let row = companyCardRow(for: company, compact: compactCards)
                             let isLast = index == filteredCompanies.count - 1
                             let hasPlaceholder = companies.isEmpty || (onboardingState.tutorialHasBeenRun && onboardingState.isTutorialActive)
-                            let rowSpacing: CGFloat = compactCards ? 10 : 16
+                            let rowSpacing: CGFloat = duoLayout.isStandardIPhone ? PhoneBentoSpacing.section : (compactCards ? 10 : 16)
+                            let bottomInset: CGFloat = duoLayout.isStandardIPhone ? rowSpacing : 120
                             row
                                 .background(tutorialFrameCapture(index: index))
                                 .listRowBackground(Color.clear)
                                 .listRowSeparator(.hidden)
-                                .listRowInsets(EdgeInsets(top: 0, leading: sideInset, bottom: (isLast && !hasPlaceholder && !isDuoExpanded && !compactCards) ? 120 : rowSpacing, trailing: sideInset))
+                                .listRowInsets(EdgeInsets(top: 0, leading: sideInset, bottom: (isLast && !hasPlaceholder && !isDuoExpanded && !compactCards) ? bottomInset : rowSpacing, trailing: sideInset))
                         }
 
                         // Add company button / empty state placeholder under the dummy company
@@ -1673,20 +1853,25 @@ struct DashboardView: View {
         .frame(width: 44, height: 44)
     }
 
-    private var legacyPlusCommandMenu: some View {
-        Menu {
-            if !companies.isEmpty {
-                Section("Share Entity") {
-                    ForEach(companies) { company in
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            companyToShare = company
-                        } label: {
-                            Label(company.name.isEmpty ? "New Business" : company.name, systemImage: "square.and.arrow.up")
-                        }
+    @ViewBuilder
+    private var legacyDashboardSharingChoices: some View {
+        if !companies.isEmpty {
+            Section("Share Entity") {
+                ForEach(companies) { company in
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        companyToShare = company
+                    } label: {
+                        Label(company.name.isEmpty ? "New Business" : company.name, systemImage: "square.and.arrow.up")
                     }
                 }
             }
+        }
+    }
+
+    private var legacyPlusCommandMenu: some View {
+        Menu {
+            legacyDashboardSharingChoices
         } label: {
             dashboardPlusLabel
         } primaryAction: {
@@ -2047,7 +2232,7 @@ struct DashboardView: View {
     
     @ViewBuilder
     private func companyCardRow(for company: Company, compact: Bool = false) -> some View {
-        let iCount = institutions.filter { $0.companyId == company.id }.count
+        let companyInstitutions = institutions.filter { $0.companyId == company.id }
         let sCount = subscriptions.filter { $0.companyId == company.id }.count
         let dCount = documents.filter { $0.companyId == company.id }.count
         
@@ -2075,7 +2260,7 @@ struct DashboardView: View {
 
         CompanyCardView(
             company: company,
-            institutionsCount: appState.hasLoadedCompanyContent ? iCount : nil,
+            institutionsCount: appState.hasLoadedCompanyContent ? companyInstitutions.count : nil,
             subscriptionsCount: appState.hasLoadedCompanyContent ? sCount : nil,
             docsCount: appState.hasLoadedCompanyContent ? dCount : nil,
             onEdit: { editingCompany = company },
@@ -2088,7 +2273,18 @@ struct DashboardView: View {
             onTapInstitutions: { navigateAction(.financial) },
             onTapDocuments: { navigateAction(.documents) },
             onTapMain: { navigateAction(.financial) },
-            usesCompactLayout: compact
+            usesCompactLayout: compact,
+            institutions: duoLayout.isStandardIPhone ? companyInstitutions : [],
+            onOpenInstitution: { institution in
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                if duoLayout.isStandardIPhone && !onboardingState.isTutorialActive {
+                    vm.activeTab = .financial
+                    vm.openCompany(company)
+                    vm.phoneInstitutionFromDashboard = institution.id
+                } else {
+                    selectedInstitution = institution
+                }
+            }
         )
     }
 
@@ -2156,6 +2352,58 @@ private struct DuoDashboardSharingRequest: Identifiable {
 }
 
 
+
+private struct DashboardAssistantOutline: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        let paused = reduceMotion || scenePhase != .active
+        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: paused)) { context in
+            let period: TimeInterval = 8
+            let phase = paused ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
+            Capsule().strokeBorder(
+                AngularGradient(stops: [
+                    .init(color: .miloomGold.opacity(0.9), location: 0),
+                    .init(color: .miloomGold.opacity(0.22), location: 0.17),
+                    .init(color: .zifrGreen.opacity(0.28), location: 0.36),
+                    .init(color: .zifrGreen, location: 0.57),
+                    .init(color: .zifrGreen.opacity(0.30), location: 0.77),
+                    .init(color: .miloomGold.opacity(0.9), location: 1)
+                ], center: .center, angle: .degrees(360 * phase)),
+                lineWidth: 1
+            )
+        }
+    }
+}
+
+private struct PhoneDashboardGlass<Surface: Shape>: ViewModifier {
+    var shape: Surface
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                shape
+                    .fill(.ultraThinMaterial)
+                    .overlay {
+                        shape.fill(
+                            LinearGradient(
+                                colors: [Color(hex: "#535B57").opacity(0.34), Color(hex: "#242826").opacity(0.55)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                    }
+                    .environment(\.colorScheme, .dark)
+                    .allowsHitTesting(false)
+            }
+            .overlay {
+                shape.stroke(Color.white.opacity(0.24), lineWidth: 0.75)
+                    .allowsHitTesting(false)
+            }
+            .contentShape(shape)
+    }
+}
 
 /// Shared vector glyph for legacy Gemini controls.
 struct MiloomGeminiSparkle: View {
@@ -2622,11 +2870,9 @@ struct DuoWindowVerticalMeasurement: UIViewRepresentable {
 }
 
 struct SharedWithMeView: View {
-    @Bindable var vm: AppViewModel
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
-    
-    let currentUserId: UUID
     
     // Grouped data structure
     struct SharedItem: Identifiable {
@@ -2682,6 +2928,72 @@ struct SharedWithMeView: View {
     }
 
     var body: some View {
+        if layout.isStandardIPhone {
+            phoneInbox
+        } else {
+            legacyInbox
+        }
+    }
+
+    private var phoneInbox: some View {
+        let groups = senderGroups
+        return VStack(spacing: 0) {
+            HStack {
+                Text("SHARED INBOX")
+                    .font(.callout.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button { dismiss() } label: {
+                    Text("Done").font(PhoneBentoStyle.rowTitle)
+                        .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                        .padding(.vertical, PhoneBentoSpacing.item)
+                        .background(.white.opacity(0.10), in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                    if groups.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "tray")
+                                .font(.title2.weight(.medium))
+                                .frame(width: 52, height: 52)
+                                .background(PhoneBentoStyle.inactiveReportTile, in: RoundedRectangle(cornerRadius: 15))
+                                .accessibilityHidden(true)
+                            Text("No shared items").font(PhoneBentoStyle.detailTitle)
+                            Text("Items shared with you will appear here, grouped by sender.")
+                                .font(.subheadline)
+                                .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                                .multilineTextAlignment(.center)
+                        }
+                        .padding(PhoneBentoSpacing.section)
+                        .frame(maxWidth: .infinity)
+                        .background { PhoneReportSectionGlass() }
+                        .padding(.top, 70)
+                    } else {
+                        Text("Shared with you").phoneSectionHeading()
+                        LazyVStack(spacing: PhoneBentoSpacing.section) {
+                            ForEach(groups) { group in MiloomFolderView(group: group) }
+                        }
+                    }
+                }
+                .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+                .padding(.top, 16)
+                .padding(.bottom, PhoneBentoSpacing.section)
+            }
+            .scrollIndicators(.never)
+            .refreshable { await DataRepository.shared.fetchAllData(appState: appState) }
+        }
+        .foregroundStyle(.white)
+        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .toolbar(.hidden, for: .navigationBar)
+    }
+
+    private var legacyInbox: some View {
         NavigationStack {
             ZStack {
                 Color.zifrBG.ignoresSafeArea()
@@ -2725,14 +3037,108 @@ struct MiloomFolderView: View {
     let group: SharedWithMeView.SenderGroup
     @State private var isExpanded = false
     
+    @Environment(MiloomDuoLayoutState.self) private var layout
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
+        if layout.isStandardIPhone { phoneFolder } else { legacyFolder }
+    }
+
+    private func toggleFolder() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8)) {
+            isExpanded.toggle()
+        }
+    }
+
+    private var phoneFolder: some View {
         VStack(spacing: 0) {
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                    isExpanded.toggle()
+            Button(action: toggleFolder) {
+                HStack(spacing: PhoneBentoSpacing.tileInset) {
+                    Image(systemName: "folder")
+                        .font(.body.weight(.medium))
+                        .frame(width: 36, height: 36)
+                        .background(PhoneBentoStyle.inactiveReportTile, in: RoundedRectangle(cornerRadius: 11))
+                        .accessibilityHidden(true)
+                    adaptiveRow {
+                        VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                            Text(group.displayName ?? group.id).font(PhoneBentoStyle.rowTitle)
+                            if group.displayName != nil {
+                                Text(group.id).font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                            }
+                        }
+                    } trailing: {
+                        Text(group.items.count == 1 ? "1 item" : "\(group.items.count) items")
+                            .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    }
+                    DisclosureStateChevron(isExpanded: isExpanded)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        .accessibilityHidden(true)
                 }
-            } label: {
+                .padding(PhoneBentoSpacing.panelInset)
+                .contentShape(Rectangle())
+                .background { PhoneDashboardHeaderGlass() }
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+
+            if isExpanded {
+                VStack(spacing: 0) {
+                    ForEach(group.items) { item in
+                        if item.id != group.items.first?.id { Divider().padding(.leading, 32) }
+                        HStack(spacing: PhoneBentoSpacing.tileInset) {
+                            Image(systemName: iconFor(item.type))
+                                .frame(width: 20)
+                                .foregroundStyle(Color(hex: "#AEBFC5"))
+                                .accessibilityHidden(true)
+                            adaptiveRow {
+                                VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                                    Text(item.title).font(PhoneBentoStyle.rowTitle)
+                                    Text("\(item.type) · \(item.role)").font(.caption)
+                                        .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                                }
+                            } trailing: {
+                                Text(item.createdAt.formatted(date: .abbreviated, time: .omitted))
+                                    .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                            }
+                        }
+                        .frame(minHeight: 48)
+                        .padding(.vertical, PhoneBentoSpacing.label)
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                .padding(.vertical, PhoneBentoSpacing.label)
+            }
+        }
+        .background { PhoneReportSectionGlass() }
+    }
+
+    private func adaptiveRow<Leading: View, Trailing: View>(
+        @ViewBuilder leading: () -> Leading, @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                    leading()
+                    trailing()
+                }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: PhoneBentoSpacing.item) {
+                    leading()
+                    Spacer(minLength: 0)
+                    trailing().fixedSize()
+                }
+            }
+        }
+    }
+
+    private var legacyFolder: some View {
+        VStack(spacing: 0) {
+            Button(action: toggleFolder) {
                 HStack(spacing: 16) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 12)

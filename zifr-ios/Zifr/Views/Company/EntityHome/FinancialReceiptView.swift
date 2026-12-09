@@ -1,5 +1,17 @@
 import SwiftUI
 
+struct FinancialCreditMetrics {
+    let cards: [FinancialCard]
+
+    init(cards: [FinancialCard]) {
+        self.cards = cards.filter { $0.type == "Credit" }
+    }
+
+    var limit: Double { cards.reduce(0) { $0 + $1.limit } }
+    var balances: Double { cards.reduce(0) { $0 + $1.balance } }
+    var availableCredit: Double { max(0, limit - balances) }
+}
+
 struct FinancialReceiptView: View {
     let company: Company
     let institutions: [Institution]
@@ -14,11 +26,11 @@ struct FinancialReceiptView: View {
     
     @Environment(\.dismiss) private var dismiss
     
-    private var creditCards: [FinancialCard] { cards.filter { $0.type == "Credit" } }
+    private var credit: FinancialCreditMetrics { FinancialCreditMetrics(cards: cards) }
     
     private var totalDebt: Double {
         loans.filter { $0.isLender }.reduce(0) { $0 + $1.remainingBalance }
-        + creditCards.reduce(0) { $0 + $1.balance }
+        + credit.balances
     }
     
     private var totalSubscriptionCost: Double {
@@ -30,14 +42,6 @@ struct FinancialReceiptView: View {
             }
             return total + subMonthlyCost + extrasMonthlyCost
         }
-    }
-    
-    private var totalCreditLimit: Double {
-        creditCards.reduce(0) { $0 + $1.limit }
-    }
-    
-    private var availableCredit: Double {
-        max(0, totalCreditLimit - creditCards.reduce(0) { $0 + $1.balance })
     }
     
     // Aesthetic tokens for the White Paper receipt
@@ -76,7 +80,7 @@ struct FinancialReceiptView: View {
     private var glassScroll: some View {
         DuoGlassReportBody {
             DuoGlassFinancialSummary(institutions: institutions,
-                creditCards: creditCards, availableCredit: availableCredit)
+                creditCards: credit.cards, availableCredit: credit.availableCredit)
 
             if let cashFlowViewModel {
                 PortfolioTransactionCenterView(vm: cashFlowViewModel, embeddedCompanyID: company.id,
@@ -88,8 +92,8 @@ struct FinancialReceiptView: View {
                     accountDetails
                     LabeledContent("Total debt", value: DuoGlassReportStyle.amount(totalDebt))
                         .font(.subheadline)
-                    if totalCreditLimit > 0 {
-                        let ratio = min(1, totalDebt / totalCreditLimit)
+                    if credit.limit > 0 {
+                        let ratio = min(1, totalDebt / credit.limit)
                         LabeledContent("Debt-to-credit ratio", value: ratio.formatted(.percent.precision(.fractionLength(0))))
                             .font(.subheadline)
                     }
@@ -112,8 +116,8 @@ struct FinancialReceiptView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 DuoHolographicFinancialSummary(debt: totalDebt,
-                    cardDebt: creditCards.reduce(0) { $0 + $1.balance },
-                    availableCredit: availableCredit, monthlyServices: totalSubscriptionCost)
+                    cardDebt: credit.balances,
+                    availableCredit: credit.availableCredit, monthlyServices: totalSubscriptionCost)
                 DisclosureGroup("Account details", isExpanded: $showsAccountDetails) {
                     VStack(alignment: .leading, spacing: 20) {
                         accountDetails
@@ -577,15 +581,15 @@ struct FinancialReceiptView: View {
                 Text("TOTAL DEBT")
                     .font(.system(size: 14, weight: .bold, design: .monospaced))
                 Spacer()
-                Text("Avail CR: $\(String(format: "%.0f", availableCredit))")
+                Text("Avail CR: $\(String(format: "%.0f", credit.availableCredit))")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(fadedInk)
                 Text("$\(String(format: "%.2f", totalDebt))")
                     .font(.system(size: 14, weight: .bold, design: .monospaced))
             }
             
-            if totalCreditLimit > 0 {
-                let debtRatio = min(1.0, totalDebt / totalCreditLimit)
+            if credit.limit > 0 {
+                let debtRatio = min(1.0, totalDebt / credit.limit)
                 HStack {
                     Text("DEBT-TO-CREDIT RATIO")
                     Spacer()

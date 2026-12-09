@@ -17,6 +17,33 @@ struct LoginView: View {
     }
 
     var body: some View {
+        Group {
+            if duoLayout.isStandardIPhone { phoneLogin } else { legacyLogin }
+        }
+        .sheet(isPresented: $showForgotPassword) {
+            ForgotPasswordSheet(authViewModel: authViewModel, initialEmail: email)
+        }
+        .onAppear {
+            authViewModel.checkBiometrics()
+            // Auto trigger biometrics if cached session exists and biometrics are enabled
+            if authViewModel.hasCachedSession && authViewModel.isBiometricEnabled && authViewModel.isBiometricsAvailable {
+                Task {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    await authViewModel.authenticateWithBiometrics()
+                }
+            }
+        }
+        .onChange(of: authViewModel.hasCachedSession) { _, hasSession in
+            if hasSession && authViewModel.isBiometricEnabled && authViewModel.isBiometricsAvailable {
+                Task {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    await authViewModel.authenticateWithBiometrics()
+                }
+            }
+        }
+    }
+
+    private var legacyLogin: some View {
         ZStack {
             // MARK: - Premium Animated Background
             AnimatedHeaderBackground()
@@ -284,29 +311,8 @@ struct LoginView: View {
             }
             .padding(.top, usesCompactLoginLayout ? 20 : 0)
         }
-        .sheet(isPresented: $showForgotPassword) {
-            ForgotPasswordSheet(authViewModel: authViewModel, initialEmail: email)
-        }
-        .onAppear {
-            authViewModel.checkBiometrics()
-            // Auto trigger biometrics if cached session exists and biometrics are enabled
-            if authViewModel.hasCachedSession && authViewModel.isBiometricEnabled && authViewModel.isBiometricsAvailable {
-                Task {
-                    try? await Task.sleep(for: .milliseconds(500))
-                    await authViewModel.authenticateWithBiometrics()
-                }
-            }
-        }
-        .onChange(of: authViewModel.hasCachedSession) { _, hasSession in
-            if hasSession && authViewModel.isBiometricEnabled && authViewModel.isBiometricsAvailable {
-                Task {
-                    try? await Task.sleep(for: .milliseconds(500))
-                    await authViewModel.authenticateWithBiometrics()
-                }
-            }
-        }
     }
-    
+
     // MARK: - Biometric Icon Helper
     private var biometricIconName: String {
         let context = LAContext()
@@ -323,5 +329,183 @@ struct LoginView: View {
         @unknown default:
             return "lock.shield"
         }
+    }
+}
+
+private extension LoginView {
+    var phoneLogin: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                VStack(spacing: 12) {
+                    if isSignUp {
+                        HStack(spacing: 12) {
+                            brandMark(height: 36)
+                            wordmark(size: 27, tracking: 6)
+                        }
+                    } else {
+                        brandMark(height: 60)
+                        wordmark(size: 32, tracking: 8)
+                    }
+                    Text("Your entrepreneurial command center.")
+                        .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+                .padding(.top, 32)
+                .padding(.bottom, 30)
+
+                providers
+                authDivider("or use email")
+
+                VStack(spacing: 12) {
+                    PhoneAuthEmailField(email: $email)
+                    PhoneReviewField {
+                        HStack {
+                            Group {
+                                if isPasswordRevealed { TextField("Password", text: $password) }
+                                else { SecureField("Password", text: $password) }
+                            }
+                            .textContentType(isSignUp ? .newPassword : .password)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            Button {
+                                isPasswordRevealed.toggle()
+                            } label: {
+                                Image(systemName: isPasswordRevealed ? "eye.slash" : "eye")
+                                    .frame(minWidth: 44, minHeight: 44)
+                            }
+                            .accessibilityLabel(isPasswordRevealed ? "Hide password" : "Show password")
+                        }.frame(minHeight: 50)
+                    }
+                    if !isSignUp {
+                        Button("Forgot password?") {
+                            authViewModel.authError = nil
+                            showForgotPassword = true
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                    HStack(spacing: 12) {
+                        Button {
+                            let address = email.trimmingCharacters(in: .whitespacesAndNewlines)
+                            Task {
+                                if isSignUp {
+                                    await authViewModel.signUpWithEmail(email: address, password: password)
+                                } else {
+                                    await authViewModel.signInWithEmail(email: address, password: password)
+                                }
+                            }
+                        } label: {
+                            Text(isSignUp ? "Create account" : "Sign in")
+                        }
+                        .buttonStyle(PhoneAuthActionStyle())
+                        .disabled(!PhoneAuthEmailField.isValid(email) || password.isEmpty)
+                        if !isSignUp && authViewModel.isBiometricsAvailable && authViewModel.isBiometricEnabled {
+                            Button {
+                                Task { await authViewModel.authenticateWithBiometrics() }
+                            } label: {
+                                Image(systemName: biometricIconName)
+                                    .frame(width: 50, height: 50)
+                                    .background(PhoneBentoStyle.financialTile, in: RoundedRectangle(cornerRadius: 13))
+                            }
+                            .accessibilityLabel("Unlock with biometrics")
+                        }
+                    }
+                }
+                if authViewModel.isLoading { ProgressView().tint(.white) }
+                if let message = authViewModel.authError, !showForgotPassword {
+                    Text(message).font(.footnote).multilineTextAlignment(.center)
+                }
+                Button(isSignUp ? "Already have an account? Sign in" : "Don’t have an account? Sign up") {
+                    authViewModel.authError = nil
+                    isPasswordRevealed = false
+                    isSignUp.toggle()
+                }
+                .font(.subheadline.weight(.medium))
+
+                HStack(spacing: 12) {
+                    Link("Terms of Service", destination: URL(string: "https://miloom.co/terms")!)
+                    Text("·").accessibilityHidden(true)
+                    Link("Privacy Policy", destination: URL(string: "https://miloom.co/privacy")!)
+                }
+                .font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            }
+            .disabled(authViewModel.isLoading)
+            .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+            .padding(.bottom, 24)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .scrollIndicators(.hidden)
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .preferredColorScheme(.dark)
+    }
+
+    func brandMark(height: CGFloat) -> some View {
+        Image("login_logo").resizable().scaledToFit().frame(height: height).accessibilityHidden(true)
+    }
+
+    func wordmark(size: CGFloat, tracking: CGFloat) -> some View {
+        Text("MILOOM").font(.system(size: size, weight: .bold)).tracking(tracking)
+    }
+
+    func authDivider(_ title: String) -> some View {
+        HStack(spacing: 12) {
+            Rectangle().fill(.white.opacity(0.15)).frame(height: 1)
+            Text(title).font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            Rectangle().fill(.white.opacity(0.15)).frame(height: 1)
+        }
+    }
+
+    var providers: some View {
+        VStack(spacing: 18) {
+            provider("Apple", icon: Image(systemName: "applelogo"), action: authViewModel.startSignInWithAppleFlow)
+            provider("Google", icon: Image(systemName: "g.circle.fill"), action: authViewModel.startSignInWithGoogleFlow)
+        }
+    }
+
+    func provider(_ name: String, icon: Image, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text("Continue with " + name)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 42)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .overlay(alignment: .leading) {
+                    icon.resizable().scaledToFit().frame(width: 20, height: 20).padding(.leading, 16)
+                }
+                .foregroundStyle(PhoneBentoStyle.financialTile)
+                .background(Color(hex: "#E8E8E8"), in: RoundedRectangle(cornerRadius: 13))
+        }
+        .accessibilityLabel("Continue with " + name)
+    }
+}
+
+struct PhoneAuthEmailField: View {
+    @Binding var email: String
+
+    static func isValid(_ email: String) -> Bool {
+        let parts = email.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "@", omittingEmptySubsequences: false)
+        return parts.count == 2 && parts.allSatisfy { !$0.isEmpty && !$0.contains(where: { $0.isWhitespace }) }
+    }
+
+    var body: some View {
+        PhoneReviewField {
+            TextField("Email address", text: $email)
+                .textContentType(.emailAddress).keyboardType(.emailAddress)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .frame(minHeight: 50)
+        }
+    }
+}
+
+struct PhoneAuthActionStyle: ButtonStyle {
+    var color = Color(hex: "#166A4E")
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.subheadline.weight(.semibold))
+            .foregroundStyle(enabled ? .white : Color(hex: "#A2AAAA"))
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(enabled ? color : Color(hex: "#202829"), in: RoundedRectangle(cornerRadius: 13))
+            .opacity(configuration.isPressed ? 0.78 : 1)
     }
 }

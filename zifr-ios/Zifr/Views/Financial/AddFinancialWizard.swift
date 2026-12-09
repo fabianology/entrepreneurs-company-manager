@@ -9,13 +9,13 @@ struct AddFinancialWizard: View {
     @Bindable var vm: AppViewModel
     var isCommandCenterContext: Bool = false
     var allInstitutions: [Institution] = []
-    
+
     @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var appState
 
     @State private var currentStep: Int = 1
     @State private var completedSteps: Set<Int> = []
-    
+
     // HUD states
     @State private var showAccountHUD = false
     @State private var accountDraft = InstitutionAccount()
@@ -37,82 +37,188 @@ struct AddFinancialWizard: View {
     @State private var linkedPlaidItemId: String? = nil
     @State private var isSaving = false
 
+    private enum PhoneEntry: String, CaseIterable {
+        case existing = "Existing account"
+        case manual = "Manual input"
+    }
+
+    // Keep imports and in-progress instruments attached to their own institution across picker changes.
+    private struct InstitutionDraft {
+        var institution: Institution
+        var accounts: [InstitutionAccount]
+        var cards: [FinancialCard]
+        var loans: [Loan]
+        var plaidItem: String?
+        var websiteEdited: Bool
+    }
+
+    @Environment(MiloomDuoLayoutState.self) private var layout
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private enum PhoneInstrumentEditor: Hashable, Identifiable {
+        case account(Int?), card(Int?), loan(Int?)
+        var id: Self { self }
+    }
+    @State private var phoneEditor: PhoneInstrumentEditor?
+    @State private var phoneEntry: PhoneEntry?
+    @State private var manualInstitution: Institution?
+    @State private var selectedInstitution: Institution?
+    @State private var institutionDrafts: [UUID: InstitutionDraft] = [:]
+
+    private var phoneWizard: Bool { layout.isStandardIPhone && isCommandCenterContext }
+    private var hasInstruments: Bool { !accounts.isEmpty || !cards.isEmpty || !loans.isEmpty }
+    private var hasInstitution: Bool {
+        guard !institution.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return phoneEntry == .manual || (phoneEntry == .existing && selectedInstitution?.id == institution.id)
+    }
+    private var phoneCanSave: Bool { hasInstitution && currentStep == 2 && (hasInstruments || isNewInstitution) }
+
+    private func restoreDraft(for target: Institution) {
+        guard institution.id != target.id else { return }
+        institutionDrafts[institution.id] = InstitutionDraft(institution: institution, accounts: accounts, cards: cards,
+            loans: loans, plaidItem: linkedPlaidItemId, websiteEdited: hasManuallyEditedWebsite)
+        let draft = institutionDrafts[target.id]
+        institution = draft?.institution ?? target
+        accounts = draft?.accounts ?? []
+        cards = draft?.cards ?? []
+        loans = draft?.loans ?? []
+        linkedPlaidItemId = draft?.plaidItem
+        hasManuallyEditedWebsite = draft?.websiteEdited ?? (target.loginUrl?.isEmpty == false)
+    }
+
+    private func selectPhoneEntry(_ entry: PhoneEntry) {
+        if isNewInstitution { manualInstitution = institution }
+        phoneEntry = entry
+        isNewInstitution = entry == .manual
+        if entry == .manual, let manualInstitution { restoreDraft(for: manualInstitution) }
+        if entry == .existing {
+            if let selectedInstitution { restoreDraft(for: selectedInstitution) }
+            else if manualInstitution?.id == institution.id {
+                restoreDraft(for: Institution(userId: institution.userId, companyId: institution.companyId))
+            }
+        }
+    }
+
+    private func phoneStep(_ step: Int) {
+        guard step != currentStep else { return }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        if step == 1 { expandStep(1) } else { advanceToStep(2) }
+    }
+
+    private var phoneContent: some View {
+        ScrollView {
+            VStack(spacing: PhoneBentoSpacing.item) {
+                if currentStep == 2 {
+                    Button { phoneStep(1) } label: {
+                        HStack(spacing: 12) {
+                            if hasInstitution {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color(hex: "#65A78D"))
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Institution").font(PhoneBentoStyle.rowTitle)
+                                Text(hasInstitution ? "\(institution.name) · \(institution.username.flatMap { $0.isEmpty ? nil : $0 } ?? "No ID")" : "Select institution")
+                                    .font(PhoneBentoStyle.rowSubtitle).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.down").font(.caption)
+                        }
+                        .padding(PhoneBentoSpacing.panelInset)
+                        .background { PhoneReportSectionGlass() }
+                    }
+                    .buttonStyle(.plain)
+                }
+                VStack(spacing: 6) {
+                    Text(currentStep == 1 ? "Add an Institution" : "Add Financial Instruments")
+                        .font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    Text(currentStep == 1 ? "Securely and automatically with Plaid" : "Accounts, Cards, and Loans")
+                        .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+                .multilineTextAlignment(.center)
+                .padding(.top, PhoneBentoSpacing.item)
+                GeometryReader { geometry in
+                    let width = geometry.size.width * 0.60 - 6
+                    HStack(spacing: 6) {
+                        ForEach(1...2, id: \.self) { step in
+                            Button { phoneStep(step) } label: {
+                                Capsule().fill(currentStep == step ? Color(hex: "#497676") : Color(hex: "#394044"))
+                                    .frame(height: 6)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .frame(width: width * (currentStep == step ? 0.7 : 0.3))
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(step == 1 ? "Institution" : "Accounts, cards, and loans")
+                            .accessibilityIdentifier("institution.wizard.step.\(step)")
+                            .accessibilityAddTraits(currentStep == step ? .isSelected : [])
+                        }
+                    }.frame(maxWidth: .infinity)
+                }.frame(height: 44)
+
+                if currentStep == 1 {
+                    plaidConnection.padding(.horizontal, 4)
+                    manualDivider.padding(.top, 48)
+                    PhoneReportPillPicker<PhoneEntry?>(options: PhoneEntry.allCases.map(Optional.some),
+                        selection: Binding(get: { phoneEntry }, set: { if let entry = $0 { selectPhoneEntry(entry) } })) {
+                            Text($0?.rawValue ?? "")
+                        }
+                    if phoneEntry == .existing {
+                        if allInstitutions.isEmpty {
+                            Text("No existing institutions").font(.subheadline).foregroundStyle(.secondary)
+                        } else { institutionMenu }
+                    } else if phoneEntry == .manual {
+                        manualFields
+                            .padding(PhoneBentoSpacing.panelInset)
+                            .background { PhoneReportSectionGlass() }
+                    }
+                    if phoneEntry != nil {
+                        Button("Next") { phoneStep(2) }
+                            .buttonStyle(PhoneWizardActionStyle())
+                            .disabled(!hasInstitution)
+                    }
+                } else {
+                    VStack(spacing: 12) {
+                        instrumentPanel { stepTwoAccounts }
+                        instrumentPanel { stepThreeCards }
+                        instrumentPanel { stepFourLoans }
+                    }.disabled(!hasInstitution)
+                    if hasInstruments && hasInstitution {
+                        Text(addedItemsString).font(PhoneBentoStyle.rowTitle).padding(.top, 12)
+                        Text("To complete hit save below").font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    }
+                    Button(action: saveAllAndDismiss) {
+                        Group {
+                            if isSaving { ProgressView().tint(.white) } else { Text("Save").font(.headline) }
+                        }.frame(maxWidth: .infinity, minHeight: 54)
+                    }
+                    .buttonStyle(MiloomSecondaryButtonStyle())
+                    .disabled(!phoneCanSave || isSaving)
+                    .padding(.top, 8)
+                    .accessibilityIdentifier("institution.wizard.save")
+                }
+            }
+            .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+            .padding(.vertical, PhoneBentoSpacing.item)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .scrollIndicators(.hidden)
+        .foregroundStyle(.white)
+        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .presentationDragIndicator(.visible)
+        .disabled(isSaving)
+    }
+
+    private func instrumentPanel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content().padding(6).background { PhoneReportSectionGlass() }
+    }
+
     var body: some View {
         NavigationStack {
-            ZStack {
-                Color(hex: "#1C1C1E").ignoresSafeArea()
-                    .onTapGesture {
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                    }
-                
-                ScrollView {
-                    VStack(spacing: 24) {
-                        if !completedSteps.isEmpty {
-                            collapsedStepsView
-                                .padding(.horizontal, 24)
-                        }
-                        
-                        headerView
-                        
-                        VStack(spacing: 16) {
-                            stepOneInstitution
-                            stepTwoAccounts
-                            stepThreeCards
-                            stepFourLoans
-                            
-                            if currentStep >= (isCommandCenterContext ? 2 : 5) {
-                                if isCommandCenterContext && (!accounts.isEmpty || !cards.isEmpty || !loans.isEmpty) {
-                                    VStack(spacing: 8) {
-                                        HStack(spacing: 8) {
-                                            Text(addedItemsString)
-                                                .font(.title2.weight(.semibold))
-                                                .foregroundStyle(.white)
-                                            Image(systemName: "checkmark.circle.fill")
-                                                .font(.system(size: 24))
-                                                .foregroundStyle(Color(hex: "#30D158"))
-                                        }
-                                        Text("To complete hit save below")
-                                            .font(.system(size: 13, weight: .regular))
-                                            .foregroundStyle(Color.white.opacity(0.65))
-                                    }
-                                    .padding(.top, 24)
-                                    .padding(.bottom, 8)
-                                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-                                }
-                                
-                                let canSaveBottom = !isCommandCenterContext || (!accounts.isEmpty || !cards.isEmpty || !loans.isEmpty) || isNewInstitution
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-                                    saveAllAndDismiss()
-                                } label: {
-                                    Group {
-                                        if isSaving {
-                                            ProgressView().tint(.white)
-                                        } else {
-                                            Text("Save").font(.system(size: 16, weight: .bold))
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 54)
-                                }
-                                .buttonStyle(MiloomPrimaryButtonStyle())
-                                .disabled(!canSaveBottom || isSaving)
-                                .padding(.top, 16)
-                                .transition(.opacity.combined(with: .move(edge: .bottom)))
-                            }
-                        }
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, 60)
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                    }
-                }
-                .scrollDismissesKeyboard(.interactively)
+            Group {
+                if phoneWizard { phoneContent } else { legacyContent }
             }
             .onAppear {
-                if isCommandCenterContext {
+                if phoneWizard {
+                    if manualInstitution == nil { manualInstitution = institution }
+                } else if isCommandCenterContext {
                     isNewInstitution = allInstitutions.isEmpty
                 }
             }
@@ -126,98 +232,192 @@ struct AddFinancialWizard: View {
                     .font(.system(size: 16, weight: .regular))
                     .foregroundStyle(Color.white.opacity(0.65))
                 }
-                
+
                 ToolbarItem(placement: .topBarTrailing) {
                     let hasItems = !accounts.isEmpty || !cards.isEmpty || !loans.isEmpty
-                    let canSave = completedSteps.contains(1) && (!isCommandCenterContext || hasItems || isNewInstitution)
+                    let canSave = phoneWizard ? phoneCanSave : completedSteps.contains(1) && (!isCommandCenterContext || hasItems || isNewInstitution)
                     Button("Save") {
                         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
                         saveAllAndDismiss()
                     }
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(canSave ? Color(hex: "#30D158") : Color.white.opacity(0.3))
+                    .foregroundStyle(canSave ? Color(hex: phoneWizard ? "#65A78D" : "#30D158") : Color.white.opacity(0.3))
                     .disabled(!canSave || isSaving)
                 }
             }
+            .sheet(item: $phoneEditor) { editor in
+                switch editor {
+                case let .account(index): accountEditor(isNew: index == nil, index: index) { phoneEditor = nil }
+                case let .card(index): cardEditor(isNew: index == nil, index: index) { phoneEditor = nil }
+                case let .loan(index): loanEditor(isNew: index == nil, index: index) { phoneEditor = nil }
+                }
+            }
             .sheet(isPresented: $showAccountHUD) {
-                InstitutionAccountHUD(
-                    draft: $accountDraft,
-                    isNew: isNewAccount,
-                    institutionName: institution.name.isEmpty ? "New Institution" : institution.name,
-                    institutionId: institution.id,
-                    availableCards: cards,
-                    companyId: institution.companyId,
-                    vm: vm,
-                    onSave: {
-                        if let idx = accountDraftIndex {
-                            accounts[idx] = accountDraft
-                        } else {
-                            accounts.append(accountDraft)
-                        }
-                        showAccountHUD = false
-                    },
-                    onCancel: { showAccountHUD = false },
-                    onDelete: {
-                        if let idx = accountDraftIndex {
-                            accounts.remove(at: idx)
-                        }
-                        showAccountHUD = false
-                    }
-                )
-                .presentationDetents([.fraction(0.70), .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(24)
+                accountEditor(isNew: isNewAccount, index: accountDraftIndex) { showAccountHUD = false }
             }
             .sheet(isPresented: $showCardHUD) {
-                FinancialCardHUD(
-                    draft: $cardDraft,
-                    isNew: isNewCard,
-                    institutionName: institution.name.isEmpty ? "New Institution" : institution.name,
-                    onSave: {
-                        if let idx = cardDraftIndex {
-                            cards[idx] = cardDraft
-                        } else {
-                            cards.append(cardDraft)
-                        }
-                        showCardHUD = false
-                    },
-                    onCancel: { showCardHUD = false },
-                    onDelete: {
-                        if let idx = cardDraftIndex {
-                            cards.remove(at: idx)
-                        }
-                        showCardHUD = false
-                    }
-                )
-                .presentationDetents([.fraction(0.70), .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(24)
+                cardEditor(isNew: isNewCard, index: cardDraftIndex) { showCardHUD = false }
             }
             .sheet(isPresented: $showLoanHUD) {
-                LoanHUD(
-                    draft: $loanDraft,
-                    isNew: isNewLoan,
-                    institutionName: institution.name.isEmpty ? "New Institution" : institution.name,
-                    onSave: {
-                        if let idx = loanDraftIndex {
-                            loans[idx] = loanDraft
-                        } else {
-                            loans.append(loanDraft)
-                        }
-                        showLoanHUD = false
-                    },
-                    onCancel: { showLoanHUD = false },
-                    onDelete: {
-                        if let idx = loanDraftIndex {
-                            loans.remove(at: idx)
-                        }
-                        showLoanHUD = false
-                    }
-                )
-                .presentationDetents([.fraction(0.70), .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(24)
+                loanEditor(isNew: isNewLoan, index: loanDraftIndex) { showLoanHUD = false }
             }
+        }
+    }
+
+    private func accountEditor(isNew: Bool, index: Int?, close: @escaping () -> Void) -> some View {
+        InstitutionAccountHUD(
+            draft: $accountDraft,
+            isNew: isNew,
+            institutionName: institution.name.isEmpty ? "New Institution" : institution.name,
+            institutionId: institution.id,
+            availableCards: cards,
+            companyId: institution.companyId,
+            vm: vm,
+            onSave: {
+                if let idx = index {
+                    accounts[idx] = accountDraft
+                } else {
+                    accounts.append(accountDraft)
+                }
+                close()
+            },
+            onCancel: close,
+            onDelete: {
+                if let idx = index {
+                    accounts.remove(at: idx)
+                }
+                close()
+            }
+        )
+        .presentationDetents([.fraction(0.70), .large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
+    }
+
+    private func cardEditor(isNew: Bool, index: Int?, close: @escaping () -> Void) -> some View {
+        FinancialCardHUD(
+            draft: $cardDraft,
+            isNew: isNew,
+            institutionName: institution.name.isEmpty ? "New Institution" : institution.name,
+            onSave: {
+                if let idx = index {
+                    cards[idx] = cardDraft
+                } else {
+                    cards.append(cardDraft)
+                }
+                close()
+            },
+            onCancel: close,
+            onDelete: {
+                if let idx = index {
+                    cards.remove(at: idx)
+                }
+                close()
+            }
+        )
+        .presentationDetents([.fraction(0.70), .large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
+    }
+
+    private func loanEditor(isNew: Bool, index: Int?, close: @escaping () -> Void) -> some View {
+        LoanHUD(
+            draft: $loanDraft,
+            isNew: isNew,
+            institutionName: institution.name.isEmpty ? "New Institution" : institution.name,
+            onSave: {
+                if let idx = index {
+                    loans[idx] = loanDraft
+                } else {
+                    loans.append(loanDraft)
+                }
+                close()
+            },
+            onCancel: close,
+            onDelete: {
+                if let idx = index {
+                    loans.remove(at: idx)
+                }
+                close()
+            }
+        )
+        .presentationDetents([.fraction(0.70), .large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
+    }
+
+    private var legacyContent: some View {
+        ZStack {
+            Color(hex: "#1C1C1E").ignoresSafeArea()
+                .onTapGesture {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+
+            ScrollView {
+                VStack(spacing: 24) {
+                    if !completedSteps.isEmpty {
+                        collapsedStepsView
+                            .padding(.horizontal, 24)
+                    }
+
+                    headerView
+
+                    VStack(spacing: 16) {
+                        stepOneInstitution
+                        stepTwoAccounts
+                        stepThreeCards
+                        stepFourLoans
+
+                        if currentStep >= (isCommandCenterContext ? 2 : 5) {
+                            if isCommandCenterContext && (!accounts.isEmpty || !cards.isEmpty || !loans.isEmpty) {
+                                VStack(spacing: 8) {
+                                    HStack(spacing: 8) {
+                                        Text(addedItemsString)
+                                            .font(.title2.weight(.semibold))
+                                            .foregroundStyle(.white)
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.system(size: 24))
+                                            .foregroundStyle(Color(hex: "#30D158"))
+                                    }
+                                    Text("To complete hit save below")
+                                        .font(.system(size: 13, weight: .regular))
+                                        .foregroundStyle(Color.white.opacity(0.65))
+                                }
+                                .padding(.top, 24)
+                                .padding(.bottom, 8)
+                                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                            }
+
+                            let canSaveBottom = !isCommandCenterContext || (!accounts.isEmpty || !cards.isEmpty || !loans.isEmpty) || isNewInstitution
+                            Button {
+                                UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                                saveAllAndDismiss()
+                            } label: {
+                                Group {
+                                    if isSaving {
+                                        ProgressView().tint(.white)
+                                    } else {
+                                        Text("Save").font(.system(size: 16, weight: .bold))
+                                    }
+                                }
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 54)
+                            }
+                            .buttonStyle(MiloomPrimaryButtonStyle())
+                            .disabled(!canSaveBottom || isSaving)
+                            .padding(.top, 16)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        }
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 60)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 
@@ -225,12 +425,12 @@ struct AddFinancialWizard: View {
     private func advanceToStep(_ step: Int) {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         completedSteps.insert(currentStep)
-        
+
         withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
             currentStep = step
         }
     }
-    
+
     private func expandStep(_ step: Int) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
@@ -240,12 +440,12 @@ struct AddFinancialWizard: View {
     }
 
     private func saveAllAndDismiss() {
-        guard !isSaving else { return }
+        guard !isSaving, !phoneWizard || phoneCanSave else { return }
 
         // Prepare the institution and its accounts
         var instToSave = institution
         instToSave.accountsData = mergedAccounts(existing: instToSave.accountsData, imported: accounts)
-        
+
         // Prepare cards and loans with the correct association
         var finalCards = cards
         for i in 0..<finalCards.count {
@@ -253,14 +453,14 @@ struct AddFinancialWizard: View {
             finalCards[i].companyId = instToSave.companyId
             finalCards[i].userId = instToSave.userId
         }
-        
+
         var finalLoans = loans
         for i in 0..<finalLoans.count {
             finalLoans[i].lender = instToSave.name
             finalLoans[i].companyId = instToSave.companyId
             finalLoans[i].userId = instToSave.userId
         }
-        
+
         isSaving = true
         Task {
             do {
@@ -344,6 +544,7 @@ struct AddFinancialWizard: View {
         result.id = imported.id
         if !imported.name.isEmpty { result.name = imported.name }
         if !imported.type.isEmpty { result.type = imported.type }
+        result.plaidAccountType = imported.plaidAccountType ?? existing.plaidAccountType
         if !imported.last4.isEmpty { result.last4 = imported.last4 }
         result.accountNumber = imported.accountNumber ?? result.accountNumber
         result.routingNumber = imported.routingNumber ?? result.routingNumber
@@ -457,14 +658,14 @@ struct AddFinancialWizard: View {
                 default: return "Financial setup complete"
                 }
             }()
-            
+
             HStack(spacing: 8) {
                 Text(title)
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(.white)
                     .id("headerTitle-\(currentStep)")
                     .transition(.opacity)
-                
+
                 if currentStep >= 5 {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 24))
@@ -472,13 +673,13 @@ struct AddFinancialWizard: View {
                         .transition(.scale.combined(with: .opacity))
                 }
             }
-                
+
             Text(subtitle)
                 .font(.system(size: 13, weight: .regular))
                 .foregroundStyle(Color.white.opacity(0.65))
                 .id("headerSubtitle-\(currentStep)")
                 .transition(.opacity)
-                
+
             HStack(spacing: 8) {
                 let maxSteps = isCommandCenterContext ? 2 : 4
                 ForEach(1...maxSteps, id: \.self) { step in
@@ -491,13 +692,13 @@ struct AddFinancialWizard: View {
             .padding(.top, 8)
         }
     }
-    
+
     // MARK: - Collapsed Bars
-    
+
     private var addedItemsString: String {
         var addedTypes: [String] = []
         let instName = institution.name.isEmpty ? "Institution" : institution.name
-        
+
         for acc in accounts {
             let t = acc.type.isEmpty ? "Account" : acc.type
             addedTypes.append("\(instName) \(t)")
@@ -509,18 +710,18 @@ struct AddFinancialWizard: View {
         for _ in loans {
             addedTypes.append("\(instName) Loan")
         }
-        
+
         if addedTypes.isEmpty {
             return "\(instName) added"
         }
-        
+
         var uniqueAdded: [String] = []
         for t in addedTypes {
             if !uniqueAdded.contains(t) {
                 uniqueAdded.append(t)
             }
         }
-        
+
         if uniqueAdded.count == 1 {
             return "\(uniqueAdded[0]) added"
         } else if uniqueAdded.count == 2 {
@@ -530,7 +731,7 @@ struct AddFinancialWizard: View {
             return "\(allButLast), and \(uniqueAdded.last!) added"
         }
     }
-    
+
     @ViewBuilder
     private var collapsedStepsView: some View {
         VStack(spacing: 12) {
@@ -574,9 +775,9 @@ struct AddFinancialWizard: View {
             }
         }
     }
-    
+
     // MARK: - Steps
-    
+
     @ViewBuilder
     private var stepOneInstitution: some View {
         if currentStep == 1 {
@@ -591,213 +792,254 @@ struct AddFinancialWizard: View {
                     )
                     .padding(.bottom, 12)
                 }
-                
+
                 if !isNewInstitution && isCommandCenterContext && !allInstitutions.isEmpty {
-                    Menu {
-                        ForEach(allInstitutions) { inst in
-                            Button(inst.name.isEmpty ? "Unnamed" : inst.name) {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                institution = inst
-                                hasManuallyEditedWebsite = true
-                            }
-                        }
-                    } label: {
-                        HStack {
-                            Text(institution.name.isEmpty ? "Select Institution..." : institution.name)
-                                .font(.system(size: 16, weight: .medium))
-                                .foregroundStyle(institution.name.isEmpty ? Color.white.opacity(0.4) : .white)
-                            Spacer()
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 14))
-                                .foregroundStyle(Color.white.opacity(0.4))
-                        }
-                        .padding(.horizontal, 16)
-                        .frame(height: 52)
-                        .background(Color.white.opacity(0.05))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.06), lineWidth: 1))
-                    }
+                    institutionMenu
                 }
-                
+
                 if isNewInstitution || !isCommandCenterContext {
-                    PlaidLinkButton(companyId: institution.companyId) { instName, plaidAccounts, plaidItemId in
-                        UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-                        
-                        self.linkedPlaidItemId = plaidItemId
-                        
-                        // Auto-fill institution details
-                        let cleanName = instName.lowercased()
-                            .replacingOccurrences(of: " ", with: "")
-                            .replacingOccurrences(of: ",", with: "")
-                            .replacingOccurrences(of: ".", with: "")
-                            .replacingOccurrences(of: "&", with: "and")
-                        
-                        if let existing = existingInstitution(named: instName) {
-                            institution = existing
-                            isNewInstitution = false
-                            institution.isDisconnected = false
-                            if institution.loginUrl?.isEmpty != false {
-                                institution.loginUrl = cleanName.isEmpty ? "" : cleanName + ".com"
-                            }
-                        } else {
-                            institution.name = instName
-                            institution.loginUrl = cleanName.isEmpty ? "" : cleanName + ".com"
-                        }
-                        hasManuallyEditedWebsite = true
-                        
-                        // Convert Plaid accounts to our domain models
-                        for pa in plaidAccounts {
-                            let balance = pa.balances.current ?? pa.balances.available ?? 0.0
-                            let apr = pa.liability_details?.effectiveAPR ?? 0.0
-                            let minPayment = pa.liability_details?.effectiveMinimumPayment ?? 0.0
-                            let nextDate = plaidDate(pa.liability_details?.next_payment_due_date)
-                            
-                            if pa.type == "credit" {
-                                var newCard = matchingCard(for: pa, institutionName: instName)
-                                    ?? FinancialCard(userId: institution.userId, companyId: institution.companyId)
-                                newCard.userId = institution.userId
-                                newCard.companyId = institution.companyId
-                                newCard.name = pa.name
-                                newCard.type = "Credit"
-                                newCard.last4 = pa.mask ?? String(pa.account_id.suffix(4))
-                                newCard.plaidAccountId = pa.account_id
-                                if pa.balances.current != nil || pa.balances.available != nil {
-                                    newCard.balance = balance
-                                }
-                                if let limit = pa.balances.limit { newCard.limit = limit }
-                                if pa.liability_details?.effectiveAPR != nil { newCard.apr = apr }
-                                if pa.liability_details?.effectiveMinimumPayment != nil { newCard.moPayment = minPayment }
-                                if let nextDate {
-                                    newCard.paidOn = String(Calendar.current.component(.day, from: nextDate))
-                                }
-                                newCard.institutionName = instName
-                                upsertCard(newCard)
-                            } else if pa.type == "loan" {
-                                var newLoan = matchingLoan(for: pa, institutionName: instName)
-                                    ?? Loan(userId: institution.userId, companyId: institution.companyId)
-                                newLoan.userId = institution.userId
-                                newLoan.companyId = institution.companyId
-                                newLoan.name = pa.liability_details?.loan_name ?? pa.name
-                                newLoan.lender = instName
-                                newLoan.plaidAccountId = pa.account_id
-                                if let principal = pa.liability_details?.origination_principal_amount {
-                                    newLoan.principalAmount = principal
-                                } else if newLoan.principalAmount == 0, pa.balances.current != nil || pa.balances.available != nil {
-                                    newLoan.principalAmount = balance
-                                }
-                                if pa.balances.current != nil || pa.balances.available != nil {
-                                    newLoan.remainingBalance = balance
-                                }
-                                if pa.liability_details?.effectiveAPR != nil { newLoan.interestRate = apr }
-                                if pa.liability_details?.effectiveMinimumPayment != nil { newLoan.monthlyPayment = minPayment }
-                                if let startDate = plaidDate(pa.liability_details?.origination_date) { newLoan.startDate = startDate }
-                                if let maturityDate = plaidDate(
-                                    pa.liability_details?.maturity_date ?? pa.liability_details?.expected_payoff_date
-                                ) { newLoan.maturityDate = maturityDate }
-                                if let nextDate { newLoan.nextPaymentAt = nextDate }
-                                if let term = pa.liability_details?.loan_term {
-                                    newLoan.term = term
-                                    let parsed = plaidTerm(term)
-                                    newLoan.termYears = parsed.years
-                                    newLoan.termMonths = parsed.months
-                                }
-                                upsertLoan(newLoan)
-                            } else {
-                                let newAcc = InstitutionAccount(
-                                    id: pa.account_id,
-                                    name: pa.official_name ?? pa.name,
-                                    type: (pa.subtype ?? pa.type).capitalized,
-                                    last4: pa.mask ?? String(pa.account_id.suffix(4)),
-                                    accountNumber: pa.account_number,
-                                    routingNumber: pa.routing_number,
-                                    wireRoutingNumber: pa.wire_routing_number,
-                                    isTokenizedAccountNumber: pa.is_tokenized_account_number ?? false,
-                                    balance: balance,
-                                    availableBalance: pa.balances.available,
-                                    currency: pa.balances.iso_currency_code ?? pa.balances.unofficial_currency_code ?? "USD",
-                                    apy: pa.apy,
-                                    ownershipType: pa.ownership_type,
-                                    verificationStatus: pa.verification_status,
-                                    persistentAccountId: pa.persistent_account_id
-                                )
-                                if let index = matchingAccount(newAcc, in: accounts) {
-                                    accounts[index] = mergedAccount(existing: accounts[index], imported: newAcc)
-                                } else {
-                                    accounts.append(newAcc)
-                                }
-                            }
-                        }
-                        
-                        // Skip to step 2 automatically
-                        advanceToStep(2)
-                    }
-                    .padding(.bottom, 16)
-                    
-                    HStack {
-                        Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1)
-                        Text("OR ENTER MANUALLY").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.white.opacity(0.4))
-                        Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1)
-                    }
-                    .padding(.bottom, 16)
-                    
-                    HStack(spacing: 12) {
-                        ZifrField(label: "INSTITUTION NAME", placeholder: "e.g. Chase Bank", text: Binding(get: {
-                            institution.name
-                        }, set: { newName in
-                            institution.name = newName
-                            if !hasManuallyEditedWebsite {
-                                let cleanName = newName.lowercased().replacingOccurrences(of: " ", with: "")
-                                institution.loginUrl = cleanName.isEmpty ? "" : cleanName + ".com"
-                            }
-                        }))
-                        ZifrField(
-                            label: "WEBSITE URL",
-                            placeholder: "e.g. chase.com",
-                            text: Binding(get: {
-                                institution.loginUrl ?? ""
-                            }, set: { newUrl in
-                                institution.loginUrl = newUrl
-                                hasManuallyEditedWebsite = true
-                            }),
-                            keyboardType: .URL
-                        )
-                    }
-                    
-                    HStack(spacing: 12) {
-                        ZifrAutocompleteField(
-                            label: "LOGIN ID",
-                            placeholder: "email or username",
-                            text: Binding(get: { institution.username ?? "" }, set: { institution.username = $0 }),
-                            keyboardType: .emailAddress,
-                            textContentType: .username,
-                            suggestions: Array(Set(appState.institutions.compactMap(\.username))).sorted()
-                        )
-                        ZifrField(
-                            label: "PASSWORD",
-                            placeholder: "••••••••",
-                            text: Binding(get: { institution.password ?? "" }, set: { institution.password = $0 }),
-                            isSecure: true,
-                            textContentType: .password
-                        )
-                    }
-                    
-                    DynamicLoginLabelView(loginId: institution.username ?? "", ignoreSubscriptionId: "")
-                        .padding(.top, 4)
-                        .padding(.bottom, 12)
-                    
-                    PremiumInputField(
-                        label: "TWO FACTOR / NOTES",
-                        placeholder: "e.g. 2FA is set to 123-456-7890",
-                        text: Binding(get: { institution.twoFactor ?? "" }, set: { institution.twoFactor = $0 })
-                    )
+                    plaidConnection
+                        .padding(.bottom, 16)
+
+                    manualDivider
+                        .padding(.bottom, 16)
+
+                    manualFields
                 }
-                
+
                 nextButton(disabled: institution.name.isEmpty) { advanceToStep(2) }
             }
             .transition(.asymmetric(insertion: .opacity.combined(with: .move(edge: .bottom)), removal: .opacity.combined(with: .scale(scale: 0.9))))
         }
     }
-    
+
+    private var institutionMenu: some View {
+        Menu {
+            ForEach(allInstitutions) { inst in
+                Button(inst.name.isEmpty ? "Unnamed" : inst.name) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    if phoneWizard {
+                        selectedInstitution = inst
+                        restoreDraft(for: inst)
+                    } else { institution = inst }
+                    hasManuallyEditedWebsite = true
+                }
+            }
+        } label: {
+            HStack {
+                Text((institution.name.isEmpty || (phoneWizard && selectedInstitution == nil)) ? "Select Institution..." : institution.name)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(institution.name.isEmpty ? Color.white.opacity(0.4) : .white)
+                Spacer()
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color.white.opacity(0.4))
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 52)
+            .background(Color.white.opacity(0.05))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.06), lineWidth: 1))
+        }
+    }
+
+    private var plaidConnection: some View {
+        PlaidLinkButton(companyId: institution.companyId) { instName, plaidAccounts, plaidItemId in
+            UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+
+            // Auto-fill institution details
+            let cleanName = instName.lowercased()
+                .replacingOccurrences(of: " ", with: "")
+                .replacingOccurrences(of: ",", with: "")
+                .replacingOccurrences(of: ".", with: "")
+                .replacingOccurrences(of: "&", with: "and")
+
+            if let existing = existingInstitution(named: instName) {
+                if phoneWizard {
+                    restoreDraft(for: existing)
+                    selectedInstitution = existing
+                    phoneEntry = .existing
+                } else { institution = existing }
+                isNewInstitution = false
+                institution.isDisconnected = false
+                if institution.loginUrl?.isEmpty != false {
+                    institution.loginUrl = cleanName.isEmpty ? "" : cleanName + ".com"
+                }
+            } else {
+                if phoneWizard {
+                    // A second link must not reuse another bank’s ID, credentials or staged instruments.
+                    if !isNewInstitution || (!institution.name.isEmpty && normalizedIdentity(institution.name) != normalizedIdentity(instName)) {
+                        restoreDraft(for: Institution(userId: institution.userId, companyId: institution.companyId))
+                    }
+                    phoneEntry = .manual
+                    isNewInstitution = true
+                }
+                institution.name = instName
+                institution.loginUrl = cleanName.isEmpty ? "" : cleanName + ".com"
+            }
+            linkedPlaidItemId = plaidItemId
+            hasManuallyEditedWebsite = true
+
+            // Convert Plaid accounts to our domain models
+            for pa in plaidAccounts {
+                let balance = pa.balances.current ?? pa.balances.available ?? 0.0
+                let apr = pa.liability_details?.effectiveAPR ?? 0.0
+                let minPayment = pa.liability_details?.effectiveMinimumPayment ?? 0.0
+                let nextDate = plaidDate(pa.liability_details?.next_payment_due_date)
+
+                if pa.type == "credit" {
+                    var newCard = matchingCard(for: pa, institutionName: instName)
+                        ?? FinancialCard(userId: institution.userId, companyId: institution.companyId)
+                    newCard.userId = institution.userId
+                    newCard.companyId = institution.companyId
+                    newCard.name = pa.name
+                    newCard.type = "Credit"
+                    newCard.last4 = pa.mask ?? String(pa.account_id.suffix(4))
+                    newCard.plaidAccountId = pa.account_id
+                    if pa.balances.current != nil || pa.balances.available != nil {
+                        newCard.balance = balance
+                    }
+                    if let limit = pa.balances.limit { newCard.limit = limit }
+                    if pa.liability_details?.effectiveAPR != nil { newCard.apr = apr }
+                    if pa.liability_details?.effectiveMinimumPayment != nil { newCard.moPayment = minPayment }
+                    if let nextDate {
+                        newCard.paidOn = String(Calendar.current.component(.day, from: nextDate))
+                    }
+                    newCard.institutionName = instName
+                    upsertCard(newCard)
+                } else if pa.type == "loan" {
+                    var newLoan = matchingLoan(for: pa, institutionName: instName)
+                        ?? Loan(userId: institution.userId, companyId: institution.companyId)
+                    newLoan.userId = institution.userId
+                    newLoan.companyId = institution.companyId
+                    newLoan.name = pa.liability_details?.loan_name ?? pa.name
+                    newLoan.lender = instName
+                    newLoan.plaidAccountId = pa.account_id
+                    if let principal = pa.liability_details?.origination_principal_amount {
+                        newLoan.principalAmount = principal
+                    } else if newLoan.principalAmount == 0, pa.balances.current != nil || pa.balances.available != nil {
+                        newLoan.principalAmount = balance
+                    }
+                    if pa.balances.current != nil || pa.balances.available != nil {
+                        newLoan.remainingBalance = balance
+                    }
+                    if pa.liability_details?.effectiveAPR != nil { newLoan.interestRate = apr }
+                    if pa.liability_details?.effectiveMinimumPayment != nil { newLoan.monthlyPayment = minPayment }
+                    if let startDate = plaidDate(pa.liability_details?.origination_date) { newLoan.startDate = startDate }
+                    if let maturityDate = plaidDate(
+                        pa.liability_details?.maturity_date ?? pa.liability_details?.expected_payoff_date
+                    ) { newLoan.maturityDate = maturityDate }
+                    if let nextDate { newLoan.nextPaymentAt = nextDate }
+                    if let term = pa.liability_details?.loan_term {
+                        newLoan.term = term
+                        let parsed = plaidTerm(term)
+                        newLoan.termYears = parsed.years
+                        newLoan.termMonths = parsed.months
+                    }
+                    upsertLoan(newLoan)
+                } else {
+                    let newAcc = InstitutionAccount(
+                        id: pa.account_id,
+                        plaidAccountType: layout.isStandardIPhone ? pa.type : nil,
+                        name: pa.official_name ?? pa.name,
+                        type: (pa.subtype ?? pa.type).capitalized,
+                        last4: pa.mask ?? String(pa.account_id.suffix(4)),
+                        accountNumber: pa.account_number,
+                        routingNumber: pa.routing_number,
+                        wireRoutingNumber: pa.wire_routing_number,
+                        isTokenizedAccountNumber: pa.is_tokenized_account_number ?? false,
+                        balance: balance,
+                        availableBalance: pa.balances.available,
+                        currency: pa.balances.iso_currency_code ?? pa.balances.unofficial_currency_code ?? "USD",
+                        apy: pa.apy,
+                        ownershipType: pa.ownership_type,
+                        verificationStatus: pa.verification_status,
+                        persistentAccountId: pa.persistent_account_id
+                    )
+                    if let index = matchingAccount(newAcc, in: accounts) {
+                        accounts[index] = mergedAccount(existing: accounts[index], imported: newAcc)
+                    } else {
+                        accounts.append(newAcc)
+                    }
+                }
+            }
+
+            // Skip to step 2 automatically
+            advanceToStep(2)
+        }
+    }
+
+    private var manualDivider: some View {
+        HStack {
+            Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1)
+            Text("OR ENTER MANUALLY").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.white.opacity(0.4))
+            Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1)
+        }
+    }
+
+    private var nameFieldLayout: AnyLayout {
+        phoneWizard ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+    }
+
+    private var loginFieldLayout: AnyLayout {
+        phoneWizard && typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+    }
+
+    private var manualFields: some View {
+        VStack(spacing: 12) {
+            nameFieldLayout {
+                ZifrField(label: "INSTITUTION NAME", placeholder: "e.g. Chase Bank", text: Binding(get: {
+                    institution.name
+                }, set: { newName in
+                    institution.name = newName
+                    if !hasManuallyEditedWebsite {
+                        let cleanName = newName.lowercased().replacingOccurrences(of: " ", with: "")
+                        institution.loginUrl = cleanName.isEmpty ? "" : cleanName + ".com"
+                    }
+                }))
+                ZifrField(
+                    label: "WEBSITE URL",
+                    placeholder: "e.g. chase.com",
+                    text: Binding(get: {
+                        institution.loginUrl ?? ""
+                    }, set: { newUrl in
+                        institution.loginUrl = newUrl
+                        hasManuallyEditedWebsite = true
+                    }),
+                    keyboardType: .URL
+                )
+            }
+
+            loginFieldLayout {
+                ZifrAutocompleteField(
+                    label: "LOGIN ID",
+                    placeholder: "email or username",
+                    text: Binding(get: { institution.username ?? "" }, set: { institution.username = $0 }),
+                    keyboardType: .emailAddress,
+                    textContentType: .username,
+                    suggestions: Array(Set(appState.institutions.compactMap(\.username))).sorted()
+                )
+                ZifrField(
+                    label: "PASSWORD",
+                    placeholder: "••••••••",
+                    text: Binding(get: { institution.password ?? "" }, set: { institution.password = $0 }),
+                    isSecure: true,
+                    textContentType: .password
+                )
+            }
+
+            DynamicLoginLabelView(loginId: institution.username ?? "", ignoreSubscriptionId: "")
+                .padding(.top, 4)
+                .padding(.bottom, 12)
+
+            PremiumInputField(
+                label: "TWO FACTOR / NOTES",
+                placeholder: phoneWizard ? "Add a note" : "e.g. 2FA is set to 123-456-7890",
+                text: Binding(get: { institution.twoFactor ?? "" }, set: { institution.twoFactor = $0 })
+            )
+        }
+    }
+
     @ViewBuilder
     private var stepTwoAccounts: some View {
         if currentStep == 2 {
@@ -805,9 +1047,11 @@ struct AddFinancialWizard: View {
                 Button {
                     accountDraft = InstitutionAccount()
                     accountDraftIndex = nil
-                    isNewAccount = true
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    showAccountHUD = true
+                    if phoneWizard { phoneEditor = .account(nil) } else {
+                        isNewAccount = true
+                        showAccountHUD = true
+                    }
                 } label: {
                     VStack(spacing: 3) {
                         Text("ADD ACCOUNT")
@@ -820,16 +1064,18 @@ struct AddFinancialWizard: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 52)
                 }
-                .buttonStyle(MiloomSecondaryButtonStyle())
-                
+                .modifier(InstrumentActionStyle(phone: phoneWizard))
+
                 ForEach(accounts.indices, id: \.self) { i in
                     let acc = accounts[i]
                     Button {
                         accountDraft = acc
                         accountDraftIndex = i
-                        isNewAccount = false
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        showAccountHUD = true
+                        if phoneWizard { phoneEditor = .account(i) } else {
+                            isNewAccount = false
+                            showAccountHUD = true
+                        }
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -851,7 +1097,7 @@ struct AddFinancialWizard: View {
                         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.05), lineWidth: 1))
                     }
                 }
-                
+
                 if !isCommandCenterContext {
                     if !accounts.isEmpty {
                         nextButton(disabled: false) { advanceToStep(3) }
@@ -872,7 +1118,7 @@ struct AddFinancialWizard: View {
             .transition(.asymmetric(insertion: .opacity.combined(with: .move(edge: .bottom)), removal: .opacity.combined(with: .scale(scale: 0.9))))
         }
     }
-    
+
     @ViewBuilder
     private var stepThreeCards: some View {
         if currentStep == 3 || (isCommandCenterContext && currentStep == 2) {
@@ -880,9 +1126,11 @@ struct AddFinancialWizard: View {
                 Button {
                     cardDraft = FinancialCard(userId: institution.userId, companyId: institution.companyId)
                     cardDraftIndex = nil
-                    isNewCard = true
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    showCardHUD = true
+                    if phoneWizard { phoneEditor = .card(nil) } else {
+                        isNewCard = true
+                        showCardHUD = true
+                    }
                 } label: {
                     VStack(spacing: 3) {
                         Text("ADD CARD")
@@ -895,16 +1143,18 @@ struct AddFinancialWizard: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 52)
                 }
-                .buttonStyle(MiloomSecondaryButtonStyle())
-                
+                .modifier(InstrumentActionStyle(phone: phoneWizard))
+
                 ForEach(cards.indices, id: \.self) { i in
                     let card = cards[i]
                     Button {
                         cardDraft = card
                         cardDraftIndex = i
-                        isNewCard = false
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        showCardHUD = true
+                        if phoneWizard { phoneEditor = .card(i) } else {
+                            isNewCard = false
+                            showCardHUD = true
+                        }
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -926,7 +1176,7 @@ struct AddFinancialWizard: View {
                         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.05), lineWidth: 1))
                     }
                 }
-                
+
                 if !isCommandCenterContext {
                     if !cards.isEmpty {
                         nextButton(disabled: false) { advanceToStep(4) }
@@ -947,7 +1197,7 @@ struct AddFinancialWizard: View {
             .transition(.asymmetric(insertion: .opacity.combined(with: .move(edge: .bottom)), removal: .opacity.combined(with: .scale(scale: 0.9))))
         }
     }
-    
+
     @ViewBuilder
     private var stepFourLoans: some View {
         if currentStep == 4 || (isCommandCenterContext && currentStep == 2) {
@@ -955,9 +1205,11 @@ struct AddFinancialWizard: View {
                 Button {
                     loanDraft = Loan(userId: institution.userId, companyId: institution.companyId)
                     loanDraftIndex = nil
-                    isNewLoan = true
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    showLoanHUD = true
+                    if phoneWizard { phoneEditor = .loan(nil) } else {
+                        isNewLoan = true
+                        showLoanHUD = true
+                    }
                 } label: {
                     VStack(spacing: 3) {
                         Text("ADD LOAN")
@@ -970,16 +1222,18 @@ struct AddFinancialWizard: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 52)
                 }
-                .buttonStyle(MiloomSecondaryButtonStyle())
-                
+                .modifier(InstrumentActionStyle(phone: phoneWizard))
+
                 ForEach(loans.indices, id: \.self) { i in
                     let loan = loans[i]
                     Button {
                         loanDraft = loan
                         loanDraftIndex = i
-                        isNewLoan = false
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        showLoanHUD = true
+                        if phoneWizard { phoneEditor = .loan(i) } else {
+                            isNewLoan = false
+                            showLoanHUD = true
+                        }
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -1001,7 +1255,7 @@ struct AddFinancialWizard: View {
                         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.05), lineWidth: 1))
                     }
                 }
-                
+
                 if !isCommandCenterContext {
                     if !loans.isEmpty {
                         nextButton(disabled: false) { advanceToStep(5) }
@@ -1022,7 +1276,7 @@ struct AddFinancialWizard: View {
             .transition(.asymmetric(insertion: .opacity.combined(with: .move(edge: .bottom)), removal: .opacity.combined(with: .scale(scale: 0.9))))
         }
     }
-    
+
     // MARK: - Helpers
     private func plaidDate(_ value: String?) -> Date? {
         guard let value else { return nil }
@@ -1051,5 +1305,29 @@ struct AddFinancialWizard: View {
         .disabled(disabled)
         .buttonStyle(MiloomPrimaryButtonStyle())
         .padding(.top, 8)
+    }
+}
+
+private struct InstrumentActionStyle: ViewModifier {
+    let phone: Bool
+
+    func body(content: Content) -> some View {
+        if phone { content.buttonStyle(PhoneWizardActionStyle()) }
+        else { content.buttonStyle(MiloomSecondaryButtonStyle()) }
+    }
+}
+
+struct PhoneWizardActionStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 13)
+        configuration.label
+            .font(PhoneBentoStyle.rowTitle)
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(isEnabled ? PhoneBentoStyle.activeReportTile : PhoneBentoStyle.financialTile, in: shape)
+            .overlay { if isEnabled { shape.strokeBorder(PhoneBentoStyle.selectedReportOutline) } }
+            .opacity(!isEnabled ? 0.5 : configuration.isPressed ? 0.8 : 1)
     }
 }

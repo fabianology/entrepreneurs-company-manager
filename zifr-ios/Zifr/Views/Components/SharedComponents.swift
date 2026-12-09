@@ -19,6 +19,473 @@ struct PhoneCommandCenterContentWidth: ViewModifier {
     }
 }
 
+/// Shared geometry and surfaces for the standard iPhone Dashboard and Finance.
+enum PhoneBentoStyle {
+    static let canvas = Color(hex: "#1C1C1C")
+    static let panel = Color(hex: "#111111")
+    static let tile = Color(hex: "#232323")
+    static let financialTile = Color(hex: "#171717")
+    static let activeReportTile = Color(hex: "#2B4651")
+    static let red = Color(hex: "#A63830")
+    static let inactiveReportTile = Color(hex: "#1F313A")
+    static let selectedReportOutline = Color(hex: "#5E92BE").opacity(0.55)
+    static let inactiveReportAmount = Color(hex: "#BCC1BE")
+    static let reportLogoSize: CGFloat = 38
+    static let panelRadius: CGFloat = 24
+    static let detailTitle = Font.title3.weight(.semibold)
+    static let rowTitle = Font.subheadline.weight(.semibold)
+    static let primaryAmount = Font.largeTitle.bold()
+    static let tileAmount = Font.headline
+    static let rowSubtitle = Font.caption
+    static let secondaryInk = Color.white.opacity(0.66)
+    // Illustrator uses regular Times New Roman for the captions above monetary totals.
+    static let metricCaption = Font.custom("TimesNewRomanPSMT", size: 13, relativeTo: .footnote)
+    static let investmentCaption = Font.custom("TimesNewRomanPSMT", size: 16, relativeTo: .callout)
+}
+
+/// Standard iPhone v3 spacing in points. Use the same relationships in mockups.
+enum PhoneBentoSpacing {
+    static let label: CGFloat = 4
+    static let item: CGFloat = 8
+    static let tileInset: CGFloat = 12
+    static let panelInset: CGFloat = 14
+    static let section: CGFloat = 24
+}
+
+extension Text {
+    /// An outside heading aligns with panel content. A panel's own padding already supplies this inset.
+    func phoneSectionHeading(panelProvidesInset: Bool = false) -> some View {
+        modifier(PhoneSectionHeading(panelProvidesInset: panelProvidesInset))
+    }
+}
+
+private struct PhoneSectionHeading: ViewModifier {
+    let panelProvidesInset: Bool
+    @ScaledMetric(relativeTo: .subheadline) private var titleSize: CGFloat = 14
+
+    func body(content: Content) -> some View {
+        content
+            .font(.system(size: titleSize, weight: .regular))
+            .foregroundStyle(Color(hex: "#C6C6C6"))
+            .accessibilityAddTraits(.isHeader)
+            .padding(.horizontal, panelProvidesInset ? 0 : PhoneBentoSpacing.panelInset)
+    }
+}
+
+struct PhoneDetailHeader<Title: View, Subtitle: View>: View {
+    let backLabel: LocalizedStringKey
+    let editLabel: LocalizedStringKey
+    let onBack: () -> Void
+    let onEdit: (() -> Void)?
+    let logoWebsite: String?
+    let logoInitial: String
+    @ViewBuilder let title: () -> Title
+    @ViewBuilder let subtitle: () -> Subtitle
+
+    var body: some View {
+        VStack(spacing: PhoneBentoSpacing.label) {
+            HStack(spacing: 2) {
+                Button(action: onBack) {
+                    Image(systemName: "arrow.backward").foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityLabel(backLabel)
+
+                HStack(spacing: PhoneBentoSpacing.item) {
+                    if let logoWebsite {
+                        FaviconImage(website: logoWebsite, size: 20, fallbackInitial: logoInitial)
+                            .accessibilityHidden(true)
+                    }
+                    title()
+                }
+                .font(PhoneBentoStyle.detailTitle)
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity)
+
+                if let onEdit {
+                    Button(action: onEdit) {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.80))
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityLabel(editLabel)
+                } else {
+                    Color.clear.frame(width: 44, height: 1).accessibilityHidden(true)
+                }
+            }
+            subtitle()
+                .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var phoneMetricFill: Color = PhoneBentoStyle.tile
+}
+
+struct PhoneReportLightLeak: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        PhoneLightLeakArtwork(isMoving: !reduceMotion && scenePhase == .active)
+        .overlay(Color.black.opacity(0.30))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Only the artwork drifts. Its viewport and overscan follow layout immediately,
+/// including when a report first expands into the status bar.
+private struct PhoneLightLeakArtwork: UIViewRepresentable {
+    let isMoving: Bool
+
+    func makeUIView(context: Context) -> ArtworkView { ArtworkView() }
+
+    func updateUIView(_ view: ArtworkView, context: Context) {
+        if view.isMoving != isMoving {
+            view.isMoving = isMoving
+            view.setNeedsLayout()
+        }
+    }
+
+    final class ArtworkView: UIView {
+        var isMoving = false
+        private let artwork = CALayer()
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            clipsToBounds = true
+            isUserInteractionEnabled = false
+            artwork.contents = UIImage(named: "financial-light-leak")?.cgImage
+            artwork.contentsGravity = .resizeAspectFill
+            layer.addSublayer(artwork)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let size = bounds.size
+            guard size.width > 0, size.height > 0 else { return }
+
+            // Overscan covers the translation plus the corners swept by the rotation.
+            let angle = CGFloat.pi / 90
+            let width = max(size.width * 1.24, size.width * 1.08 + size.height * 1.06 * sin(angle))
+            let height = max(size.height * 1.24, size.height * 1.06 + size.width * 1.08 * sin(angle))
+            let imageBounds = CGRect(x: 0, y: 0, width: width, height: height)
+            let center = CGPoint(x: bounds.midX, y: bounds.midY)
+            let resized = artwork.bounds != imageBounds
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            artwork.bounds = imageBounds
+            artwork.position = center
+
+            if !isMoving {
+                artwork.removeAnimation(forKey: "drift")
+            } else if resized || artwork.animation(forKey: "drift") == nil {
+                let drift = CABasicAnimation(keyPath: "transform")
+                drift.fromValue = CATransform3DRotate(CATransform3DMakeTranslation(-0.04 * size.width, 0.02 * size.height, 0), -angle, 0, 0, 1)
+                drift.toValue = CATransform3DRotate(CATransform3DMakeTranslation(0.04 * size.width, -0.03 * size.height, 0), angle, 0, 0, 1)
+                drift.duration = 34
+                drift.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                drift.autoreverses = true
+                drift.repeatCount = .infinity
+                artwork.add(drift, forKey: "drift")
+            }
+        }
+    }
+}
+
+struct PhoneDashboardHeaderGlass: View {
+    var body: some View {
+        let headerShape = RoundedRectangle(cornerRadius: 13)
+        if #available(iOS 26.0, *) {
+            headerShape.fill(PhoneBentoStyle.inactiveReportTile.opacity(0.42))
+                .glassEffect(.clear.tint(Color.zifrBlue.opacity(0.32)), in: headerShape)
+        } else {
+            headerShape.fill(.ultraThinMaterial)
+                .overlay { headerShape.fill(Color.zifrBlue.opacity(0.20)) }
+        }
+    }
+}
+
+struct PhoneCredentialCopyField: View {
+    let label: String
+    let value: String?
+    let placeholder: String
+    let identifier: String
+    var passwordVisibility: Binding<Bool>?
+    var copyHaptic = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var confirmation: UUID?
+
+    var body: some View {
+        Button {
+            guard let value else { return }
+            SearchCredentialAccess.copy(value)
+            if copyHaptic { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+            confirmation = UUID()
+            UIAccessibility.post(notification: .announcement, argument: "\(label) copied")
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
+                    Text(label).font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    if value != nil {
+                        Image(systemName: confirmation == nil ? "doc.on.doc" : "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(confirmation == nil ? PhoneBentoStyle.secondaryInk : Color.green)
+                            .contentTransition(.symbolEffect(.replace))
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: confirmation != nil)
+                    }
+                }
+                Text(value.map { passwordVisibility?.wrappedValue == false ? "••••••••" : $0 } ?? placeholder)
+                    .font(.subheadline)
+                    .privacySensitive().fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .padding(.trailing, passwordVisibility != nil && value != nil ? 44 : 0)
+                    .background(PhoneBentoStyle.financialTile, in: RoundedRectangle(cornerRadius: 11))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(value == nil)
+        .accessibilityLabel(value == nil ? label : "Copy \(label)")
+        .accessibilityValue(confirmation == nil ? "" : "Copied")
+        .accessibilityIdentifier(identifier)
+        .overlay(alignment: .bottomTrailing) {
+            if let passwordVisibility, value != nil {
+                Button {
+                    passwordVisibility.wrappedValue.toggle()
+                } label: {
+                    Image(systemName: passwordVisibility.wrappedValue ? "eye.slash" : "eye")
+                        .font(.footnote).frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(passwordVisibility.wrappedValue ? "Hide password" : "Reveal password")
+            }
+        }
+        .onChange(of: value) { _, _ in confirmation = nil }
+        .task(id: confirmation) {
+            guard confirmation != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(1400)); confirmation = nil } catch {}
+        }
+    }
+}
+
+struct PhoneReportSectionGlass: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: PhoneBentoStyle.panelRadius)
+        let tint = Color.black.opacity(0.60)
+        Group {
+            if reduceTransparency {
+                shape.fill(.black)
+            } else if #available(iOS 26.0, *) {
+                shape.fill(tint)
+                    .glassEffect(.clear, in: shape)
+            } else {
+                shape.fill(.ultraThinMaterial)
+                    .overlay { shape.fill(tint) }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The heading, controls, and glass surface shared by the two iPhone review sheets.
+struct PhoneReviewSheet<Actions: View, Content: View>: View {
+    let title: LocalizedStringKey
+    let subtitle: String?
+    @ViewBuilder let actions: () -> Actions
+    @ViewBuilder let content: () -> Content
+
+    private var heading: some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+            Text(title).textCase(.uppercase).font(.callout.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            if let subtitle { Text(subtitle).font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk) }
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        heading.fixedSize(horizontal: true, vertical: false)
+                        Spacer()
+                        actions()
+                    }
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                        heading
+                        actions().frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
+                content()
+            }
+            .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+            .padding(.vertical, PhoneBentoSpacing.section)
+        }
+        .foregroundStyle(.white)
+        .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .toolbar(.hidden, for: .navigationBar)
+        .presentationDragIndicator(.visible)
+    }
+}
+
+struct PhoneReviewPanel<Content: View>: View {
+    let title: Text
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+            title.phoneSectionHeading()
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) { content }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(PhoneBentoSpacing.panelInset)
+                .background { PhoneReportSectionGlass() }
+        }
+    }
+}
+
+struct PhoneReviewField<Content: View>: View {
+    let label: LocalizedStringKey?
+    let content: Content
+
+    init(_ label: LocalizedStringKey? = nil, @ViewBuilder content: () -> Content) {
+        self.label = label
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+            if let label { Text(label).font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk) }
+            content
+                .font(.body.weight(.medium))
+                .padding(.horizontal, PhoneBentoSpacing.tileInset)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .background(Color(hex: "#161D20"), in: RoundedRectangle(cornerRadius: 10))
+                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color(hex: "#394950")).allowsHitTesting(false) }
+        }
+    }
+}
+
+struct PhoneReviewButtonStyle: ButtonStyle {
+    var primary = false
+    var compact = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: compact ? 24 : 12)
+        configuration.label
+            .font(PhoneBentoStyle.rowTitle)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? 34 : 40)
+            .background(primary ? PhoneBentoStyle.activeReportTile : Color.white.opacity(0.10), in: shape)
+            .overlay { if primary { shape.strokeBorder(PhoneBentoStyle.selectedReportOutline, lineWidth: 1) } }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .opacity(!isEnabled ? 0.5 : configuration.isPressed ? 0.75 : 1)
+    }
+}
+
+struct PhoneReportPillPicker<Option: Hashable>: View {
+    let options: [Option]
+    @Binding var selection: Option
+    let title: (Option) -> Text
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(options, id: \.self) { option in
+                let selected = selection == option
+                Button {
+                    selection = option
+                } label: {
+                    title(option)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background {
+                            if selected {
+                                Capsule()
+                                    .fill(PhoneBentoStyle.activeReportTile)
+                                    .overlay { Capsule().strokeBorder(PhoneBentoStyle.selectedReportOutline, lineWidth: 1) }
+                                    .padding(4)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .background {
+            Capsule()
+                .fill(PhoneBentoStyle.financialTile)
+                .overlay { Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 1) }
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
+struct PhoneReportTileSurface: ViewModifier {
+    @Environment(\.phoneMetricFill) private var metricFill
+    // A nil selection denotes a read-only metric.
+    let selected: Bool?
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+        let fill = selected.map { $0 ? PhoneBentoStyle.activeReportTile : PhoneBentoStyle.inactiveReportTile } ?? metricFill
+        content
+            .background(fill, in: shape)
+            .overlay {
+                if selected == true {
+                    shape.strokeBorder(PhoneBentoStyle.selectedReportOutline, lineWidth: 1)
+                }
+            }
+    }
+}
+
+struct PhoneReportHeader: View {
+    let title: LocalizedStringKey
+    let companyName: String
+    let share: AnyView?
+    @ScaledMetric(relativeTo: .callout) private var titleSize: CGFloat = 16
+
+    var body: some View {
+        HStack(spacing: PhoneBentoSpacing.item) {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(Date.now.formatted(date: .abbreviated, time: .omitted))
+                        .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    Text(title)
+                        .font(.system(size: titleSize, weight: .semibold))
+                        .textCase(.uppercase)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                if share != nil {
+                    Text(companyName)
+                        .font(.headline).foregroundStyle(Color.zifrGold).textCase(.uppercase)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let share { share }
+        }
+        .padding(.horizontal, PhoneBentoSpacing.panelInset)
+    }
+}
+
 /// One disclosure direction across the app: right when closed, down when open.
 struct DisclosureStateChevron: View {
     let isExpanded: Bool
@@ -425,6 +892,118 @@ struct FaviconImage: View {
             }
         }
         .frame(width: size, height: size)
+    }
+}
+
+/// A logo-only row with full-size tap targets and arrows when the row can scroll.
+struct InstitutionLogoStrip: View {
+    let institutions: [Institution]
+    var accessibilityPrefix = "dashboard.institution"
+    var logoSize: CGFloat = PhoneBentoStyle.reportLogoSize
+    let onOpen: (Institution) -> Void
+
+    var body: some View {
+        CommandCenterLogoStrip(items: institutions, previousLabel: "Previous institutions",
+                               nextLabel: "More institutions", logoButton: logoButton)
+    }
+
+    private func logoButton(_ institution: Institution) -> some View {
+        let name = institution.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Button {
+            onOpen(institution)
+        } label: {
+            FaviconImage(website: institution.loginUrl ?? "", size: logoSize,
+                         fallbackInitial: name.first.map { String($0).uppercased() })
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name.isEmpty ? "Bank" : name)
+        .accessibilityHint("Opens institution details")
+        .accessibilityIdentifier("\(accessibilityPrefix).\(name)")
+    }
+
+}
+
+struct CommandCenterLogoStrip<Item: Identifiable, Logo: View>: View {
+    let items: [Item]
+    let previousLabel: LocalizedStringKey
+    let nextLabel: LocalizedStringKey
+    @ViewBuilder let logoButton: (Item) -> Logo
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var leadingID: Item.ID?
+    private let targetSize: CGFloat = 44
+    private let logoSpacing: CGFloat = 12
+
+    var body: some View {
+        GeometryReader { geometry in
+            let viewport = max(0, geometry.size.width - 2 * targetSize)
+            let capacity = max(1, Int((viewport + logoSpacing) / (targetSize + logoSpacing)))
+            let lastStart = max(0, items.count - capacity)
+            let rowWidth = CGFloat(items.count) * (targetSize + logoSpacing) - logoSpacing
+            if rowWidth <= geometry.size.width {
+                HStack(spacing: logoSpacing) {
+                    ForEach(items, content: logoButton)
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                let leadingIndex = items.firstIndex { $0.id == leadingID } ?? 0
+                let selected = min(leadingIndex, lastStart)
+                let visibleWidth = CGFloat(capacity) * (targetSize + logoSpacing) - logoSpacing
+                ZStack {
+                    ScrollView(.horizontal) {
+                        LazyHStack(spacing: logoSpacing) {
+                            ForEach(items, content: logoButton)
+                        }
+                        .scrollTargetLayout()
+                        .padding(.trailing, max(0, viewport - visibleWidth))
+                    }
+                    .contentMargins(.horizontal, targetSize, for: .scrollContent)
+                    .scrollIndicators(.hidden)
+                    .scrollTargetBehavior(.viewAligned)
+                    .scrollPosition(id: $leadingID, anchor: .leading)
+                    .mask {
+                        HStack(spacing: 0) {
+                            LinearGradient(colors: [.clear, .white], startPoint: .leading, endPoint: .trailing)
+                                .frame(width: targetSize)
+                            Rectangle().fill(.white)
+                            LinearGradient(colors: [.white, .clear], startPoint: .leading, endPoint: .trailing)
+                                .frame(width: targetSize)
+                        }
+                    }
+
+                    HStack(spacing: 0) {
+                        scrollButton(previousLabel, symbol: "chevron.backward",
+                                     target: selected - 1, enabled: selected > 0)
+                        Spacer(minLength: 0)
+                        scrollButton(nextLabel, symbol: "chevron.forward",
+                                     target: selected + 1, enabled: selected < lastStart)
+                    }
+                }
+            }
+        }
+        .frame(height: targetSize)
+        .padding(.horizontal, -PhoneBentoSpacing.panelInset)
+    }
+
+    private func scrollButton(_ title: LocalizedStringKey, symbol: String, target: Int, enabled: Bool) -> some View {
+        Button {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                leadingID = items[target].id
+            }
+        } label: {
+            Label(title, systemImage: symbol)
+                .labelStyle(.iconOnly)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(enabled ? 0.8 : 0.24))
+                .padding(.horizontal, 8)
+                .frame(width: targetSize, height: targetSize,
+                       alignment: symbol == "chevron.backward" ? .leading : .trailing)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
     }
 }
 

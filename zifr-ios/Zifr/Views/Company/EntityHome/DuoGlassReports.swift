@@ -60,6 +60,39 @@ struct DuoGlassReportDisclosure<Content: View>: View {
     }
 }
 
+struct FinancialReportInstitutionAccount: Identifiable {
+    let bank: Institution
+    let account: InstitutionAccount
+
+    var id: String { "\(bank.id):\(account.id)" }
+    var currency: String { DuoGlassReportStyle.currency(account.currency) }
+
+    static func cash(in banks: [Institution]) -> [Self] {
+        activeAccounts(in: banks) {
+            let type = $0.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return ["checking", "savings"].contains(type)
+        }
+    }
+
+    static func phoneCash(in banks: [Institution]) -> [Self] {
+        activeAccounts(in: banks) { $0.hasPhoneCashDetail }
+    }
+
+    static func investments(in banks: [Institution]) -> [Self] {
+        activeAccounts(in: banks) { $0.isPhoneReportInvestment }
+    }
+
+    private static func activeAccounts(
+        in banks: [Institution], matching includes: (InstitutionAccount) -> Bool
+    ) -> [Self] {
+        banks.flatMap { bank in
+            bank.accounts
+                .filter { includes($0) && ExecutiveBriefingSnapshot.isActive($0.status) }
+                .map { Self(bank: bank, account: $0) }
+        }
+    }
+}
+
 struct DuoGlassFinancialSummary: View {
     private enum Metric {
         case cash, cardBalances, availableCredit
@@ -73,34 +106,14 @@ struct DuoGlassFinancialSummary: View {
         }
     }
 
-    private struct CashAccount: Identifiable {
-        let bank: Institution
-        let account: InstitutionAccount
-
-        var id: String { "\(bank.id):\(account.id)" }
-        var currency: String { DuoGlassReportStyle.currency(account.currency) }
-    }
-
     let institutions: [Institution]
     let creditCards: [FinancialCard]
     let availableCredit: Double
     @State private var selectedMetric: Metric = .cash
     @State private var selectedCurrency: String?
 
-    private var cashAccounts: [CashAccount] {
-        institutions.flatMap { bank in
-            bank.accounts
-                .filter { account in
-                    let type = account.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    return ["checking", "savings"].contains(type)
-                        && ExecutiveBriefingSnapshot.isActive(account.status)
-                }
-                .map { CashAccount(bank: bank, account: $0) }
-        }
-    }
-
     var body: some View {
-        let accounts = cashAccounts
+        let accounts = FinancialReportInstitutionAccount.cash(in: institutions)
         let currencies = Set(accounts.map(\.currency)).sorted()
         let currency = selectedCurrency.flatMap { currencies.contains($0) ? $0 : nil }
             ?? (currencies.contains("USD") ? "USD" : currencies.first ?? "USD")

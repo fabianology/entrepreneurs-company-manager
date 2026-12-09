@@ -3,11 +3,26 @@ import SwiftData
 
 struct LoanPaymentsLedgerView: View {
     @Binding var loan: Loan
-    @Binding var editingPaymentId: String?
-    @Binding var paymentDraft: LoanPayment
-    @Binding var showPaymentHUD: Bool
+    let onAdd: () -> Void
+    let onEdit: (LoanPayment) -> Void
+
+    var phoneStyle = false
+    var showsAddPayment = true
 
     var body: some View {
+        if phoneStyle {
+            PhoneReviewPanel(title: Text("Payment ledger")) {
+                ledgerListItems
+                if showsAddPayment {
+                    addPaymentButton.buttonStyle(PhoneReviewButtonStyle())
+                }
+            }
+        } else {
+            legacyLedger
+        }
+    }
+
+    private var legacyLedger: some View {
         ZifrSheetCard(
             title: "PAYMENT LEDGER",
             icon: "list.bullet.rectangle",
@@ -25,21 +40,20 @@ struct LoanPaymentsLedgerView: View {
                     .stroke(Color.white.opacity(0.06), lineWidth: 1)
             )
 
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                editingPaymentId = nil
-                paymentDraft = LoanPayment(id: UUID(), userId: loan.userId, loanId: loan.id, date: Date(), amount: 0, source: "")
-                showPaymentHUD = true
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus")
-                    Text("Add Payment")
-                }
-                .font(.system(size: 13, weight: .bold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
+            addPaymentButton
+                .buttonStyle(MiloomSecondaryButtonStyle())
+        }
+    }
+
+    private var addPaymentButton: some View {
+        Button(action: onAdd) {
+            HStack(spacing: 6) {
+                Image(systemName: "plus")
+                Text("Add Payment")
             }
-            .buttonStyle(MiloomSecondaryButtonStyle())
+            .font(.system(size: 13, weight: .bold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
         }
     }
 
@@ -87,41 +101,56 @@ struct LoanPaymentsLedgerView: View {
     
     private func paymentRow(index: Int, payment: LoanPayment, cumulativeTotal: Double) -> some View {
         Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            editingPaymentId = payment.id.uuidString
-            paymentDraft = LoanPayment(id: payment.id, userId: loan.userId, loanId: loan.id, date: payment.date, amount: payment.amount, source: payment.source)
-            showPaymentHUD = true
+            onEdit(payment)
         } label: {
-            HStack(spacing: 4) {
-                Text("\(index)")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(0.3))
-                    .frame(width: 16, alignment: .leading)
+            if phoneStyle {
+                HStack {
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                        Text(payment.date.formatted(date: .abbreviated, time: .omitted))
+                        Text((payment.source ?? "").isEmpty ? "None" : (payment.source ?? ""))
+                            .font(PhoneBentoStyle.rowSubtitle).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: PhoneBentoSpacing.label) {
+                        Text(payment.amount.currencyString)
+                        Text("Total \(cumulativeTotal.currencyString)")
+                            .font(PhoneBentoStyle.rowSubtitle).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    }
+                }
+                .font(PhoneBentoStyle.rowTitle).monospacedDigit().frame(minHeight: 44)
+                .contentShape(Rectangle())
+            } else {
+                HStack(spacing: 4) {
+                    Text("\(index)")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(Color.white.opacity(0.3))
+                        .frame(width: 16, alignment: .leading)
                 
-                Text(payment.date.formatted(date: .abbreviated, time: .omitted))
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(payment.date.formatted(date: .abbreviated, time: .omitted))
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 
-                Text(payment.amount.currencyString)
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white)
-                    .frame(width: 70, alignment: .leading)
+                    Text(payment.amount.currencyString)
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .frame(width: 70, alignment: .leading)
                 
-                Text((payment.source ?? "").isEmpty ? "None" : (payment.source ?? ""))
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle((payment.source ?? "").isEmpty ? Color.white.opacity(0.4) : .white)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Text((payment.source ?? "").isEmpty ? "None" : (payment.source ?? ""))
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle((payment.source ?? "").isEmpty ? Color.white.opacity(0.4) : .white)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     
-                Text(cumulativeTotal.currencyString)
-                    .font(.system(size: 11, weight: .black, design: .monospaced))
-                    .foregroundStyle(Color(hex: "#C1AA78"))
-                    .frame(width: 70, alignment: .trailing)
+                    Text(cumulativeTotal.currencyString)
+                        .font(.system(size: 11, weight: .black, design: .monospaced))
+                        .foregroundStyle(Color(hex: "#C1AA78"))
+                        .frame(width: 70, alignment: .trailing)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 12)
+                .background(Color(hex: "#2C2C2E").opacity(0.4))
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 12)
-            .background(Color(hex: "#2C2C2E").opacity(0.4))
         }
         .buttonStyle(.plain)
         .contextMenu {

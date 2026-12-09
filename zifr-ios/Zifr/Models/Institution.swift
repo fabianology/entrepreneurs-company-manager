@@ -13,6 +13,7 @@ extension String {
 struct InstitutionAccount: Codable, Identifiable, Hashable {
     var id: String = UUID().uuidString
     var plaidAccountId: String? = nil
+    var plaidAccountType: String? = nil
     var name: String = ""
     var type: String = "Checking"
     var last4: String = ""
@@ -40,6 +41,7 @@ struct InstitutionAccount: Codable, Identifiable, Hashable {
     enum CodingKeys: String, CodingKey {
         case id
         case plaidAccountId = "plaid_account_id"
+        case plaidAccountType = "plaid_account_type"
         case name, type, last4, accountNumber, routingNumber, wireRoutingNumber
         case isTokenizedAccountNumber, balance, availableBalance, currency, apy
         case ownershipType, verificationStatus, persistentAccountId, cardHolder
@@ -56,6 +58,53 @@ struct InstitutionAccount: Codable, Identifiable, Hashable {
     var isCard: Bool {
         ["Credit Card", "Debit Card", "Debit (Linked)", "FSA", "HSA"].contains(type)
     }
+
+    var isInvestment: Bool {
+        let type = type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return type == "investing" || ["investment", "brokerage", "401", "ira", "529", "retirement"]
+            .contains { type.contains($0) }
+    }
+}
+
+extension InstitutionAccount {
+    // Older Plaid imports stored only the subtype. Use the account name as a last
+    // resort for ambiguous types, never for a checking or savings nickname.
+    var isPhoneReportInvestment: Bool {
+        switch plaidAccountType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "investment", "brokerage": return true
+        case "depository", "credit", "loan", "payroll": return false
+        default: break
+        }
+
+        let subtype = Self.reportTypeWords(type)
+        if Self.investmentSubtypes.contains(subtype) || Self.hasInvestmentLabel(subtype) { return true }
+        guard ["", "other", "unknown", "unspecified", "hsa"].contains(subtype) else { return false }
+        let accountName = Self.reportTypeWords(name)
+        return Self.hasInvestmentLabel(accountName) || Self.investmentSubtypes.contains(accountName)
+    }
+
+    private static func reportTypeWords(_ text: String) -> String {
+        let text = text.lowercased().filter { $0 != "(" && $0 != ")" }
+        return text.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+    }
+
+    private static func hasInvestmentLabel(_ words: String) -> Bool {
+        !investmentLabels.isDisjoint(with: words.components(separatedBy: " "))
+    }
+
+    private static let investmentLabels: Set<String> = [
+        "invest", "investing", "investment", "investments", "brokerage", "roth", "ira", "iras",
+        "401a", "401k", "403b", "457b", "529", "530a", "retirement", "pension", "annuity",
+        "rrsp", "rrif", "tfsa", "fhsa", "sipp", "ugma", "utma"
+    ]
+
+    private static let investmentSubtypes: Set<String> = [
+        "401", "403", "457", "cash isa", "crypto exchange", "education savings account",
+        "gic", "health reimbursement arrangement", "isa", "keogh", "lif", "life insurance",
+        "lira", "lrif", "lrsp", "mutual fund", "non custodial wallet", "other insurance",
+        "prediction market", "prif", "profit sharing plan", "qshr", "rdsp", "resp", "rlif",
+        "sarsep", "stock plan", "thrift savings plan", "trust"
+    ]
 }
 
 struct Institution: Identifiable, Codable, Hashable {

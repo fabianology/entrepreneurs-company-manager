@@ -3,6 +3,31 @@ import SwiftUI
 @testable import Zifr
 
 final class ExecutiveBriefingTests: XCTestCase {
+    func testPhoneInvestmentTilesIncludeLegacyAndPlaidAccountsByCurrency() throws {
+        let owner = UUID(), company = UUID()
+        let bank = Institution(userId: owner, companyId: company, name: "SoFi", accounts: [
+            InstitutionAccount(name: "Retirement", type: "Roth", balance: 390),
+            InstitutionAccount(name: "SoFi Roth IRA", type: "Other", balance: 610),
+            InstitutionAccount(plaidAccountType: "investment", name: "Managed portfolio", type: "Other", balance: 500),
+            InstitutionAccount(name: "Work plan", type: "403(b)", balance: 200),
+            InstitutionAccount(name: "Roth contribution fund", type: "Savings", balance: 90),
+            InstitutionAccount(plaidAccountType: "depository", name: "Health", type: "HSA", balance: 70),
+            InstitutionAccount(name: "Previous IRA", type: "IRA", balance: 800, status: "Closed")
+        ])
+        let other = Institution(userId: owner, companyId: company, name: "Second bank", accounts: [
+            InstitutionAccount(name: "Investing", type: "Brokerage", balance: 300),
+            InstitutionAccount(name: "Retirement plan", type: "RRSP", balance: 50, currency: "CAD")
+        ])
+        func totals(_ banks: [Institution]) -> [String: Double] {
+            Dictionary(grouping: FinancialReportInstitutionAccount.investments(in: banks), by: \.currency)
+                .mapValues { $0.reduce(0) { $0 + $1.account.balance } }
+        }
+        let decoded = try JSONDecoder().decode(Institution.self, from: JSONEncoder().encode(bank))
+        XCTAssertEqual(totals([decoded]), ["USD": 1700])
+        XCTAssertEqual(totals([decoded, other]), ["USD": 2000, "CAD": 50])
+        XCTAssertEqual(FinancialReportInstitutionAccount.phoneCash(in: [decoded]).map(\.account.name), ["Roth contribution fund"])
+    }
+
     #if compiler(>=6.4)
     func testDuoSideSwipeFollowsTheOpenPortraitAndCompactGutters() {
         let portraitPage = CGRect(x: 116, y: 0, width: 482, height: 850)

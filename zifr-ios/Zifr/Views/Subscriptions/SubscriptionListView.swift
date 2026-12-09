@@ -11,6 +11,9 @@ struct SubscriptionListView: View {
     var topContentInset: CGFloat?
     var canEdit: Bool = true
     var canAccessCredentials: Bool = true
+    var phoneReportShare: AnyView?
+    var phoneReportNavigation: AnyView?
+    @State private var phoneDetailID: UUID?
     @Environment(AppState.self) private var appState
     @Environment(OnboardingStateManager.self) private var onboardingState
 
@@ -49,7 +52,27 @@ struct SubscriptionListView: View {
     var body: some View {
         ZStack(alignment: .top) {
             Group {
-                if subscriptions.isEmpty {
+                if let phoneReportShare {
+                    PhoneServicesReport(company: company, subscriptions: subscriptions, institutions: institutions,
+                                       cards: cards, share: phoneReportShare, topInset: topContentInset ?? 12,
+                                       onOpen: { phoneDetailID = $0.id })
+                        .navigationDestination(isPresented: Binding(
+                            get: { phoneDetailID != nil },
+                            set: { if !$0 { phoneDetailID = nil } }
+                        )) {
+                            if let sub = subscriptions.first(where: { $0.id == phoneDetailID }) {
+                                phoneServiceDetail(sub)
+                            }
+                        }
+                        .onChange(of: subscriptions.first { $0.id == phoneDetailID }?.id) { _, currentID in
+                            if currentID == nil { phoneDetailID = nil }
+                        }
+                        .onChange(of: vm.deepLinkModelId, initial: true) { _, id in
+                            guard let id, subscriptions.contains(where: { $0.id == id }) else { return }
+                            phoneDetailID = id
+                            vm.deepLinkModelId = nil
+                        }
+                } else if subscriptions.isEmpty {
                     ScrollView {
                         VStack(spacing: 0) {
                             Spacer().frame(height: topContentInset ?? (hideActionBar ? 82 : 70))
@@ -101,6 +124,20 @@ struct SubscriptionListView: View {
         }
     }
     
+    private func phoneServiceDetail(_ sub: Subscription) -> some View {
+        PhoneSubscriptionDetail(sub: sub, subscriptions: subscriptions, institutions: institutions, cards: cards,
+                                vm: vm, canAccessCredentials: canAccessCredentials,
+                                onEdit: editableSubscriptionIDs.contains(sub.id) ? { editingSub = sub } : nil,
+                                onOpenSource: { id in
+                                    phoneDetailID = nil
+                                    vm.activeTab = .financial
+                                    vm.deepLinkModelId = id
+                                })
+            .id(sub.id)
+            .overlay(alignment: .bottom) { phoneReportNavigation }
+            .toolbar(.hidden, for: .navigationBar, .tabBar)
+    }
+
     private var subscriptionActionBar: some View {
         HStack(spacing: 0) {
             HStack(spacing: 6) {

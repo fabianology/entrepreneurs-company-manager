@@ -23,14 +23,30 @@ final class AppViewModel {
     var searchQuery: String = ""
     var showSearch: Bool = false
     var deepLinkModelId: UUID? = nil
+    var phoneInstitutionFromDashboard: UUID?
     private var portfolioPath = NavigationPath()
     var phonePaths: [PhoneTab: NavigationPath] = [:]
+    private(set) var phoneReportRevision: [EntityHomeTab: Int] = [:]
     var path: NavigationPath {
         get { phoneTab.map { phonePaths[$0] ?? NavigationPath() } ?? portfolioPath }
         set {
             if let phoneTab { phonePaths[phoneTab] = newValue }
             else { portfolioPath = newValue }
         }
+    }
+
+    func openPhoneReport(_ tab: EntityHomeTab) {
+        deepLinkModelId = nil
+        phoneInstitutionFromDashboard = nil
+        if phoneTab != nil {
+            phonePaths[.section(tab)] = NavigationPath()
+        } else if let selectedCompany {
+            // On older iPhones the report lives one level above the dashboard.
+            portfolioPath = NavigationPath([selectedCompany])
+        }
+        // Inline financial details and pushed service/document details also hold local navigation state.
+        phoneReportRevision[tab, default: 0] &+= 1
+        activeTab = tab
     }
 
     func setPhoneNavigationEnabled(_ enabled: Bool) {
@@ -51,6 +67,7 @@ final class AppViewModel {
     typealias CompanyTab = EntityHomeTab
 
     func openCompany(_ company: Company, replacingPath: Bool = false) {
+        phoneInstitutionFromDashboard = nil
         selectedCompany = company
         if phoneTab != nil {
             for section in EntityHomeTab.allCases { phonePaths.removeValue(forKey: .section(section)) }
@@ -63,6 +80,7 @@ final class AppViewModel {
     }
 
     func returnToDashboard() {
+        phoneInstitutionFromDashboard = nil
         if phoneTab != nil { phoneTab = .dashboard }
         path = NavigationPath()
     }

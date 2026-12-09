@@ -52,6 +52,11 @@
 		406D74E6936B09401F18B8A8 /* patch_svg2.py in Resources */ = {isa = PBXBuildFile; fileRef = AF3E68AC8EB242191A2179B1 /* patch_svg2.py */; };
 		40C9CCA521F7F73BCCBDB876 /* InstitutionCardsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 246C3FC623F0712EFC4736F7 /* InstitutionCardsSection.swift */; };
 		46CFAE72D8A339D9D82C3BFC /* FinancialView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D41C9EDA3C03BC51214E35D5 /* FinancialView.swift */; };
+		F4C6A7860EDE4B5B889049A1 /* PhoneInstitutionOverview.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4C6A7860EDE4B5B889049A2 /* PhoneInstitutionOverview.swift */; };
+		ADC6578CC64C4A97830D2001 /* PhoneInvestmentAccountView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADC6578CC64C4A97830D2002 /* PhoneInvestmentAccountView.swift */; };
+		379AA003E61C442FB7001721 /* PhoneCashAccountPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 379AA003E61C442FB7001722 /* PhoneCashAccountPage.swift */; };
+		113DD624D1314AA490BF7A11 /* PhoneCreditCardPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 113DD624D1314AA490BF7A12 /* PhoneCreditCardPage.swift */; };
+		481AC7390430456AA55265A1 /* PhoneStandaloneLoanPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 481AC7390430456AA55265A2 /* PhoneStandaloneLoanPage.swift */; };
 		472055785FB4D13155179994 /* PortfolioIntelligence.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF75CE575DD3FC8735C66778 /* PortfolioIntelligence.swift */; };
 		4A16AEBEDD46F3A2F0A25E0E /* DeleteAccountView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E887249A0FFD7B7E241F697F /* DeleteAccountView.swift */; };
 		4DED2E7D5075E8F5E4236C7E /* SearchDocumentIndexer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEFE5D7D69FA9F6354C428FF /* SearchDocumentIndexer.swift */; };
@@ -81,6 +86,8 @@
 		7C8880D956CBD98BEEFA0F69 /* GlobalSearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0616C7556254F7EE8C39FF3 /* GlobalSearchView.swift */; };
 		7CCEAABFA9D6A6E79EE5F208 /* LoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A805E3AF7A5C2535E780EF24 /* LoginView.swift */; };
 		7F5587DB6B51FFC6F517FD51 /* SubscriptionListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E254651338FC3ED687C1BF3F /* SubscriptionListView.swift */; };
+		37DC919473684FD6A58F713D /* PhoneServicesReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = C49D31AA8BFC45CEBB2AB82A /* PhoneServicesReport.swift */; };
+		79A4A254F8124C99AD7E53B8 /* PhoneSubscriptionDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AC6B51B187544C795ADC004 /* PhoneSubscriptionDetail.swift */; };
 		7FFDE677BAC44E67A0FFA844 /* AddSubscriptionWizard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 963885CDE8BC1E19192BDAEC /* AddSubscriptionWizard.swift */; };
 		809A04619167553B473B316F /* EntityDocumentSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2348CF988672E52D0C0A67C9 /* EntityDocumentSection.swift */; };
 		88974DA6FB57F4806E327280 /* BusinessExpenseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 108E19EBAB1C1F8C3F00871A /* BusinessExpenseTests.swift */; };
@@ -149,6 +156,7 @@
 		F3C8F7FCF07D7EB18920A54B /* ActivityLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4101F9620312FEC6BD9A1DD3 /* ActivityLog.swift */; };
 		F3D4FC31B24A27032848AF07 /* GeminiService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2D29FAAC42DB16C9DB89283 /* GeminiService.swift */; };
 		F583B5C82FBD983E6CA21FB5 /* DocumentListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE716A0EE836D6C85D35CA28 /* DocumentListView.swift */; };
+		B64B750FBC604362AA7DE501 /* PhoneDocumentDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = B64B750FBC604362AA7DE502 /* PhoneDocumentDetail.swift */; };
 		F705C282AF1344042610936A /* AppViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 708E295DDABD085515D80626 /* AppViewModel.swift */; };
 		FC2184DCACD5FE946FD1A704 /* GeminiLiveClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F79056214FD3154519E3427 /* GeminiLiveClient.swift */; };
 		FCA35AF5B99CE0CFCD8E35C1 /* UniversalSearchEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4CF15FE604668FE191E00BD /* UniversalSearchEngine.swift */; };
@@ -291,14 +299,22 @@
 		D1A73D787862A2955DEB8BEA /* OnboardingStateManager.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OnboardingStateManager.swift; sourceTree = "<group>"; };
 		D2D29FAAC42DB16C9DB89283 /* GeminiService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeminiService.swift; sourceTree = "<group>"; };
 		D41C9EDA3C03BC51214E35D5 /* FinancialView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinancialView.swift; sourceTree = "<group>"; };
+		F4C6A7860EDE4B5B889049A2 /* PhoneInstitutionOverview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneInstitutionOverview.swift; sourceTree = "<group>"; };
+		ADC6578CC64C4A97830D2002 /* PhoneInvestmentAccountView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneInvestmentAccountView.swift; sourceTree = "<group>"; };
+		379AA003E61C442FB7001722 /* PhoneCashAccountPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCashAccountPage.swift; sourceTree = "<group>"; };
+		113DD624D1314AA490BF7A12 /* PhoneCreditCardPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCreditCardPage.swift; sourceTree = "<group>"; };
+		481AC7390430456AA55265A2 /* PhoneStandaloneLoanPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneStandaloneLoanPage.swift; sourceTree = "<group>"; };
 		D566C75171D24A33263FD868 /* AudioCaptureManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioCaptureManager.swift; sourceTree = "<group>"; };
 		D89FF19CB274064BB06D6017 /* Loan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Loan.swift; sourceTree = "<group>"; };
 		DCADE3750A4CFA0353D88977 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		DE716A0EE836D6C85D35CA28 /* DocumentListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentListView.swift; sourceTree = "<group>"; };
+		B64B750FBC604362AA7DE502 /* PhoneDocumentDetail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneDocumentDetail.swift; sourceTree = "<group>"; };
 		DED9E3791E6144EF3D1E230C /* DocumentCategoryCoverFlow.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DocumentCategoryCoverFlow.swift; sourceTree = "<group>"; };
 		DF70FB9809DC283BDC256668 /* PremiumModels.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PremiumModels.swift; sourceTree = "<group>"; };
 		E0616C7556254F7EE8C39FF3 /* GlobalSearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalSearchView.swift; sourceTree = "<group>"; };
 		E254651338FC3ED687C1BF3F /* SubscriptionListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubscriptionListView.swift; sourceTree = "<group>"; };
+		C49D31AA8BFC45CEBB2AB82A /* PhoneServicesReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneServicesReport.swift; sourceTree = "<group>"; };
+		9AC6B51B187544C795ADC004 /* PhoneSubscriptionDetail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneSubscriptionDetail.swift; sourceTree = "<group>"; };
 		E37853EBF92DDAF1AC5B60F9 /* LoanHUD.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoanHUD.swift; sourceTree = "<group>"; };
 		E400F300CB45766A04AC1057 /* PushNotificationService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PushNotificationService.swift; sourceTree = "<group>"; };
 		E4CF15FE604668FE191E00BD /* UniversalSearchEngine.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = UniversalSearchEngine.swift; sourceTree = "<group>"; };
@@ -409,6 +425,11 @@
 				88F0A2079C593115BD54D73D /* FinancialCardView.swift */,
 				6270511A82E324E0EC29FE87 /* FinancialCardVisual.swift */,
 				D41C9EDA3C03BC51214E35D5 /* FinancialView.swift */,
+				F4C6A7860EDE4B5B889049A2 /* PhoneInstitutionOverview.swift */,
+				ADC6578CC64C4A97830D2002 /* PhoneInvestmentAccountView.swift */,
+				379AA003E61C442FB7001722 /* PhoneCashAccountPage.swift */,
+				113DD624D1314AA490BF7A12 /* PhoneCreditCardPage.swift */,
+				481AC7390430456AA55265A2 /* PhoneStandaloneLoanPage.swift */,
 				2E4DFF2E12CA02748A1371FB /* InstitutionAccountHUD.swift */,
 				54774DFBBCD027BA0D258CD4 /* InstitutionAccountsSection.swift */,
 				246C3FC623F0712EFC4736F7 /* InstitutionCardsSection.swift */,
@@ -494,6 +515,7 @@
 			isa = PBXGroup;
 			children = (
 				DE716A0EE836D6C85D35CA28 /* DocumentListView.swift */,
+				B64B750FBC604362AA7DE502 /* PhoneDocumentDetail.swift */,
 			);
 			path = Documents;
 			sourceTree = "<group>";
@@ -527,6 +549,8 @@
 				99D7628D8C499839405F0CB0 /* EditSubscriptionSheet.swift */,
 				78234E057971B6C798716C8A /* PremiumSubscriptionCard.swift */,
 				E254651338FC3ED687C1BF3F /* SubscriptionListView.swift */,
+				C49D31AA8BFC45CEBB2AB82A /* PhoneServicesReport.swift */,
+				9AC6B51B187544C795ADC004 /* PhoneSubscriptionDetail.swift */,
 				C2E5474636781197EFD277E8 /* SubscriptionReceiptView.swift */,
 			);
 			path = Subscriptions;
@@ -824,6 +848,7 @@
 				A1026CAC0000000000000001 /* PortfolioCache.swift in Sources */,
 				67636BB971C2E199B6398175 /* Date+Formatting.swift in Sources */,
 				F583B5C82FBD983E6CA21FB5 /* DocumentListView.swift in Sources */,
+				B64B750FBC604362AA7DE501 /* PhoneDocumentDetail.swift in Sources */,
 				E47D3D940DF56A8FE62E9AF8 /* DocumentScannerService.swift in Sources */,
 				0E12DFAB3B1D3B37EB2CE881 /* EditCardSheet.swift in Sources */,
 				0E12DFAC3B1D3B37EB2CE882 /* CardScannerView.swift in Sources */,
@@ -845,6 +870,11 @@
 				D00128A20000000000000001 /* DuoGlassReports.swift in Sources */,
 				D02211A00000000000000001 /* DuoSideGestures.swift in Sources */,
 				46CFAE72D8A339D9D82C3BFC /* FinancialView.swift in Sources */,
+				F4C6A7860EDE4B5B889049A1 /* PhoneInstitutionOverview.swift in Sources */,
+				ADC6578CC64C4A97830D2001 /* PhoneInvestmentAccountView.swift in Sources */,
+				379AA003E61C442FB7001721 /* PhoneCashAccountPage.swift in Sources */,
+				113DD624D1314AA490BF7A11 /* PhoneCreditCardPage.swift in Sources */,
+				481AC7390430456AA55265A1 /* PhoneStandaloneLoanPage.swift in Sources */,
 				FC2184DCACD5FE946FD1A704 /* GeminiLiveClient.swift in Sources */,
 				69D91C3C7B5CDA51965F9B7C /* GeminiLiveModels.swift in Sources */,
 				F3D4FC31B24A27032848AF07 /* GeminiService.swift in Sources */,
@@ -873,6 +903,8 @@
 				7C20858C14F22D7330FC76BE /* SharedComponents.swift in Sources */,
 				97F4951B0BB0D4281C26DBAE /* Subscription.swift in Sources */,
 				7F5587DB6B51FFC6F517FD51 /* SubscriptionListView.swift in Sources */,
+				37DC919473684FD6A58F713D /* PhoneServicesReport.swift in Sources */,
+				79A4A254F8124C99AD7E53B8 /* PhoneSubscriptionDetail.swift in Sources */,
 				207C9BFEFAC75097C2826E47 /* SubscriptionReceiptView.swift in Sources */,
 				5EBA22404FBAACD632D6D989 /* SupabaseService.swift in Sources */,
 				70EE39CA7BCCCD2D63E45822 /* View+Glass.swift in Sources */,

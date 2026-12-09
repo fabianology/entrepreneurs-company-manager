@@ -4,6 +4,7 @@ import SwiftData
 // MARK: - Institution Loans Section
 struct InstitutionLoansSection: View {
     let loans: [Loan]
+    var phoneRows = false
     var canAdd: Bool = false
     var editableLoanIDs: Set<UUID> = []
     let onAdd: () -> Void
@@ -11,6 +12,26 @@ struct InstitutionLoansSection: View {
     let onDelete: (Loan) -> Void
 
     var body: some View {
+        if phoneRows {
+            PhoneInstitutionLinkedRows(items: loans, editableIDs: editableLoanIDs,
+                addTitle: "Add loan", deleteTitle: "Delete Loan", canAdd: canAdd,
+                onAdd: onAdd, onEdit: onEdit, onDelete: onDelete) { loan in
+                HStack {
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                        Text(loan.name.isEmpty ? "Unnamed Loan" : loan.name).font(PhoneBentoStyle.rowTitle)
+                        Text("\(loan.interestRate.formatted())% APR · \(loan.startDate.numericDisplay)\(loan.maturityDate.map { " → " + $0.numericDisplay } ?? "")")
+                            .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    }
+                    Spacer()
+                    Text(loan.principalAmount.currencyString).font(PhoneBentoStyle.rowTitle)
+                }
+            }
+        } else {
+            legacySection
+        }
+    }
+
+    private var legacySection: some View {
         ZifrSheetCard(
             title: "LOANS",
             icon: "doc.text",

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ForgotPasswordSheet: View {
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Bindable var authViewModel: AuthViewModel
     @Environment(\.dismiss) private var dismiss
     
@@ -13,6 +14,45 @@ struct ForgotPasswordSheet: View {
     }
     
     var body: some View {
+        if layout.isStandardIPhone { phoneSheet } else { legacySheet }
+    }
+
+    private var phoneSheet: some View {
+        PhoneRecoverySheet(
+            icon: showSuccess ? "envelope" : "key.viewfinder",
+            title: showSuccess ? "Check your inbox" : "Reset password",
+            message: showSuccess
+                ? "If there’s a MILOOM account for \(email), you’ll receive a link to reset your password."
+                : "Enter your MILOOM account email and we’ll send you a reset link.",
+            cancel: { dismiss() }
+        ) {
+            if showSuccess {
+                Button("Back to sign in") { dismiss() }
+                    .buttonStyle(PhoneAuthActionStyle(color: PhoneBentoStyle.activeReportTile))
+            } else {
+                PhoneAuthEmailField(email: $email).disabled(authViewModel.isLoading)
+                if let message = authViewModel.authError {
+                    Text(message).font(.footnote)
+                }
+                Button {
+                    let address = email.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Task {
+                        if await authViewModel.resetPassword(email: address) {
+                            email = address
+                            showSuccess = true
+                        }
+                    }
+                } label: {
+                    if authViewModel.isLoading { ProgressView().tint(.white) }
+                    else { Text("Send reset link") }
+                }
+                .buttonStyle(PhoneAuthActionStyle())
+                .disabled(!PhoneAuthEmailField.isValid(email) || authViewModel.isLoading)
+            }
+        }
+    }
+
+    private var legacySheet: some View {
         ZStack {
             Color(hex: "#141414").ignoresSafeArea()
                 .onTapGesture {
@@ -151,5 +191,41 @@ struct ForgotPasswordSheet: View {
         .presentationCornerRadius(24)
         .presentationBackground(Color(hex: "#141414"))
         .preferredColorScheme(.dark)
+    }
+}
+
+struct PhoneRecoverySheet<Content: View>: View {
+    let icon: String
+    let title: String
+    let message: String
+    let cancel: () -> Void
+    @ViewBuilder var content: Content
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Image(systemName: icon).font(.title2.weight(.medium))
+                        .foregroundStyle(Color(hex: "#BFAB78")).accessibilityHidden(true)
+                    Spacer()
+                    Button("Cancel", action: cancel).buttonStyle(PhoneReviewButtonStyle(compact: true))
+                }
+                .padding(.bottom, 8)
+                Text(title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text(message).font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    .padding(.bottom, 8)
+                content
+            }
+            .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+            .padding(.vertical, 24)
+        }
+        .foregroundStyle(.white)
+        .scrollDismissesKeyboard(.interactively)
+        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .preferredColorScheme(.dark)
+        .presentationDragIndicator(.visible)
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.54), .large])
+        .presentationCornerRadius(26)
     }
 }

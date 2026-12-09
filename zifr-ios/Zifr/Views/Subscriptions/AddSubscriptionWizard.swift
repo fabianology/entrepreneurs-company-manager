@@ -9,6 +9,9 @@ struct AddSubscriptionWizard: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var appState
 
+    @Environment(MiloomDuoLayoutState.self) private var layout
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var furthestStep = 1
     @State private var currentStep: Int = 1
     @State private var completedSteps: Set<Int> = []
     @State private var isSaving = false
@@ -44,53 +47,8 @@ struct AddSubscriptionWizard: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                Color(hex: "#1C1C1E").ignoresSafeArea()
-                    .onTapGesture {
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                    }
-                
-                ScrollView {
-                    VStack(spacing: 24) {
-                        if !completedSteps.isEmpty {
-                            collapsedStepsView
-                                .padding(.horizontal, 24)
-                        }
-                        
-                        headerView
-                        
-                        VStack(spacing: 16) {
-                            stepOneLogin
-                            stepTwoBilling
-                            stepThreeSupplemental
-                            stepFourEmails
-                            
-                            if currentStep >= 4 {
-                                let canSubmit = !sub.name.isEmpty && (!sub.linkedEmails.isEmpty || hasSkippedEmail)
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-                                    save()
-                                } label: {
-                                    Text(isSaving ? "Saving…" : "Done")
-                                        .font(.system(size: 16, weight: .bold))
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 54)
-                                }
-                                .disabled(!canSubmit || isSaving)
-                                .buttonStyle(MiloomPrimaryButtonStyle())
-                                .padding(.top, 16)
-                                .transition(.opacity.combined(with: .move(edge: .bottom)))
-                            }
-                        }
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, 60)
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                    }
-                }
-                .scrollDismissesKeyboard(.interactively)
+            Group {
+                if layout.isStandardIPhone { phoneContent } else { legacyContent }
             }
             .disabled(isSaving)
             .navigationBarTitleDisplayMode(.inline)
@@ -106,13 +64,13 @@ struct AddSubscriptionWizard: View {
                 }
                 
                 ToolbarItem(placement: .topBarTrailing) {
-                    let canSave = completedSteps.contains(1)
+                    let canSave = layout.isStandardIPhone ? currentStep > 1 && hasServiceName : completedSteps.contains(1)
                     Button(isSaving ? "Saving…" : "Save") {
                         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
                         save()
                     }
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(canSave ? Color(hex: "#30D158") : Color.white.opacity(0.3))
+                    .foregroundStyle(canSave ? Color(hex: layout.isStandardIPhone ? "#65A78D" : "#30D158") : Color.white.opacity(0.3))
                     .disabled(!canSave || isSaving)
                 }
             }
@@ -187,6 +145,57 @@ struct AddSubscriptionWizard: View {
         }
     }
 
+    private var legacyContent: some View {
+        ZStack {
+            Color(hex: "#1C1C1E").ignoresSafeArea()
+                .onTapGesture {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+
+            ScrollView {
+                VStack(spacing: 24) {
+                    if !completedSteps.isEmpty {
+                        collapsedStepsView
+                            .padding(.horizontal, 24)
+                    }
+
+                    headerView
+
+                    VStack(spacing: 16) {
+                        stepOneLogin
+                        stepTwoBilling
+                        stepThreeSupplemental
+                        stepFourEmails
+
+                        if currentStep >= 4 {
+                            let canSubmit = !sub.name.isEmpty && (!sub.linkedEmails.isEmpty || hasSkippedEmail)
+                            Button {
+                                UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                                save()
+                            } label: {
+                                Text(isSaving ? "Saving…" : "Done")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 54)
+                            }
+                            .disabled(!canSubmit || isSaving)
+                            .buttonStyle(MiloomPrimaryButtonStyle())
+                            .padding(.top, 16)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        }
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 60)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+    }
+
     // MARK: - Bindings
     private var dayBinding: Binding<Int> {
         Binding(
@@ -229,6 +238,45 @@ struct AddSubscriptionWizard: View {
         let formatter = NumberFormatter()
         formatter.numberStyle = .ordinal
         return formatter.string(from: NSNumber(value: n)) ?? "\(n)"
+    }
+
+    private var nameBinding: Binding<String> {
+        Binding(get: {
+            sub.name
+        }, set: { newName in
+            sub.name = newName
+            if !hasManuallyEditedWebsite {
+                let cleanName = newName.lowercased().replacingOccurrences(of: " ", with: "")
+                sub.website = cleanName.isEmpty ? "" : cleanName + ".com"
+            }
+        })
+    }
+
+    private var websiteBinding: Binding<String> {
+        Binding(get: {
+            sub.website ?? ""
+        }, set: { newWebsite in
+            sub.website = newWebsite
+            hasManuallyEditedWebsite = true
+        })
+    }
+
+    private var cycleBinding: Binding<String> {
+        Binding(
+            get: { sub.billingCycle },
+            set: { newCycle in
+                guard newCycle != sub.billingCycle else { return }
+                sub.billingCycle = newCycle
+                if newCycle == "Monthly" {
+                    sub.nextRenewal = "1"
+                    sub.nextRenewalAt = SubscriptionRenewalScheduler.nextDueDate(monthlyDay: 1)
+                } else {
+                    let nextDue = SubscriptionRenewalScheduler.nextDueDate(from: Date(), cycle: .yearly)
+                    sub.nextRenewalAt = nextDue
+                    sub.nextRenewal = SubscriptionRenewalScheduler.yearlyDisplayDate(nextDue)
+                }
+            }
+        )
     }
 
     // MARK: - Navigation Logic
@@ -351,21 +399,8 @@ struct AddSubscriptionWizard: View {
         if currentStep == 1 {
             VStack(spacing: 12) {
                 HStack(spacing: 12) {
-                    ZifrField(label: "SERVICE NAME", placeholder: "e.g. Shopify", text: Binding(get: {
-                        sub.name
-                    }, set: { newName in
-                        sub.name = newName
-                        if !hasManuallyEditedWebsite {
-                            let cleanName = newName.lowercased().replacingOccurrences(of: " ", with: "")
-                            sub.website = cleanName.isEmpty ? "" : cleanName + ".com"
-                        }
-                    }))
-                    ZifrField(label: "WEBSITE", placeholder: "e.g. shopify.com", text: Binding(get: {
-                        sub.website ?? ""
-                    }, set: { newWebsite in
-                        sub.website = newWebsite
-                        hasManuallyEditedWebsite = true
-                    }), keyboardType: .URL)
+                    ZifrField(label: "SERVICE NAME", placeholder: "e.g. Shopify", text: nameBinding)
+                    ZifrField(label: "WEBSITE", placeholder: "e.g. shopify.com", text: websiteBinding, keyboardType: .URL)
                 }
                 
                 HStack(spacing: 12) {
@@ -448,21 +483,7 @@ struct AddSubscriptionWizard: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(Color.white.opacity(0.45))
                         
-                        CustomSegmentedControl(options: ["Monthly", "Yearly"], selection: Binding(
-                            get: { sub.billingCycle },
-                            set: { newCycle in
-                                guard newCycle != sub.billingCycle else { return }
-                                sub.billingCycle = newCycle
-                                if newCycle == "Monthly" {
-                                    sub.nextRenewal = "1"
-                                    sub.nextRenewalAt = SubscriptionRenewalScheduler.nextDueDate(monthlyDay: 1)
-                                } else {
-                                    let nextDue = SubscriptionRenewalScheduler.nextDueDate(from: Date(), cycle: .yearly)
-                                    sub.nextRenewalAt = nextDue
-                                    sub.nextRenewal = SubscriptionRenewalScheduler.yearlyDisplayDate(nextDue)
-                                }
-                            }
-                        ))
+                        CustomSegmentedControl(options: ["Monthly", "Yearly"], selection: cycleBinding)
                     }
                     
                     PremiumRow {
@@ -532,6 +553,7 @@ struct AddSubscriptionWizard: View {
                                 companyId: sub.companyId,
                                 institutions: institutions,
                                 cards: cards,
+                                sourceName: sub.name,
                                 onSelect: { id, name in
                                     sub.paymentMethodId = id
                                     sub.paymentMethod = name
@@ -590,11 +612,7 @@ struct AddSubscriptionWizard: View {
         if currentStep == 3 {
             VStack(spacing: 12) {
                 Button {
-                    subDraft = SubService()
-                    subDraftID = nil
-                    isNewSubService = true
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    showSubServiceHUD = true
+                    openSupplement(nil)
                 } label: {
                     HStack(spacing: 8) {
                         Text("💾").font(.system(size: 14))
@@ -608,11 +626,7 @@ struct AddSubscriptionWizard: View {
                 
                 ForEach(sub.subServices) { ss in
                     Button {
-                        subDraft = ss
-                        subDraftID = ss.id
-                        isNewSubService = false
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        showSubServiceHUD = true
+                        openSupplement(ss)
                     } label: {
                         HStack {
                             Text(ss.name.isEmpty ? "Unnamed" : ss.name)
@@ -652,11 +666,7 @@ struct AddSubscriptionWizard: View {
         if currentStep == 4 {
             VStack(spacing: 12) {
                 Button {
-                    emailDraft = LinkedEmail()
-                    emailDraftIndex = nil
-                    isNewEmail = true
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    showEmailHUD = true
+                    openEmail(nil)
                 } label: {
                     HStack(spacing: 8) {
                         Text("✉️").font(.system(size: 14))
@@ -671,11 +681,7 @@ struct AddSubscriptionWizard: View {
                 ForEach(sub.linkedEmails.indices, id: \.self) { i in
                     let email = sub.linkedEmails[i]
                     Button {
-                        emailDraft = email
-                        emailDraftIndex = i
-                        isNewEmail = false
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        showEmailHUD = true
+                        openEmail(i)
                     } label: {
                         HStack {
                             Text(email.email.isEmpty ? "No Address" : email.email)
@@ -741,6 +747,247 @@ struct AddSubscriptionWizard: View {
 
     private func serviceTypePickerTitle(_ value: String) -> String {
         value == RecurringServiceType.subscription.rawValue ? "Subs" : value.capitalized
+    }
+}
+
+private extension AddSubscriptionWizard {
+    var hasServiceName: Bool { !sub.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var fieldColumns: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) :
+            AnyLayout(HStackLayout(alignment: .top, spacing: 8))
+    }
+
+    var phoneContent: some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(spacing: PhoneBentoSpacing.item) {
+                    if currentStep == 5 { phoneHeader }
+                    ForEach(1..<currentStep, id: \.self) { step in
+                        Button { visit(step) } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color(hex: "#65A78D"))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(stepLabel(step)).font(PhoneBentoStyle.rowTitle)
+                                    Text(summary(step)).font(PhoneBentoStyle.rowSubtitle).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.down").font(.caption)
+                            }
+                            .padding(PhoneBentoSpacing.panelInset)
+                            .background { PhoneReportSectionGlass() }
+                        }.buttonStyle(.plain)
+                    }
+                    if currentStep < 5 {
+                        phoneHeader
+                        GeometryReader { geometry in
+                            HStack(spacing: 6) {
+                                ForEach(1...4, id: \.self) { step in
+                                    Button { visit(step) } label: {
+                                        Capsule().fill(Color(hex: step == currentStep ? "#497676" : "#394044"))
+                                            .frame(height: 6)
+                                            .frame(maxHeight: .infinity)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .frame(width: max(0, geometry.size.width * 0.60 - 18) * (step == currentStep ? 0.5 : 1.0 / 6))
+                                    .buttonStyle(.plain)
+                                    .disabled(step > furthestStep || (step > 1 && !hasServiceName))
+                                    .accessibilityLabel(stepLabel(step))
+                                    .accessibilityAddTraits(step == currentStep ? .isSelected : [])
+                                }
+                            }.frame(maxWidth: .infinity)
+                        }.frame(height: 44)
+                        VStack(alignment: .leading, spacing: 12) {
+                            switch currentStep {
+                            case 1: detailsFields
+                            case 2: billingFields
+                            case 3: supplementalFields
+                            default: emailFields
+                            }
+                        }
+                        .padding(PhoneBentoSpacing.panelInset)
+                        .background { PhoneReportSectionGlass() }
+                    }
+                    HStack(spacing: 8) {
+                        if currentStep > 1 {
+                            Button("Back") { visit(currentStep - 1) }.buttonStyle(PhoneReviewButtonStyle(compact: true))
+                        }
+                        if currentStep == 3 || (currentStep == 4 && sub.linkedEmails.isEmpty) {
+                            Button("Skip") { visit(currentStep + 1) }.buttonStyle(PhoneReviewButtonStyle(compact: true))
+                        }
+                        if currentStep == 5 {
+                            Button(action: save) {
+                                Text(isSaving ? "Saving…" : "Save").font(.headline)
+                                    .frame(maxWidth: .infinity, minHeight: 48)
+                                    .background(Color(hex: "#166A4E"), in: RoundedRectangle(cornerRadius: 13))
+                            }.buttonStyle(.plain).disabled(!hasServiceName).accessibilityIdentifier("service.add.save")
+                        } else {
+                            Button("Next") { visit(currentStep + 1) }
+                                .buttonStyle(PhoneWizardActionStyle())
+                                .disabled(!hasServiceName || (currentStep == 4 && sub.linkedEmails.isEmpty))
+                        }
+                    }
+                }
+                .id("service.wizard.top")
+                .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+                .padding(.vertical, PhoneBentoSpacing.item)
+            }
+            .onChange(of: currentStep) { _, _ in scroll.scrollTo("service.wizard.top", anchor: .top) }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .scrollIndicators(.hidden)
+        .foregroundStyle(.white)
+        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .presentationDragIndicator(.visible)
+    }
+
+    func visit(_ step: Int) {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        furthestStep = max(furthestStep, step)
+        currentStep = step
+    }
+
+    func stepLabel(_ step: Int) -> LocalizedStringKey {
+        switch step {
+        case 1: "Service details"
+        case 2: "Billing"
+        case 3: "Supplemental services"
+        default: "Linked emails"
+        }
+    }
+
+    func summary(_ step: Int) -> String {
+        switch step {
+        case 1: return sub.name
+        case 2:
+            if sub.isFree { return String(localized: "Free") }
+            return DuoGlassReportStyle.amount(sub.cost, currency: DuoGlassReportStyle.currency(sub.currency)) + " · " + sub.billingCycle
+        case 3: return sub.subServices.isEmpty ? String(localized: "None added") : sub.subServices.map(\.name).joined(separator: ", ")
+        default: return sub.linkedEmails.isEmpty ? String(localized: "Skipped") : sub.linkedEmails.map(\.email).joined(separator: ", ")
+        }
+    }
+
+    var phoneHeader: some View {
+        let title: LocalizedStringKey = switch currentStep {
+        case 1: "Add a Service"
+        case 2: "Billing information"
+        case 3: "Supplemental services"
+        case 4: "Linked emails"
+        default: "Ready to save"
+        }
+        let subtitle: LocalizedStringKey = switch currentStep {
+        case 1: "Enter the service name and login details."
+        case 2: "Set the cost, renewal, and payment method."
+        case 3: "Add any services billed with this plan."
+        default: "Add the email addresses used for this service."
+        }
+        return VStack(spacing: 6) {
+            Text(title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            if currentStep != 5 { Text(subtitle).font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk) }
+        }.multilineTextAlignment(.center).padding(.top, PhoneBentoSpacing.item)
+    }
+
+    var detailsFields: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ZifrField(label: "Service name", placeholder: "e.g. Shopify", text: nameBinding)
+            ZifrField(label: "Website", placeholder: "Website address", text: websiteBinding, keyboardType: .URL)
+            fieldColumns {
+                ZifrAutocompleteField(label: "Login ID", placeholder: "Email or username", text: Binding(get: { sub.loginId ?? "" }, set: { sub.loginId = $0 }),
+                                      keyboardType: .emailAddress, textContentType: .username,
+                                      suggestions: Array(Set(appState.subscriptions.compactMap(\.loginId))).sorted())
+                ZifrField(label: "Password", placeholder: "••••••••", text: Binding(get: { sub.password ?? "" }, set: { sub.password = $0 }),
+                          isSecure: true, textContentType: .password)
+            }
+            DynamicLoginLabelView(loginId: sub.loginId ?? "", ignoreSubscriptionId: sub.id.uuidString)
+            ZifrField(label: "Purpose & notes", placeholder: "What do you use this service for?", text: Binding(get: { sub.notes ?? "" }, set: { sub.notes = $0 }))
+        }
+    }
+
+    @ViewBuilder var billingFields: some View {
+        fieldColumns {
+            CompactPickerField(title: "Pricing", options: ["paid", "free"], selection: $sub.pricingModel)
+                .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
+            CompactPickerField(title: "Service type", options: RecurringServiceType.allCases.map(\.rawValue), selection: serviceTypeBinding)
+        }
+        if !sub.isFree {
+            fieldColumns {
+                PhoneReviewField("Base plan cost") {
+                    HStack { Text(sub.currency).font(.caption); DoubleField(placeholder: "0.00", value: $sub.cost) }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Autopay").font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    Toggle("Autopay", isOn: Binding(get: { sub.renew == "Auto" }, set: { sub.renew = $0 ? "Auto" : "Manual" }))
+                        .labelsHidden().tint(.zifrBG).frame(minHeight: 44)
+                }
+            }
+            Text("Billing cycle").font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            PhoneReportPillPicker(options: ["Monthly", "Yearly"], selection: cycleBinding) { Text($0) }
+            PhoneReviewField("Renews on") {
+                if sub.billingCycle == "Monthly" {
+                    Picker("Renews on", selection: dayBinding) {
+                        ForEach(1...31, id: \.self) { Text(ordinal($0)).tag($0) }
+                    }.labelsHidden()
+                } else {
+                    DatePicker("Renews on", selection: renewalDateBinding, displayedComponents: .date).labelsHidden()
+                }
+            }
+        }
+        Toggle("Active", isOn: Binding(get: { sub.status == "Active" }, set: { sub.status = $0 ? "Active" : "Paused" })).tint(.zifrBG)
+        if !sub.isFree {
+            PhoneReviewField("Paid from") {
+                NavigationLink {
+                    PaymentMethodPickerView(currentMethod: sub.paymentMethod ?? "", currentMethodId: sub.paymentMethodId,
+                                            companyId: sub.companyId, institutions: institutions, cards: cards, sourceName: sub.name) { id, name in
+                        sub.paymentMethodId = id
+                        sub.paymentMethod = name
+                    }
+                } label: {
+                    HStack { Text(paymentMethodWithInstitution.isEmpty ? "Select payment method" : paymentMethodWithInstitution); Spacer(); Image(systemName: "chevron.forward").font(.caption) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder var supplementalFields: some View {
+        Button("Add supplemental service") { openSupplement(nil) }.buttonStyle(PhoneWizardActionStyle())
+        ForEach(sub.subServices) { service in
+            Button { openSupplement(service) } label: {
+                HStack {
+                    Text(service.name); Spacer()
+                    Text(DuoGlassReportStyle.amount(service.cost, currency: DuoGlassReportStyle.currency(sub.currency)))
+                    Image(systemName: "chevron.forward").font(.caption)
+                }.frame(minHeight: 44)
+            }.buttonStyle(.plain)
+        }
+    }
+
+    @ViewBuilder var emailFields: some View {
+        Button("Add linked email") { openEmail(nil) }.buttonStyle(PhoneWizardActionStyle())
+        ForEach(sub.linkedEmails.indices, id: \.self) { index in
+            Button { openEmail(index) } label: {
+                HStack {
+                    Text(sub.linkedEmails[index].email); Spacer()
+                    Text(sub.linkedEmails[index].usedFor).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    Image(systemName: "chevron.forward").font(.caption)
+                }.frame(minHeight: 44)
+            }.buttonStyle(.plain)
+        }
+    }
+
+    func openSupplement(_ service: SubService?) {
+        subDraft = service ?? SubService()
+        subDraftID = service?.id
+        isNewSubService = service == nil
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        showSubServiceHUD = true
+    }
+
+    func openEmail(_ index: Int?) {
+        emailDraft = index.map { sub.linkedEmails[$0] } ?? LinkedEmail()
+        emailDraftIndex = index
+        isNewEmail = index == nil
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        showEmailHUD = true
     }
 }
 

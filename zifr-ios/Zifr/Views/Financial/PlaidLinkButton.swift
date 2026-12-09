@@ -9,6 +9,7 @@ struct PlaidLinkButton: View {
     var institutionId: UUID? = nil
     var buttonText: String = "Connect Bank via Plaid"
     var isReconnect: Bool = false
+    var phoneRepairStyle = false
     var accentColor: Color = Color(red: 59/255, green: 130/255, blue: 246/255)
     var foregroundColor: Color = .white
     var iconAssetName: String? = nil
@@ -23,6 +24,15 @@ struct PlaidLinkButton: View {
     @State private var isExchangingToken = false
     @State private var showingPremiumUpgrade = false
     
+    private var labelColor: Color {
+        isReconnect && !phoneRepairStyle ? Color(hex: "#C1AA78") : foregroundColor
+    }
+
+    private var buttonFill: Color {
+        if phoneRepairStyle { return PhoneBentoStyle.activeReportTile }
+        return isReconnect ? Color(hex: "#C1AA78").opacity(0.15) : accentColor
+    }
+
     var body: some View {
         Group {
             if isExchangingToken {
@@ -74,15 +84,15 @@ struct PlaidLinkButton: View {
                                 .foregroundStyle(foregroundColor)
                         } else {
                             Image(systemName: isReconnect ? "exclamationmark.triangle.fill" : "building.columns.fill")
-                                .foregroundStyle(isReconnect ? Color(hex: "#C1AA78") : foregroundColor)
+                                .foregroundStyle(labelColor)
                         }
                         Text(isLoading ? (isReconnect ? "Preparing connection..." : "Preparing connection...") : buttonText)
                             .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(isReconnect ? Color(hex: "#C1AA78") : foregroundColor)
+                            .foregroundStyle(labelColor)
                     }
                     .frame(maxWidth: .infinity)
                     .frame(height: isReconnect ? 44 : 56)
-                    .background(isReconnect ? Color(hex: "#C1AA78").opacity(0.15) : accentColor)
+                    .background(buttonFill)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                 }
                 .disabled(isLoading)

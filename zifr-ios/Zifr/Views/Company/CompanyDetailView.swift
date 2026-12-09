@@ -80,7 +80,6 @@ struct DuoEntityPanelFrames: Equatable {
 /// The existing entity menu, shared by entity pages and the Duo Admin toolbar.
 struct MiloomEntitySwitcher: View {
     @Bindable var vm: AppViewModel
-    @Environment(AppState.self) private var appState
     let selectedCompanyID: UUID?
     var usesSystemToolbar = false
     var companyTitle: String? = nil
@@ -99,39 +98,9 @@ struct MiloomEntitySwitcher: View {
 
     private var menu: some View {
         Menu {
-            if !appState.companies.isEmpty {
-                Section("Jump to Entity") {
-                    ForEach(appState.companies.sorted { $0.name < $1.name }) { company in
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            vm.selectedCompany = company
-                            vm.touchCompany(company, appState: appState)
-                            vm.openCompany(company, replacingPath: true)
-                        } label: {
-                            if company.id == selectedCompanyID, isPhoneCommandCenter,
-                               let emblem = Self.activeEntityEmblem {
-                                Label {
-                                    Text(company.name)
-                                } icon: {
-                                    Image(uiImage: emblem)
-                                }
-                                .labelStyle(.titleAndIcon)
-                            } else if company.id == selectedCompanyID {
-                                Label(company.name, systemImage: "checkmark")
-                            } else {
-                                Text(company.name)
-                            }
-                        }
-                    }
-                }
-            }
-            if isPhoneCommandCenter { allEntitiesItem }
-            if let onOpenAdmin {
-                Button(action: onOpenAdmin) {
-                    Label(isPhoneCommandCenter ? "Admin" : "Admin settings", systemImage: "person.crop.circle")
-                }
-            }
-            if !isPhoneCommandCenter { allEntitiesItem }
+            MiloomEntityMenuItems(vm: vm, selectedCompanyID: selectedCompanyID,
+                                  isPhoneCommandCenter: isPhoneCommandCenter,
+                                  onOpenAdmin: onOpenAdmin, onShowAllEntities: onShowAllEntities)
         } label: {
             if let companyTitle {
                 HStack(spacing: 5) {
@@ -157,6 +126,51 @@ struct MiloomEntitySwitcher: View {
         .menuOrder(isPhoneCommandCenter ? .fixed : .automatic)
         .accessibilityLabel("Switch entity")
         .accessibilityValue(companyTitle ?? "")
+    }
+}
+
+private struct MiloomEntityMenuItems: View {
+    let vm: AppViewModel
+    @Environment(AppState.self) private var appState
+    let selectedCompanyID: UUID?
+    let isPhoneCommandCenter: Bool
+    let onOpenAdmin: (() -> Void)?
+    let onShowAllEntities: () -> Void
+
+    var body: some View {
+        if !appState.companies.isEmpty {
+            Section("Jump to Entity") {
+                ForEach(appState.companies.sorted { $0.name < $1.name }) { company in
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        vm.selectedCompany = company
+                        vm.touchCompany(company, appState: appState)
+                        vm.openCompany(company, replacingPath: true)
+                    } label: {
+                        if company.id == selectedCompanyID, isPhoneCommandCenter,
+                           let emblem = Self.activeEntityEmblem {
+                            Label {
+                                Text(company.name)
+                            } icon: {
+                                Image(uiImage: emblem)
+                            }
+                            .labelStyle(.titleAndIcon)
+                        } else if company.id == selectedCompanyID {
+                            Label(company.name, systemImage: "checkmark")
+                        } else {
+                            Text(company.name)
+                        }
+                    }
+                }
+            }
+        }
+        if isPhoneCommandCenter { allEntitiesItem }
+        if let onOpenAdmin {
+            Button(action: onOpenAdmin) {
+                Label(isPhoneCommandCenter ? "Admin" : "Admin settings", systemImage: "person.crop.circle")
+            }
+        }
+        if !isPhoneCommandCenter { allEntitiesItem }
     }
 
     private static let activeEntityEmblem: UIImage? = {
@@ -451,6 +465,89 @@ private final class PhoneAddControlButton: UIButton {
     }
 }
 
+struct PhoneCommandBar<AddControl: View>: View {
+    let vm: AppViewModel
+    let selected: EntityHomeTab?
+    let companyID: UUID?
+    let onReport: (EntityHomeTab) -> Void
+    let onSearch: () -> Void
+    let onAssistant: () -> Void
+    let onAllEntities: () -> Void
+    @ViewBuilder let addControl: () -> AddControl
+    @Environment(\.layoutDirection) private var layoutDirection
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: onSearch) {
+                Image(systemName: "magnifyingglass")
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Search")
+
+            Button(action: onAssistant) {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(Color.miloomGold)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Open Gemini Live")
+            Spacer(minLength: 4)
+
+            phoneReportPageButtons
+            Spacer(minLength: 0)
+            Menu {
+                MiloomEntityMenuItems(vm: vm, selectedCompanyID: companyID, isPhoneCommandCenter: true,
+                                      onOpenAdmin: nil, onShowAllEntities: onAllEntities)
+            } label: {
+                Image(systemName: "circle.grid.3x3.fill")
+                    .foregroundStyle(selected == nil ? Color.miloomGold : Color(white: 0.62))
+                    .frame(width: 48, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .menuOrder(.fixed)
+            .accessibilityLabel("Jump to Entity")
+            addControl()
+        }
+        .font(.system(size: 20, weight: .medium))
+        .foregroundStyle(Color(white: 0.62))
+        .buttonStyle(.plain)
+        .padding(.horizontal, 12)
+        .padding(.top, 3)
+        .background(Color.black.ignoresSafeArea(edges: .bottom))
+    }
+
+    private var phoneReportPageButtons: some View {
+        let reports = EntityHomeTab.allCases
+        return HStack(spacing: 0) {
+            ForEach(reports, id: \.self) { tab in
+                Image(systemName: tab.icon)
+                    .foregroundStyle(tab == selected ? tab.color : Color(white: 0.62))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 10).onEnded { drag in
+                            let dx = drag.translation.width
+                            guard abs(dx) > abs(drag.translation.height),
+                                  let index = reports.firstIndex(of: selected ?? tab) else { return }
+                            let forward = layoutDirection == .leftToRight ? dx < 0 : dx > 0
+                            let nextIndex = (index + (forward ? 1 : -1) + reports.count) % reports.count
+                            openPhoneReport(reports[nextIndex])
+                        }
+                        .exclusively(before: TapGesture().onEnded { openPhoneReport(tab) })
+                    )
+                    .accessibilityLabel(tab == .financial ? "Financials" : tab.rawValue)
+                    .accessibilityAddTraits(tab == selected ? [.isButton, .isSelected] : .isButton)
+                    .accessibilityAction { openPhoneReport(tab) }
+            }
+        }
+    }
+
+    private func openPhoneReport(_ tab: EntityHomeTab) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        onReport(tab)
+    }
+}
+
 struct CompanyDetailView: View {
     private enum AddResource: String, Identifiable {
         case institution, card, loan, subscription, document
@@ -571,6 +668,7 @@ struct CompanyDetailView: View {
         return filtered.filter { $0.name.lowercased().contains(q) }
     }
 
+    @State private var showsAccountDetailBackdrop = false
     @State private var showEditCompany = false
     @State private var sharingScope: EntitySharingScope?
     @State private var swipeHandled = false
@@ -592,6 +690,11 @@ struct CompanyDetailView: View {
     @State private var showSubscriptionReport = false
     @State private var showTransactionCenter = false
     @State private var phoneAddReferenceView: UIView?
+    @State private var selectedCardID: UUID?
+    @State private var editingPhoneCard: FinancialCard?
+    @State private var cardOrigin: WalletCardOrigin?
+    @State private var cardReturn: WalletCardReturn?
+    @State private var walletTop: CGFloat = 0
     @State private var showPhoneAddUnavailable = false
     @State private var showEntityCashFlow = false
     @State private var duoReport: DuoEntityReport?
@@ -623,9 +726,71 @@ struct CompanyDetailView: View {
 
     private var isDuoDevice: Bool { duoLayout.isDuoDevice }
 
-    @ViewBuilder
     var body: some View {
-        if #available(iOS 26.0, *), duoLayout.usesPadSideNavigation {
+        let selectedCard = selectedCardID.flatMap { id in cards.first { $0.id == id } }
+        let restingTop = walletTop
+        commandCenterSurface
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { top in
+                if selectedCardID == nil { walletTop = top }
+            }
+            // Hiding the navigation bar changes the safe area. Keep the pocket in place under the card.
+            .visualEffect { content, geometry in
+                content.offset(y: selectedCard == nil ? 0 : restingTop - geometry.frame(in: .global).minY)
+            }
+            .environment(\.presentedWalletCardID, selectedCard?.id)
+            .environment(\.walletCardReturn, cardReturn)
+            .allowsHitTesting(selectedCard == nil)
+            .accessibilityHidden(selectedCard != nil)
+            .overlay {
+                if let selectedCard {
+                    let canEditCard = usesPhoneFinanceChrome && AppViewModel.resourceAllowsEdit(
+                        appState.resourceShares, actorID: appState.portfolioUserID,
+                        ownerID: company.userId, companyID: company.id,
+                        resourceType: "card", resourceID: selectedCard.id, ownerCanEdit: canEditCompany
+                    )
+                    FinancialCardDetailPanel(card: selectedCard, canAccessCredentials: canAccessCompanyCredentials,
+                                             phoneFinanceLayout: usesPhoneFinanceChrome,
+                                             onEdit: canEditCard ? { editingPhoneCard = selectedCard } : nil,
+                                             origin: cardOrigin, onReturn: { cardReturn = $0 }) {
+                        selectCard(nil)
+                    }
+                    .overlay(alignment: .bottom) {
+                        if usesPhoneFinanceChrome {
+                            phoneReportBar
+                        }
+                    }
+                    .sheet(item: $editingPhoneCard) { card in
+                        EditCardSheet(card: card, vm: vm, institutions: institutions, cards: cards, isNew: false,
+                                      allowsEmptyInstitution: (card.institutionName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    .id(selectedCard.id)
+                    .toolbar(.hidden, for: .navigationBar, .tabBar)
+                    .transition(.identity)
+                }
+            }
+            .onChange(of: company.id) { selectedCardID = nil }
+            .onChange(of: vm.activeTab) { selectedCardID = nil }
+            .onDisappear { selectedCardID = nil }
+    }
+
+    private func selectCard(_ id: UUID?, from origin: WalletCardOrigin? = nil) {
+        cardReturn = nil
+        if id != nil { cardOrigin = origin }
+        selectedCardID = id
+    }
+
+    @ViewBuilder
+    private var commandCenterSurface: some View {
+        if usesPhoneReportChrome {
+            companySurface()
+                .overlay(alignment: .bottom) { phoneReportBar }
+                .toolbar(.hidden, for: .navigationBar, .tabBar)
+                .alert("Add unavailable", isPresented: $showPhoneAddUnavailable) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text("You don’t have permission to add items to this entity.")
+                }
+        } else if #available(iOS 26.0, *), duoLayout.usesPadSideNavigation {
             companySurface()
                 .safeAreaInset(edge: .trailing, spacing: 8) {
                     padCommandRail
@@ -760,7 +925,7 @@ struct CompanyDetailView: View {
     }
 
     private var showsCompanyHeader: Bool {
-        if duoLayout.usesPhoneTabs {
+        if duoLayout.usesPhoneTabs || usesPhoneReportChrome {
             return false
         }
         return !duoLayout.usesPadSideNavigation && !duoLayout.usesNativeSideToolbarGroups && !usesDuoPortraitLayout && !duoLayout.usesStackedPortraitLayout
@@ -1098,16 +1263,36 @@ struct CompanyDetailView: View {
         }
     }
 
+    private var usesPhoneReportSurface: Bool {
+        let section = phoneSection ?? vm.activeTab
+        return duoLayout.isStandardIPhone && (section == .financial || !onboardingState.isTutorialActive)
+    }
+
+    private var usesPhoneFinanceChrome: Bool {
+        usesPhoneReportChrome && (phoneSection ?? vm.activeTab) == .financial
+    }
+
+    private var usesPhoneReportChrome: Bool {
+        usesPhoneReportSurface && !onboardingState.isTutorialActive
+    }
+
     private func companySurface(duoContentWidth: CGFloat? = nil) -> some View {
         GeometryReader { geometry in
         ZStack(alignment: .top) {
-            Color.zifrBG.ignoresSafeArea()
-            
-            AnimatedHeaderBackground()
-                .ignoresSafeArea(edges: .top)
+            if usesPhoneFinanceChrome && showsAccountDetailBackdrop {
+                PhoneReportLightLeak().ignoresSafeArea()
+            } else {
+                (usesPhoneReportSurface ? PhoneBentoStyle.canvas : Color.zifrBG).ignoresSafeArea()
+            }
+
+            if !usesPhoneReportSurface {
+                AnimatedHeaderBackground()
+                    .ignoresSafeArea(edges: .top)
+            }
 
             entityPages(duoContentWidth: duoContentWidth)
         }
+        .onPreferenceChange(PhoneAccountDetailBackdropKey.self) { showsAccountDetailBackdrop = $0 }
         .coordinateSpace(name: "commandCenter")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showEditCompany) {
@@ -1129,7 +1314,7 @@ struct CompanyDetailView: View {
             }
         }
         .sheet(item: $newCard) { c in
-            EditCardSheet(card: c, vm: vm, institutions: institutions, cards: cards, isNew: true)
+            EditCardSheet(card: c, vm: vm, institutions: institutions, cards: cards, isNew: true, offersCardPlacement: true)
         }
         .sheet(item: $newManualInstitution) { institution in
             EditInstitutionSheet(institution: institution, institutions: institutions,
@@ -1361,7 +1546,7 @@ struct CompanyDetailView: View {
                 }
         }
         .safeAreaInset(edge: .bottom, spacing: phoneSection == nil ? nil : 0) {
-            if phoneSection == nil { bottomBarInset }
+            if phoneSection == nil && !usesPhoneReportChrome { bottomBarInset }
             else if onboardingState.isTutorialActive {
                 Color.clear.frame(height: 0)
                     .onGeometryChange(for: CGRect.self) { geometry in
@@ -1457,16 +1642,19 @@ struct CompanyDetailView: View {
             allLoans: allLoans,
             canEdit: canEditCompany,
             canAccessCredentials: canAccessCompanyCredentials,
+            onSelectFinancialCard: { selectCard($0.id, from: $1) },
             vm: vm,
             activeInternalTab: selection,
-            usesNativeTabs: isDuoDevice || duoLayout.usesPhoneAndPadGlassNavigation,
+            usesNativeTabs: isDuoDevice || duoLayout.usesPhoneAndPadGlassNavigation || usesPhoneReportChrome,
             reservesTabRow: duoLayout.usesStackedLayout,
             compactTopSpacing: false,
             tabSelectorHeaderHeight: duoLayout.isDuoDevice && showsCompanyHeader ? max(0, tutFrameHeader.height - companyHeaderTopInset) : nil,
             tabSelectorBottomInset: duoLayout.isDuoDevice && showsCompanyHeader ? companyHeaderVerticalPadding : nil,
             vaultPresentation: usesInlineEntityPanel ? .categories : (duoLayout.usesStackedLayout ? .scrolling : .combined),
             vaultCategorySelection: (duoLayout.isDuoDevice || duoLayout.usesPadSplit) ? $duoVaultCategory : nil,
-            vaultTopContentInset: showsCompanyHeader ? nil : 12
+            vaultTopContentInset: showsCompanyHeader ? nil : 12,
+            phoneReportShare: usesPhoneReportChrome ? AnyView(entityShareControl(isInline: true)) : nil,
+            phoneReportNavigation: usesPhoneReportChrome && selection.wrappedValue != .financial ? AnyView(phoneReportBar) : nil
         )
         #if compiler(>=6.4)
         if #available(iOS 27.1, *), duoLayout.isDuoDevice {
@@ -1881,10 +2069,7 @@ struct CompanyDetailView: View {
 
     private var phoneReportsMenu: some View {
         Menu {
-            Button(action: openAllTransactions) {
-                Label("All transactions", systemImage: "list.bullet.rectangle.portrait")
-            }
-            reportMenuItems
+            phoneReportCommands
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "receipt")
@@ -1894,6 +2079,14 @@ struct CompanyDetailView: View {
             .font(.subheadline.weight(.semibold))
         }
         .accessibilityHint("Choose a report or view transactions")
+    }
+
+    @ViewBuilder
+    private var phoneReportCommands: some View {
+        Button(action: openAllTransactions) {
+            Label("All transactions", systemImage: "list.bullet.rectangle.portrait")
+        }
+        reportMenuItems
     }
 
     private var duoToolbarReportsMenu: some View {
@@ -1974,14 +2167,78 @@ struct CompanyDetailView: View {
     }
 
     private var duoShareControl: some View {
+        entityShareControl()
+    }
+
+    private func entityShareControl(isInline: Bool = false) -> some View {
         Menu {
             sharingMenuItems
         } label: {
-            DuoEntityToolbarLabel(title: "Share access", icon: "square.and.arrow.up")
+            if isInline {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.white.opacity(canManageSharing ? 0.85 : 0.40))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            } else {
+                DuoEntityToolbarLabel(title: "Share access", icon: "square.and.arrow.up")
+            }
         }
         .disabled(!canManageSharing)
         .accessibilityLabel("Share access")
         .accessibilityHint(canManageSharing ? "Choose which entity records to share" : "You do not have permission to manage sharing")
+    }
+
+    private var phoneReportBar: some View {
+        PhoneCommandBar(vm: vm, selected: phoneSection ?? vm.activeTab, companyID: company.id,
+                       onReport: vm.openPhoneReport, onSearch: { vm.showSearch = true },
+                       onAssistant: { showAssistant = true }, onAllEntities: showAllEntities) {
+            phoneFinanceAddControl()
+        }
+    }
+
+    @ViewBuilder
+    private func phoneFinanceAddControl() -> some View {
+        let icon = Image(systemName: "plus")
+            .font(.system(size: 18, weight: .medium))
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+        let section = phoneSection ?? vm.activeTab
+        if section == .documents && canCreate("document") {
+            Button(action: addDocument) { icon }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Add document")
+        } else if section == .subscriptions && canCreate("subscription") {
+            Button(action: addService) { icon }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Add service")
+        } else if section == .financial && canAddInActiveTab {
+            Menu {
+                let isOwner = appState.portfolioUserID == company.userId
+                if isOwner {
+                    addChoices(for: [.institution])
+                }
+                let manual: [AddResource] = isOwner ? [.card, .loan] : [.institution, .card, .loan]
+                if manual.contains(where: { canCreate($0.rawValue) }) {
+                    Section("Manual input") {
+                        addChoices(for: manual)
+                    }
+                }
+            } label: {
+                icon
+            }
+            .buttonStyle(.plain)
+            .menuOrder(.fixed)
+            .accessibilityLabel("Add financial item")
+        } else {
+            Button {
+                showPhoneAddUnavailable = true
+            } label: {
+                icon.foregroundStyle(.white.opacity(0.45))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(section == .documents ? "Add document" : section == .subscriptions ? "Add service" : "Add financial item")
+        }
     }
 
     private func openAdminSettings() {
@@ -2030,11 +2287,14 @@ struct CompanyDetailView: View {
         MiloomEntitySwitcher(vm: vm, selectedCompanyID: company.id, usesSystemToolbar: isDuoDevice || duoLayout.usesPhoneAndPadGlassNavigation,
                             companyTitle: phoneSection == nil ? nil : company.name,
                             isPhoneCommandCenter: phoneSection != nil,
-                            onOpenAdmin: duoLayout.usesPadSideNavigation || phoneSection != nil ? openAdminSettings : nil) {
-            onShowAllEntities()
-            if phoneSection == nil { dismiss() }
-            if isDuoDevice || duoLayout.usesPadSideNavigation { duoLayout.dashboardRequest &+= 1 }
-        }
+                            onOpenAdmin: duoLayout.usesPadSideNavigation || phoneSection != nil ? openAdminSettings : nil,
+                            onShowAllEntities: showAllEntities)
+    }
+
+    private func showAllEntities() {
+        onShowAllEntities()
+        if phoneSection == nil { dismiss() }
+        if isDuoDevice || duoLayout.usesPadSideNavigation { duoLayout.dashboardRequest &+= 1 }
     }
 
     private func circularControlLabel<Icon: View>(@ViewBuilder icon: () -> Icon) -> some View {
@@ -2215,8 +2475,11 @@ struct CompanyDetailView: View {
     }
 
     private var financialAddChoices: some View {
-        let resources: [AddResource] = [.loan, .card, .institution]
-        return ForEach(resources.filter { canCreate($0.rawValue) }) { resource in
+        addChoices(for: [.loan, .card, .institution])
+    }
+
+    private func addChoices(for resources: [AddResource]) -> some View {
+        ForEach(resources.filter { canCreate($0.rawValue) }) { resource in
             Button { add(resource) } label: {
                 Label(resource.title(isOwner: appState.portfolioUserID == company.userId),
                       systemImage: resource.icon)

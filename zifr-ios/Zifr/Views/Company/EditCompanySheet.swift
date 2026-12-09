@@ -36,6 +36,7 @@ private enum NewEntityReviewMode {
 }
 
 struct NewEntitySheet: View {
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(AppState.self) private var appState
     @Environment(AuthViewModel.self) private var authViewModel
     @Environment(AccessController.self) private var accessController
@@ -118,19 +119,26 @@ struct NewEntitySheet: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                newEntityBackground
+                if layout.isStandardIPhone { PhoneReportLightLeak().ignoresSafeArea().contentShape(Rectangle()).onTapGesture { isNameFocused = false } }
+                else { newEntityBackground }
 
                 VStack(spacing: 0) {
-                    flowProgress
+                    if company == nil || !layout.isStandardIPhone {
+                        Group {
+                            if layout.isStandardIPhone { phoneProgress }
+                            else { flowProgress }
+                        }
                         .padding(.horizontal, 20)
                         .padding(.top, 12)
                         .padding(.bottom, 20)
+                    }
 
                     ScrollView {
                         Group {
                             switch step {
                             case .identity:
-                                identityStep
+                                if layout.isStandardIPhone { phoneIdentityStep }
+                                else { identityStep }
                             case .connect:
                                 connectStep
                             case .review:
@@ -142,14 +150,23 @@ struct NewEntitySheet: View {
                             removal: .opacity.combined(with: .move(edge: .leading))
                         ))
                         .padding(.horizontal, 20)
+                        .padding(.top, layout.isStandardIPhone && company != nil ? PhoneBentoSpacing.panelInset : 0)
                         .padding(.bottom, 28)
                     }
+                    .scrollIndicators(layout.isStandardIPhone ? .hidden : .automatic)
                     .scrollDismissesKeyboard(.interactively)
                 }
             }
             .navigationTitle(company == nil ? "New Entity" : "Edit Entity")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if layout.isStandardIPhone {
+                    ToolbarItem(placement: .principal) {
+                        Text(company == nil ? "NEW ENTITY" : "EDIT ENTITY")
+                            .font(.callout.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                }
                 if step != .identity {
                     ToolbarItem(placement: .topBarLeading) {
                         Button {
@@ -184,7 +201,7 @@ struct NewEntitySheet: View {
                             saveIdentity(destination: .finish)
                         }
                         .fontWeight(.semibold)
-                        .tint(canSaveIdentity ? .green : nil)
+                        .tint(canSaveIdentity ? (layout.isStandardIPhone ? PhoneBentoStyle.activeReportTile : .green) : nil)
                         .disabled(!canSaveIdentity)
                     }
                 }
@@ -228,7 +245,7 @@ struct NewEntitySheet: View {
             isPresented: $showingDeleteConfirmation,
             titleVisibility: .visible
         ) {
-            Button(company?.userId == authViewModel.currentUser?.id ? "Delete Account" : "Leave Account", role: .destructive) {
+            Button(existingAccountAction, role: .destructive) {
                 deleteExistingAccount()
             }
             Button("Cancel", role: .cancel) {}
@@ -284,36 +301,219 @@ struct NewEntitySheet: View {
         .accessibilityLabel("Step \(step.rawValue + 1) of 3, \(step.title)")
     }
 
+    private var existingAccountAction: String {
+        company?.userId == authViewModel.currentUser?.id ? "Delete Account" : "Leave Account"
+    }
+
+    private var logoPicker: some View {
+        PhotosPicker(selection: $selectedPhoto, matching: .images) {
+            entityMark
+                .overlay(alignment: .bottomTrailing) {
+                    Image(systemName: "camera.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(Color(hex: "#121212"))
+                        .frame(width: layout.isStandardIPhone ? 21 : 28, height: layout.isStandardIPhone ? 21 : 28)
+                        .background(Color.miloomGold, in: Circle())
+                        .overlay(Circle().stroke(Color.black.opacity(0.45), lineWidth: 1))
+                        .offset(x: 4, y: 4)
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(logoData == nil ? "Choose entity logo" : "Change entity logo")
+    }
+
+    private var nameField: some View {
+        TextField(category == "Business" ? "Acme Holdings LLC" : "Personal finances", text: $name)
+            .textContentType(.organizationName)
+            .textInputAutocapitalization(.words)
+            .submitLabel(.done)
+            .focused($isNameFocused)
+    }
+
+    private var websiteField: some View {
+        TextField(category == "Business" ? "acme.com" : "yourname.com", text: $website)
+            .keyboardType(.URL)
+            .textContentType(.URL)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+    }
+
+    private var structureOptions: some View {
+        ForEach(category == "Business" ? businessStructures : ["Individual", "Household"], id: \.self) { option in
+            Button {
+                structure = option
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            } label: {
+                if structure == option {
+                    Label(option, systemImage: "checkmark")
+                } else {
+                    Text(option)
+                }
+            }
+        }
+    }
+
+    private var iconColor: Color {
+        get { Color(hex: colorHex) }
+        nonmutating set {
+            let color = newValue.resolve(in: EnvironmentValues())
+            func byte(_ component: Float) -> Int {
+                Int((min(1, max(0, component)) * 255).rounded())
+            }
+            colorHex = String(format: "#%02x%02x%02x", byte(color.red), byte(color.green), byte(color.blue))
+        }
+    }
+
+    private var phoneIdentityStep: some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
+            phoneSection("Entity identity") {
+                HStack(spacing: PhoneBentoSpacing.tileInset) {
+                    logoPicker
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                        Text(category == "Business" ? "Business name" : "Entity name")
+                            .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        nameField
+                            .font(.headline)
+                            .accessibilityLabel(category == "Business" ? "Business name" : "Entity name")
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { isNameFocused = true }
+                }
+                .padding(.horizontal, PhoneBentoSpacing.tileInset)
+                .padding(.vertical, PhoneBentoSpacing.tileInset)
+                .background { PhoneDashboardHeaderGlass() }
+
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Website")
+                        Spacer()
+                        Text("Used to find your logo").font(.caption2)
+                    }
+                    .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    websiteField
+                        .font(.body)
+                        .accessibilityLabel("Website")
+                        .padding(.horizontal, PhoneBentoSpacing.tileInset)
+                        .frame(minHeight: 44)
+                        .background(PhoneBentoStyle.financialTile, in: RoundedRectangle(cornerRadius: 11))
+                }
+
+                if trimmedWebsite.isEmpty && logoData == nil {
+                    ColorPicker("Icon color", selection: Binding(get: { iconColor }, set: { iconColor = $0 }), supportsOpacity: false)
+                        .font(.subheadline)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("entity.iconColor")
+                }
+            }
+
+            phoneSection("Category") {
+                HStack(spacing: 0) {
+                    ForEach(["Personal", "Business"], id: \.self) { option in
+                        let selected = category == option
+                        Button {
+                            if category != option {
+                                category = option
+                                structure = option == "Business" ? "LLC" : "Individual"
+                            }
+                        } label: {
+                            Text(option)
+                                .font(.subheadline.weight(selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? .white : PhoneBentoStyle.inactiveReportAmount)
+                                .frame(maxWidth: .infinity, minHeight: 36)
+                                .background {
+                                    if selected {
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .fill(PhoneBentoStyle.activeReportTile)
+                                            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(PhoneBentoStyle.selectedReportOutline) }
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                .padding(4)
+                .background(PhoneBentoStyle.financialTile, in: RoundedRectangle(cornerRadius: 14))
+
+                Menu {
+                    structureOptions
+                } label: {
+                    HStack {
+                        Text(category == "Business" ? "Business type" : "Profile type")
+                        Spacer()
+                        Text(structure).fontWeight(.medium)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption)
+                            .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    }
+                    .font(.subheadline)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+            }
+
+            VStack(spacing: PhoneBentoSpacing.label) {
+                Button { saveIdentity(destination: .accounts) } label: {
+                    ZStack(alignment: .trailing) {
+                        Group {
+                            if isSavingEntity { ProgressView().tint(.white) }
+                            else { Text("Add Accounts").font(PhoneBentoStyle.rowTitle) }
+                        }
+                        .frame(maxWidth: .infinity)
+                        Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
+                            .padding(.trailing, PhoneBentoSpacing.panelInset)
+                    }
+                    .frame(minHeight: 46)
+                    .foregroundStyle(trimmedName.isEmpty ? PhoneBentoStyle.secondaryInk : .white)
+                    .background(trimmedName.isEmpty ? PhoneBentoStyle.inactiveReportTile.opacity(0.65) : PhoneBentoStyle.activeReportTile,
+                                in: RoundedRectangle(cornerRadius: 13))
+                }
+                .disabled(trimmedName.isEmpty || isSavingEntity)
+                if company != nil {
+                    Button(role: .destructive) { showingDeleteConfirmation = true } label: {
+                        Text(existingAccountAction)
+                            .font(.subheadline.weight(.medium))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .foregroundStyle(.red)
+                    }
+                    .accessibilityHint("Requires confirmation")
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .buttonStyle(.plain)
+    }
+
+    private var phoneProgress: some View {
+        HStack(spacing: 10) {
+            ForEach(NewEntityFlowStep.allCases, id: \.rawValue) { item in
+                if item != .identity {
+                    Rectangle().fill(.white.opacity(0.16)).frame(height: 1)
+                }
+                Text(item.title)
+                    .font(.caption.weight(item == step ? .semibold : .regular))
+                    .foregroundStyle(item == step ? Color.miloomGold : PhoneBentoStyle.secondaryInk)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .padding(.horizontal, PhoneBentoSpacing.panelInset)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Step \(step.rawValue + 1) of 3, \(step.title)")
+    }
+
     private var identityStep: some View {
         VStack(spacing: 20) {
             contentCard {
                 VStack(spacing: 18) {
                     HStack(alignment: .bottom, spacing: 14) {
-                        PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                            entityMark
-                                .overlay(alignment: .bottomTrailing) {
-                                    Image(systemName: "camera.fill")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundStyle(Color(hex: "#121212"))
-                                        .frame(width: 28, height: 28)
-                                        .background(Color.miloomGold, in: Circle())
-                                        .overlay(Circle().stroke(Color.black.opacity(0.45), lineWidth: 1))
-                                        .offset(x: 4, y: 4)
-                                }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(logoData == nil ? "Choose entity logo" : "Change entity logo")
+                        logoPicker
 
                         VStack(alignment: .leading, spacing: 6) {
                             Text(category == "Business" ? "BUSINESS NAME" : "ENTITY NAME")
                                 .font(.system(size: 12, weight: .regular))
                                 .foregroundStyle(Color.white.opacity(0.45))
 
-                            TextField(category == "Business" ? "Acme Holdings LLC" : "Personal finances", text: $name)
-                                .textContentType(.organizationName)
-                                .textInputAutocapitalization(.words)
-                                .submitLabel(.done)
-                                .focused($isNameFocused)
+                            nameField
                                 .font(.system(size: 14, weight: .regular))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 12)
@@ -337,11 +537,7 @@ struct NewEntitySheet: View {
                                 .foregroundStyle(Color.white.opacity(0.35))
                         }
 
-                        TextField(category == "Business" ? "acme.com" : "yourname.com", text: $website)
-                            .keyboardType(.URL)
-                            .textContentType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                        websiteField
                             .font(.system(size: 14, weight: .regular))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 12)
@@ -367,18 +563,7 @@ struct NewEntitySheet: View {
                             .foregroundStyle(.secondary)
 
                         Menu {
-                            ForEach(category == "Business" ? businessStructures : ["Individual", "Household"], id: \.self) { option in
-                                Button {
-                                    structure = option
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                } label: {
-                                    if structure == option {
-                                        Label(option, systemImage: "checkmark")
-                                    } else {
-                                        Text(option)
-                                    }
-                                }
-                            }
+                            structureOptions
                         } label: {
                             HStack {
                                 Label(structure, systemImage: category == "Business" ? "building.2" : "person.crop.circle")
@@ -424,7 +609,7 @@ struct NewEntitySheet: View {
                     showingDeleteConfirmation = true
                 } label: {
                     Label(
-                        company?.userId == authViewModel.currentUser?.id ? "Delete Account" : "Leave Account",
+                        existingAccountAction,
                         systemImage: company?.userId == authViewModel.currentUser?.id ? "trash" : "rectangle.portrait.and.arrow.right"
                     )
                     .font(.body.weight(.semibold))
@@ -439,8 +624,10 @@ struct NewEntitySheet: View {
     }
 
     private var entityMark: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+        let size: CGFloat = layout.isStandardIPhone ? 48 : 70
+        let shape = RoundedRectangle(cornerRadius: layout.isStandardIPhone ? 13 : 18, style: .continuous)
+        return ZStack {
+            RoundedRectangle(cornerRadius: layout.isStandardIPhone ? 13 : 22, style: .continuous)
                 .fill(Color(hex: colorHex))
 
             if let logoData, let image = UIImage(data: logoData) {
@@ -450,7 +637,7 @@ struct NewEntitySheet: View {
             } else if !trimmedWebsite.isEmpty {
                 FaviconImage(
                     website: trimmedWebsite,
-                    size: 70,
+                    size: size,
                     fallbackInitial: trimmedName.isEmpty ? nil : String(trimmedName.prefix(1)).uppercased()
                 )
             } else if trimmedName.isEmpty {
@@ -463,9 +650,9 @@ struct NewEntitySheet: View {
                     .foregroundStyle(.white)
             }
         }
-        .frame(width: 70, height: 70)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.1), lineWidth: 1))
+        .frame(width: size, height: size)
+        .clipShape(shape)
+        .overlay(shape.stroke(Color.white.opacity(0.1), lineWidth: 1))
     }
 
     private var connectStep: some View {
@@ -969,6 +1156,7 @@ struct NewEntitySheet: View {
         InstitutionAccount(
             id: account.account_id,
             plaidAccountId: account.account_id,
+            plaidAccountType: layout.isStandardIPhone ? account.type : nil,
             name: account.official_name ?? account.name,
             type: (account.subtype ?? account.type).capitalized,
             last4: account.mask ?? String(account.account_id.suffix(4)),
@@ -1525,8 +1713,18 @@ private func formSection<Content: View>(@ViewBuilder content: () -> Content) -> 
 
 // MARK: - Sharing UI
 
+private func phoneSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+        Text(title).phoneSectionHeading()
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.tileInset, content: content)
+            .padding(PhoneBentoSpacing.panelInset)
+            .background { PhoneReportSectionGlass() }
+    }
+}
+
 struct ShareEntitySheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(AppState.self) private var appState
     @Environment(AuthViewModel.self) private var authVM
     @Environment(AccessController.self) private var accessController
@@ -1586,81 +1784,8 @@ struct ShareEntitySheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 20) {
-                    ZifrSheetCard(title: "SHARE RESOURCE", icon: iconForResourceType(resourceType)) {
-                        HStack(spacing: 14) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(Color(hex: "#2C2C2E"))
-
-                                Image(systemName: iconForResourceType(resourceType))
-                                    .font(.system(size: 22, weight: .bold))
-                                    .foregroundStyle(Color(hex: "#C1AA78"))
-                            }
-                            .frame(width: 52, height: 52)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .stroke(Color.white.opacity(0.06), lineWidth: 1)
-                            )
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(resourceTitle)
-                                    .font(.system(size: 17, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(2)
-
-                                Text(isDelegatedAdmin
-                                     ? "As an entity Admin, you can invite Viewers to this resource."
-                                     : "Invite a collaborator to access this resource.")
-                                    .font(.system(size: 12, weight: .regular))
-                                    .foregroundStyle(Color.white.opacity(0.48))
-                                    .fixedSize(horizontal: false, vertical: true)
-
-                                if let scope = EntitySharingScope(rawValue: resourceType) {
-                                    if scope != .company,
-                                       let entity = appState.companies.first(where: { $0.id == resourceId }) {
-                                        Text("In \(entity.name)")
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundStyle(Color(hex: "#C1AA78"))
-                                    }
-                                    Text(scope.explanation)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-
-                            Spacer(minLength: 0)
-                        }
-                    }
-
-                    ZifrSheetCard(title: "INVITE COLLABORATOR", icon: "envelope.badge") {
-                        ZifrField(
-                            label: "COLLABORATOR EMAIL",
-                            placeholder: "name@example.com",
-                            text: $email,
-                            keyboardType: .emailAddress,
-                            textContentType: .emailAddress
-                        )
-                    }
-
-                    ZifrSheetCard(title: "ACCESS LEVEL", icon: "person.badge.key") {
-                        VStack(alignment: .leading, spacing: 12) {
-                            CustomSegmentedControl(options: roles, selection: $role)
-
-                            HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: "info.circle.fill")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(Color(hex: "#C1AA78").opacity(0.8))
-                                    .padding(.top, 1)
-
-                                Text(roleDescription)
-                                    .font(.system(size: 11, weight: .regular))
-                                    .foregroundStyle(Color.white.opacity(0.48))
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
+                VStack(alignment: .leading, spacing: layout.isStandardIPhone ? PhoneBentoSpacing.section : 20) {
+                    if layout.isStandardIPhone { phoneForm } else { legacyForm }
 
                     if let error = errorMessage {
                         shareStatusBanner(
@@ -1686,7 +1811,7 @@ struct ShareEntitySheet: View {
                         )
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, layout.isStandardIPhone ? PhoneCommandCenterContentWidth.sideInset : 20)
                 .padding(.top, 16)
                 .padding(.bottom, 40)
                 .contentShape(Rectangle())
@@ -1695,15 +1820,25 @@ struct ShareEntitySheet: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .background(Color(hex: "#1C1C1E").ignoresSafeArea())
+            .scrollIndicators(layout.isStandardIPhone ? .hidden : .automatic)
+            .background {
+                if layout.isStandardIPhone { PhoneReportLightLeak().ignoresSafeArea() }
+                else { Color(hex: "#1C1C1E").ignoresSafeArea() }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color(hex: "#1C1C1E"), for: .navigationBar)
+            .toolbarBackground(layout.isStandardIPhone ? .hidden : .automatic, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    Text("Share \(resourceTitle)")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(Color(hex: "#C1AA78"))
-                        .lineLimit(1)
+                    if layout.isStandardIPhone {
+                        Text("SHARE").font(.callout.weight(.semibold)).foregroundStyle(.white)
+                            .accessibilityAddTraits(.isHeader)
+                    } else {
+                        Text("Share \(resourceTitle)")
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(Color(hex: "#C1AA78"))
+                            .lineLimit(1)
+                    }
                 }
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
@@ -1716,19 +1851,149 @@ struct ShareEntitySheet: View {
                     } label: {
                         if isSending {
                             ProgressView()
-                                .tint(.green)
+                                .tint(layout.isStandardIPhone ? Color.white : .green)
                         } else {
                             Text("Send")
                                 .fontWeight(.semibold)
                         }
                     }
-                    .tint(canSend && !isSending ? .green : nil)
+                    .tint(canSend && !isSending ? (layout.isStandardIPhone ? PhoneBentoStyle.activeReportTile : .green) : nil)
                     .disabled(!canSend || isSending)
                 }
             }
         }
+        .preferredColorScheme(layout.isStandardIPhone ? .dark : nil)
         .sheet(isPresented: $showingPremiumUpgrade) {
             PremiumUpgradeView(gate: accessController.pendingGate)
+        }
+    }
+
+    @ViewBuilder
+    private var phoneForm: some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.tileInset) {
+            HStack(alignment: .center, spacing: PhoneBentoSpacing.tileInset) {
+                Image(systemName: iconForResourceType(resourceType))
+                    .font(.title3.weight(.medium))
+                    .foregroundStyle(Color.miloomGold)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                    Text(resourceTitle).font(PhoneBentoStyle.detailTitle).foregroundStyle(.white)
+                    if let scope = EntitySharingScope(rawValue: resourceType), scope != .company,
+                       let entity = appState.companies.first(where: { $0.id == resourceId }) {
+                        Text("In \(entity.name)").font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    }
+                }
+            }
+            Text(invitationGuidance)
+                .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            if let scope = EntitySharingScope(rawValue: resourceType) {
+                Text(scope.explanation).font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(PhoneBentoSpacing.panelInset)
+        .background { PhoneReportSectionGlass() }
+
+        phoneSection("Collaborator email") {
+            TextField("name@example.com", text: $email)
+                .accessibilityLabel("Collaborator email")
+                .keyboardType(.emailAddress)
+                .textContentType(.emailAddress)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.body)
+                .padding(.horizontal, PhoneBentoSpacing.tileInset)
+                .frame(minHeight: 44)
+                .background(PhoneBentoStyle.financialTile, in: RoundedRectangle(cornerRadius: 11))
+        }
+        phoneSection("Access level") {
+            PhoneReportPillPicker(options: roles, selection: $role) { Text($0) }
+                .accessibilityLabel("Access level")
+            Text(roleDescription)
+                .font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var invitationGuidance: LocalizedStringKey {
+        isDelegatedAdmin
+            ? "As an entity Admin, you can invite Viewers to this resource."
+            : "Invite a collaborator to access this resource."
+    }
+
+    @ViewBuilder
+    private var legacyForm: some View {
+        ZifrSheetCard(title: "SHARE RESOURCE", icon: iconForResourceType(resourceType)) {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color(hex: "#2C2C2E"))
+
+                    Image(systemName: iconForResourceType(resourceType))
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundStyle(Color(hex: "#C1AA78"))
+                }
+                .frame(width: 52, height: 52)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(Color.white.opacity(0.06), lineWidth: 1)
+                )
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(resourceTitle)
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+
+                    Text(invitationGuidance)
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(Color.white.opacity(0.48))
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if let scope = EntitySharingScope(rawValue: resourceType) {
+                        if scope != .company,
+                           let entity = appState.companies.first(where: { $0.id == resourceId }) {
+                            Text("In \(entity.name)")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Color(hex: "#C1AA78"))
+                        }
+                        Text(scope.explanation)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                Spacer(minLength: 0)
+            }
+        }
+
+        ZifrSheetCard(title: "INVITE COLLABORATOR", icon: "envelope.badge") {
+            ZifrField(
+                label: "COLLABORATOR EMAIL",
+                placeholder: "name@example.com",
+                text: $email,
+                keyboardType: .emailAddress,
+                textContentType: .emailAddress
+            )
+        }
+
+        ZifrSheetCard(title: "ACCESS LEVEL", icon: "person.badge.key") {
+            VStack(alignment: .leading, spacing: 12) {
+                CustomSegmentedControl(options: roles, selection: $role)
+
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color(hex: "#C1AA78").opacity(0.8))
+                        .padding(.top, 1)
+
+                    Text(roleDescription)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(Color.white.opacity(0.48))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
     }
 

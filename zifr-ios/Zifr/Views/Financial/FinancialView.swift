@@ -10,11 +10,13 @@ struct FinancialView: View {
     var topContentInset: CGFloat?
     var canEdit: Bool = true
     var canAccessCredentials: Bool = true
+    var phoneReportShare: AnyView?
     
     @Environment(AppState.self) private var appState
     @Environment(AuthViewModel.self) private var authVM
     @Environment(OnboardingStateManager.self) private var onboardingState
     @Environment(MiloomDuoLayoutState.self) private var duoLayout
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private func canEditResource(_ type: String, _ id: UUID) -> Bool {
         AppViewModel.resourceAllowsEdit(
@@ -76,15 +78,38 @@ struct FinancialView: View {
     @State private var shareResourceTitle: String = "All Financials"
     @State private var showShareSheet = false
     @State private var poppedCardId: String? = nil
-    @State private var pullingUpCardId: String? = nil
-    @State private var zIndexCardId: String? = nil
+    let onSelectCard: (FinancialCard, WalletCardOrigin?) -> Void
     @State private var paymentLoan: Loan? = nil
-    @State private var paymentDraft = LoanPayment(id: UUID(), userId: UUID(), loanId: UUID(), date: Date(), amount: 0.0)
-    @State private var showLoanPaymentHUD = false
     @State private var activeStandaloneLoansExpanded = false
     @State private var paidOffStandaloneLoansExpanded = false
+    @State private var phoneLoanID: UUID?
+    @State private var phoneInstitution: PhoneInstitutionSelection?
+
+    private struct PhoneInstitutionSelection {
+        let id: UUID
+        var returnsToDashboard = false
+        var accountID: String?
+        var fromInstitution = false
+    }
+
+    private var showsPhoneFinancePanels: Bool {
+        duoLayout.isStandardIPhone && !onboardingState.isInFinancialTutorial
+    }
+
+    private var institutionRelationships: InstitutionRelationships {
+        InstitutionRelationships(institutions: institutions, cards: cards, loans: loans,
+            connections: appState.resourceConnections, companyOverrides: appState.localCompanyOverrides)
+    }
     
     var body: some View {
+        let overview = showsPhoneFinancePanels && !onboardingState.isTutorialActive
+            ? institutions.first { $0.id == phoneInstitution?.id }
+            : nil
+
+        let selectedLoan = showsPhoneFinancePanels && !onboardingState.isTutorialActive
+            ? loans.first { $0.id == phoneLoanID } : nil
+        let showsReport = overview == nil && selectedLoan == nil
+
         ZStack(alignment: .top) {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -92,6 +117,9 @@ struct FinancialView: View {
                         // ── Main Wallet Stack ──
                         VStack(spacing: 0) {
                             Spacer().frame(height: topContentInset ?? (hideActionBar ? 82 : 70))
+                            if showsPhoneFinancePanels {
+                                phoneFinanceSummary
+                            }
                             if institutions.isEmpty && cards.isEmpty && loans.isEmpty {
                         // Empty State — dummy wallet
                         let dummyAmexId = UUID()
@@ -249,7 +277,7 @@ struct FinancialView: View {
                                         VStack(spacing: 16) {
                                             ZifrPlusCircle(size: 44, iconSize: 18)
                                             
-                                            VStack(spacing: 6) {
+                                            VStack(spacing: showsPhoneFinancePanels ? PhoneBentoSpacing.label : 6) {
                                                 Text(appState.portfolioUserID == company.userId ? "CONNECT FINANCIAL INSTITUTION" : "ADD INSTITUTION MANUALLY")
                                                     .font(.system(size: 13, weight: .bold))
                                                     .textCase(.uppercase)
@@ -265,74 +293,35 @@ struct FinancialView: View {
                                         .multilineTextAlignment(.center)
                                         .padding(.horizontal, 24)
                                     }
-                                    .padding(.horizontal, 20)
+                                    .padding(.horizontal, showsPhoneFinancePanels ? 0 : 20)
                                 }
                                 .buttonStyle(.plain)
-                                .padding(.top, 24)
+                                .padding(.top, showsPhoneFinancePanels ? PhoneBentoSpacing.section : 24)
                                 .spotlightTarget(isActive: onboardingState.isSpotlightingBank)
                             }
                         } else {
                             readOnlyEmptyState
                         }
                     } else {
-                        // Institutions Block
-                        if !institutions.isEmpty {
-                            StackedInstitutionDeckView(
-                                institutions: institutions,
-                                cards: cards,
-                                loans: loans,
-                                vm: vm,
-                                editableInstitutionIDs: editableInstitutionIDs,
-                                editableCardIDs: editableCardIDs,
-                                editableLoanIDs: editableLoanIDs,
-                                canAccessCredentials: canAccessCredentials,
-                                fitsCompactWidth: duoLayout.isStandardIPhone || duoLayout.usesCompactLayout,
-                                onEditInst: { if canEditResource("institution", $0.id) { editingInst = $0 } },
-                                onEditCard: { if canEditResource("card", $0.id) { editingCard = $0 } },
-                                onEditLoan: { if canEditResource("loan", $0.id) { editingLoan = $0 } }
-                            )
-                            .modifier(PhoneCommandCenterContentWidth())
+                        if !institutions.isEmpty && !showsPhoneFinancePanels {
+                            institutionDeck
+                                .modifier(PhoneCommandCenterContentWidth())
                         }
-                        
-                        // Remaining standalone accounts block
-                        let relationships = InstitutionRelationships(institutions: institutions, cards: cards, loans: loans,
-                            connections: appState.resourceConnections, companyOverrides: appState.localCompanyOverrides)
-                        let standaloneCards = cards.filter { relationships.banks(for: .card, id: $0.id).isEmpty }
-                        let standaloneLoans = loans.filter { relationships.banks(for: .loan, id: $0.id).isEmpty }
-                        let activeStandaloneLoans = standaloneLoans
-                            .filter { !isLoanPaidOff($0) }
-                            .sorted { ($0.maturityDate ?? .distantFuture) < ($1.maturityDate ?? .distantFuture) }
-                        let paidOffStandaloneLoans = standaloneLoans
-                            .filter { isLoanPaidOff($0) }
-                            .sorted { ($0.paidOffDate ?? .distantPast) > ($1.paidOffDate ?? .distantPast) }
-                        
-                        if !standaloneCards.isEmpty || !standaloneLoans.isEmpty {
-                            VStack(alignment: .leading, spacing: 16) {
-                                if !standaloneCards.isEmpty {
-                                    standaloneSectionHeading(
-                                        "Standalone Cards",
-                                        topPadding: 10
-                                    )
-                                    standaloneWalletStack(cards: standaloneCards)
-                                }
-
-                                if !standaloneLoans.isEmpty {
-                                    standaloneSectionHeading(
-                                        "Standalone Loans",
-                                        topPadding: standaloneCards.isEmpty ? 10 : 0
-                                    )
-                                    standaloneLoanDeck(
-                                        activeLoans: activeStandaloneLoans,
-                                        paidOffLoans: paidOffStandaloneLoans
-                                    )
-                                }
-                            }
-                            .modifier(PhoneCommandCenterContentWidth())
+                        standaloneAccounts
+                        if !showsPhoneFinancePanels {
+                            // Keep the final item above the floating action controls.
+                            Spacer().frame(height: 120)
+                                .duoSideScrollTarget(.financial)
                         }
-                        
-                        // Match Services: keep the final item fully above the floating search/action controls.
-                        Spacer().frame(height: 120)
-                            .duoSideScrollTarget(.financial)
+                    }
+                    if showsPhoneFinancePanels {
+                        PortfolioTransactionCenterView(vm: vm, embeddedCompanyID: company.id,
+                            embeddedSection: .cashFlow, usesGlassSummaryStyle: true,
+                            usesPhoneFinanceStyle: true)
+                        .modifier(PhoneCommandCenterContentWidth())
+                        .padding(.top, PhoneBentoSpacing.section)
+                        // Let the report scroll behind the glass while the last row can clear it.
+                        .padding(.bottom, 96)
                     }
                 }
                 .frame(
@@ -343,6 +332,7 @@ struct FinancialView: View {
             }
         }
         .scrollIndicators(.hidden)
+        .accessibilityHidden(!showsReport)
         .onChange(of: onboardingState.currentStep) { _, step in
             // Scroll wallet into view for tutorial steps 11-13
             switch step {
@@ -370,36 +360,33 @@ struct FinancialView: View {
             ShareEntitySheet(resourceId: shareResourceId, resourceType: shareResourceType, resourceTitle: shareResourceTitle)
         }
         .sheet(item: $wizardInstitution) { inst in
-            AddFinancialWizard(institution: inst, vm: vm, allInstitutions: institutions)
+            AddFinancialWizard(institution: inst, vm: vm, isCommandCenterContext: duoLayout.isStandardIPhone, allInstitutions: institutions)
         }
         .sheet(item: $newInst) { i in EditInstitutionSheet(institution: i, institutions: institutions, cards: cards, loans: loans, vm: vm, isNew: true) }
         .sheet(item: $editingInst) { i in EditInstitutionSheet(institution: i, institutions: institutions, cards: cards, loans: loans, vm: vm, isNew: false) }
-        .sheet(item: $newCard) { c in EditCardSheet(card: c, vm: vm, institutions: institutions, cards: cards, isNew: true) }
+        .sheet(item: $newCard) { c in EditCardSheet(card: c, vm: vm, institutions: institutions, cards: cards, isNew: true, offersCardPlacement: true) }
         .sheet(item: $editingCard) { c in EditCardSheet(card: c, vm: vm, institutions: institutions, cards: cards, isNew: false) }
         .sheet(item: $newLoan) { l in EditLoanSheet(loan: l, vm: vm, isNew: true, institutions: institutions, cards: cards) }
         .sheet(item: $editingLoan) { l in EditLoanSheet(loan: l, vm: vm, isNew: false, institutions: institutions, cards: cards) }
-        .sheet(isPresented: $showLoanPaymentHUD) {
-            if let pLoan = paymentLoan {
-                LoanPaymentHUD(
-                    draft: $paymentDraft,
-                    isNew: true,
-                    institutions: institutions,
-                    cards: cards,
-                    onSave: {
-                        guard canEditResource("loan", pLoan.id) else { throw LoanSaveError.accessDenied }
-                        _ = try await vm.saveLoanPaymentConfirmed(paymentDraft, for: pLoan, appState: appState)
-                        showLoanPaymentHUD = false
-                        paymentLoan = nil
-                    },
-                    onCancel: {
-                        showLoanPaymentHUD = false
-                        paymentLoan = nil
-                    }
-                )
-                .presentationDetents([.fraction(0.70), .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(24)
-            }
+        .sheet(item: $paymentLoan) { pLoan in
+            LoanPaymentHUD(
+                draft: LoanPayment(userId: pLoan.userId, loanId: pLoan.id, source: ""),
+                isNew: true,
+                loanName: pLoan.name,
+                institutions: institutions,
+                cards: cards,
+                onSave: { payment in
+                    guard canEditResource("loan", pLoan.id) else { throw LoanSaveError.accessDenied }
+                    _ = try await vm.saveLoanPaymentConfirmed(payment, for: pLoan, appState: appState)
+                    paymentLoan = nil
+                },
+                onCancel: {
+                    paymentLoan = nil
+                }
+            )
+            .presentationDetents([.fraction(0.70), .large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(24)
         }
         .onChange(of: vm.deepLinkModelId) { _, newValue in
             handleDeepLink(id: newValue, proxy: proxy)
@@ -419,29 +406,297 @@ struct FinancialView: View {
             }
             }
         }
-            
-            if !hideActionBar && (canCreateFinancialItem || canManageSharing) {
+        .opacity(showsReport ? 1 : 0)
+        .allowsHitTesting(showsReport)
+        .accessibilityHidden(!showsReport)
+
+            if let overview {
+                let cashAccount = overview.accounts.first {
+                    $0.id == phoneInstitution?.accountID && $0.hasPhoneCashDetail
+                }
+                if let accountID = phoneInstitution?.accountID,
+                   let account = FinancialReportInstitutionAccount.investments(in: [overview]).first(where: { $0.account.id == accountID }) {
+                    PhoneInvestmentAccountView(institution: overview, account: account.account,
+                                               onBack: { phoneInstitution = nil }, onOpenDetails: { editingInst = overview },
+                                               backLabel: "Back to financial report")
+                        .id(account.id)
+                } else {
+                    if cashAccount == nil || phoneInstitution?.fromInstitution == true {
+                        phoneInstitutionOverview(overview)
+                            .opacity(cashAccount == nil ? 1 : 0)
+                            .allowsHitTesting(cashAccount == nil)
+                            .accessibilityHidden(cashAccount != nil)
+                    }
+                    if let cashAccount { phoneCashAccount(cashAccount, in: overview) }
+                }
+            } else if let selectedLoan {
+                let editable = canEditResource("loan", selectedLoan.id)
+                PhoneStandaloneLoanPage(loan: selectedLoan, isPaidOff: isLoanPaidOff(selectedLoan),
+                                       onBack: { phoneLoanID = nil },
+                                       onEdit: editable ? { editingLoan = selectedLoan } : nil,
+                                       onAddPayment: editable ? { beginLoanPayment(selectedLoan) } : nil)
+                    .id(selectedLoan.id)
+            }
+
+            if showsReport && !hideActionBar && (canCreateFinancialItem || canManageSharing) {
                 financialActionBar
                     .zIndex(100)
             }
         }
         .frame(maxWidth: .infinity)
+        .clipped()
+        .background {
+            if showsPhoneFinancePanels && (showsReport || selectedLoan != nil) {
+                PhoneReportLightLeak()
+                    .ignoresSafeArea()
+            }
+        }
+        .onChange(of: vm.phoneInstitutionFromDashboard, initial: true) { _, id in
+            guard showsPhoneFinancePanels, let id, institutions.contains(where: { $0.id == id }) else { return }
+            phoneLoanID = nil
+            phoneInstitution = PhoneInstitutionSelection(id: id, returnsToDashboard: true)
+            vm.phoneInstitutionFromDashboard = nil
+        }
     }
-    
+
+    private var phoneFinanceSummary: some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+            PhoneReportHeader(title: "Financials", companyName: company.name, share: phoneReportShare)
+
+            phoneFinancePanel {
+                PhoneFinanceSummary(institutions: institutions, credit: FinancialCreditMetrics(cards: cards),
+                                    isLoaded: appState.hasLoadedCompanyContent, openInstitution: openPhoneInstitution, openCard: { openCard($0) }) { item in
+                    phoneInstitution = PhoneInstitutionSelection(id: item.bank.id, accountID: item.account.id)
+                }
+            }
+        }
+        .modifier(PhoneCommandCenterContentWidth())
+    }
+
+    private func openPhoneInstitution(_ institution: Institution) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if onboardingState.isTutorialActive {
+            editingInst = institution
+        } else {
+            phoneInstitution = PhoneInstitutionSelection(id: institution.id)
+        }
+    }
+
+    private func phoneInstitutionOverview(_ institution: Institution) -> some View {
+        let relationships = institutionRelationships
+        let relatedCards = cards.filter { relationships.banks(for: .card, id: $0.id).contains(institution.id) }
+        let relatedLoans = loans.filter { relationships.banks(for: .loan, id: $0.id).contains(institution.id) }
+
+        return PhoneInstitutionOverview(
+            institution: institution,
+            cards: relatedCards,
+            loans: relatedLoans,
+            canAccessCredentials: canAccessCredentials && institution.userId == appState.portfolioUserID,
+            onBack: {
+                let returnsToDashboard = phoneInstitution?.returnsToDashboard == true
+                phoneInstitution = nil
+                if returnsToDashboard { vm.returnToDashboard() }
+            },
+            onOpenCash: { account in
+                phoneInstitution?.fromInstitution = true
+                phoneInstitution?.accountID = account.id
+            },
+            onOpenDetails: { editingInst = institution },
+            cardStack: { phoneStandaloneCardStack(relatedCards, institutionID: institution.id, showsBottomDivider: false) }
+        )
+        .id(institution.id)
+    }
+
+    private func phoneCashAccount(_ account: InstitutionAccount, in institution: Institution) -> some View {
+        let linkedCard = account.linkedCardId.flatMap(UUID.init(uuidString:)).flatMap { id in
+            cards.first {
+                $0.id == id && $0.userId == institution.userId && $0.type.localizedCaseInsensitiveContains("debit")
+            }
+        }
+        let fromBank = phoneInstitution?.fromInstitution == true
+        return PhoneCashAccountPage(
+            institution: institution, account: account, companyName: company.name,
+            canReadCredentials: canAccessCredentials && institution.userId == appState.portfolioUserID,
+            backLabel: fromBank ? "Back to institution" : "Back to financial report",
+            onBack: {
+                if fromBank { phoneInstitution?.accountID = nil }
+                else { phoneInstitution = nil }
+            },
+            onDetails: { editingInst = institution }
+        ) {
+            if let linkedCard {
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                    Text("Linked debit card").phoneSectionHeading()
+                    PhoneInstitutionCardSection {
+                        phoneStandaloneCardStack([linkedCard], institutionID: institution.id)
+                            .accessibilityIdentifier("finance.cash.linkedCard")
+                    }
+                }
+            }
+        }
+        .id("\(institution.id):\(account.id)")
+    }
+
+    private var institutionDeck: some View {
+        StackedInstitutionDeckView(
+            institutions: institutions,
+            cards: cards,
+            loans: loans,
+            vm: vm,
+            editableInstitutionIDs: editableInstitutionIDs,
+            editableCardIDs: editableCardIDs,
+            editableLoanIDs: editableLoanIDs,
+            canAccessCredentials: canAccessCredentials,
+            fitsCompactWidth: duoLayout.isStandardIPhone || duoLayout.usesCompactLayout,
+            onSelectCard: openCard,
+            onEditInst: { if canEditResource("institution", $0.id) { editingInst = $0 } },
+            onEditCard: { if canEditResource("card", $0.id) { editingCard = $0 } },
+            onEditLoan: { if canEditResource("loan", $0.id) { editingLoan = $0 } }
+        )
+    }
+
+    @ViewBuilder
+    private var standaloneAccounts: some View {
+        let relationships = institutionRelationships
+        let standaloneCards = cards.filter { relationships.banks(for: .card, id: $0.id).isEmpty }
+        let standaloneLoans = loans.filter { relationships.banks(for: .loan, id: $0.id).isEmpty }
+        let activeLoans = standaloneLoans.filter { !isLoanPaidOff($0) }
+            .sorted { ($0.maturityDate ?? .distantFuture) < ($1.maturityDate ?? .distantFuture) }
+        let paidOffLoans = standaloneLoans.filter { isLoanPaidOff($0) }
+            .sorted { ($0.paidOffDate ?? .distantPast) > ($1.paidOffDate ?? .distantPast) }
+        if !standaloneCards.isEmpty || !standaloneLoans.isEmpty {
+            if showsPhoneFinancePanels {
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                    Text("Standalone accounts").phoneSectionHeading()
+                    phoneFinancePanel {
+                        standaloneContents(standaloneCards, activeLoans: activeLoans, paidOffLoans: paidOffLoans)
+                    }
+                }
+                .modifier(PhoneCommandCenterContentWidth())
+                .padding(.top, PhoneBentoSpacing.section)
+            } else {
+                standaloneContents(standaloneCards, activeLoans: activeLoans, paidOffLoans: paidOffLoans)
+                    .modifier(PhoneCommandCenterContentWidth())
+            }
+        }
+    }
+
+    private func standaloneContents(_ cards: [FinancialCard], activeLoans: [Loan], paidOffLoans: [Loan]) -> some View {
+        VStack(alignment: .leading, spacing: showsPhoneFinancePanels ? PhoneBentoSpacing.item : 16) {
+            if !cards.isEmpty {
+                if showsPhoneFinancePanels {
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                        Text("Cards").phoneSectionHeading(panelProvidesInset: true)
+                        phoneStandaloneCardStack(cards, showsBottomDivider: !activeLoans.isEmpty || !paidOffLoans.isEmpty)
+                    }
+                } else {
+                    standaloneSectionHeading("Standalone Cards", topPadding: 10)
+                    standaloneWalletStack(cards: cards)
+                }
+            }
+
+            if !activeLoans.isEmpty || !paidOffLoans.isEmpty {
+                if showsPhoneFinancePanels {
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                        Text("Loans").phoneSectionHeading(panelProvidesInset: true)
+                        phoneStandaloneLoans(active: activeLoans, paidOff: paidOffLoans)
+                    }
+                } else {
+                    standaloneSectionHeading("Standalone Loans", topPadding: cards.isEmpty ? 10 : 0)
+                    standaloneLoanDeck(activeLoans: activeLoans, paidOffLoans: paidOffLoans)
+                }
+            }
+        }
+    }
+
+    private func phoneStandaloneCardStack(
+        _ cards: [FinancialCard], institutionID: UUID? = nil, showsBottomDivider: Bool = true
+    ) -> some View {
+        let tuckedFront = institutionID != nil
+        let frontHeight: CGFloat = 56
+        let peek: CGFloat = 36
+        let stackHeight = frontHeight + CGFloat(cards.count - 1) * peek
+
+        return ZStack(alignment: .top) {
+            ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
+                let visibleHeight = frontHeight + CGFloat(index) * peek
+                let exposedHeight = index == 0 ? frontHeight : peek
+                let shade = tuckedFront ? min(Double(index) * 0.27, 0.38) : 0
+                FinancialCardVisual(card: card, isPopped: false, canAccessCredentials: canAccessCredentials,
+                                    surfaceShade: shade)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 210)
+                    .frame(height: visibleHeight, alignment: .top)
+                    .clipped()
+                    .background {
+                        if tuckedFront && index < cards.count - 1 {
+                            UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24)
+                                .fill(.black)
+                                .shadow(color: .black.opacity(0.48), radius: 4, y: -2)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .overlay(alignment: .bottom) {
+                        if tuckedFront && index == 0 {
+                            LinearGradient(colors: [.clear, .black.opacity(0.52)],
+                                           startPoint: .top, endPoint: .bottom)
+                                .frame(height: 12)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .frame(height: exposedHeight, alignment: .top)
+                    .contentShape(Rectangle())
+                    .accessibilityElement(children: .combine)
+                    .modifier(WalletCardTapSource(id: card.id, institutionID: institutionID, exposedHeight: exposedHeight,
+                                                  cutoff: .flat, surfaceShade: shade) {
+                        openCard(card, from: $0)
+                    })
+                    .onLongPressGesture {
+                        if canEditResource("card", card.id) { editingCard = card }
+                    }
+                    .padding(.top, stackHeight - visibleHeight)
+                    .zIndex(Double(cards.count - index))
+            }
+        }
+        .frame(height: stackHeight, alignment: .top)
+        .clipped()
+        .padding(.horizontal, institutionID == nil ? 0 : PhoneBentoSpacing.panelInset)
+        .overlay(alignment: .bottom) {
+            if showsBottomDivider {
+                Rectangle().fill(.black).frame(height: 1).allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func phoneFinancePanel<Content: View>(
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        content()
+            .padding(PhoneBentoSpacing.panelInset)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { PhoneReportSectionGlass() }
+            .foregroundStyle(.white)
+    }
+
+    private func openCard(_ card: FinancialCard, from origin: WalletCardOrigin? = nil) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onSelectCard(card, origin)
+    }
+
     private func handleDeepLink(id: UUID?, proxy: ScrollViewProxy) {
         guard let id = id else { return }
         if let c = cards.first(where: { $0.id == id }) {
-            poppedCardId = c.id.uuidString
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) {
-                    proxy.scrollTo(c.id, anchor: .center)
-                }
-            }
+            openCard(c)
             vm.deepLinkModelId = nil
         } else if let i = institutions.first(where: { $0.id == id }) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) {
-                    proxy.scrollTo(i.id, anchor: .center)
+            if showsPhoneFinancePanels {
+                editingInst = i
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) {
+                        proxy.scrollTo(i.id, anchor: .center)
+                    }
                 }
             }
             vm.deepLinkModelId = nil
@@ -465,64 +720,6 @@ struct FinancialView: View {
             || (loan.principalAmount > 0 && loan.remainingBalance <= 0.005)
     }
     
-    private func togglePop(for cardId: String) {
-        if poppedCardId == cardId {
-            // Collapsing the current card
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                pullingUpCardId = cardId
-                poppedCardId = nil
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                if pullingUpCardId == cardId {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                        pullingUpCardId = nil
-                        zIndexCardId = nil
-                    }
-                }
-            }
-        } else {
-            // If another card is popped, collapse it first
-            let oldPoppedId = poppedCardId
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            
-            if let oldId = oldPoppedId {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                    pullingUpCardId = cardId
-                    poppedCardId = nil
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    if pullingUpCardId == cardId {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                            poppedCardId = cardId
-                            zIndexCardId = cardId
-                            pullingUpCardId = nil
-                        }
-                    }
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    if zIndexCardId == oldId {
-                        zIndexCardId = nil
-                    }
-                }
-            } else {
-                // Standard pop open X (no card was popped)
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                    pullingUpCardId = cardId
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    if pullingUpCardId == cardId {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                            poppedCardId = cardId
-                            zIndexCardId = cardId
-                            pullingUpCardId = nil
-                        }
-                    }
-                }
-            }
-        }
-    }
-    
     private func actionButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -541,81 +738,6 @@ struct FinancialView: View {
     }
     
     @ViewBuilder
-    private func walletStackForInstitution(inst: Institution, instCards: [FinancialCard], instLoans: [Loan]) -> some View {
-        let foremostPeekOffset: CGFloat = 20
-        let stackedPeekOffset: CGFloat = 40
-        let cardH: CGFloat = 110
-        let fullCardH: CGFloat = 210
-        
-        ZStack(alignment: .top) {
-            if !instCards.isEmpty {
-                ForEach(Array(instCards.enumerated()), id: \.element.id) { index, card in
-                    let isPopped = poppedCardId == card.id.uuidString
-                    let isPulling = pullingUpCardId == card.id.uuidString
-                    let isFront = zIndexCardId == card.id.uuidString
-                    
-                    let yOffset = isPopped ? 16.0 : (isPulling ? -140.0 : -(foremostPeekOffset + CGFloat(index) * stackedPeekOffset))
-                    let scale = (isPopped || isPulling) ? 1.0 : max(0.88, 1.0 - CGFloat(index) * 0.03)
-                    let rotationAngle: Double = isPopped ? 0 : (isPulling ? -1.0 : -4 - Double(index) * 1.5)
-                    let shadowRadius: CGFloat = (isPopped || isPulling) ? 20 : 4
-                    let shadowOpacity: Double = (isPopped || isPulling) ? 0.5 : 0.15
-                    let zIndex = (isPopped || isFront) ? 25.0 : Double(instCards.count - index)
-                    
-                    FinancialCardVisual(card: card, isPopped: isPopped, canAccessCredentials: canAccessCredentials)
-                        .id(card.id)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: isPopped ? fullCardH : cardH)
-                        .scaleEffect(scale, anchor: .bottom)
-                        .rotation3DEffect(
-                            .degrees(rotationAngle),
-                            axis: (x: 1, y: 0, z: 0),
-                            anchor: .bottom,
-                            perspective: 0.3
-                        )
-                        .offset(y: yOffset)
-                        .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius, y: isPopped ? 12 : 2)
-                        .zIndex(zIndex)
-                        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: poppedCardId)
-                        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: pullingUpCardId)
-                        .onTapGesture {
-                            togglePop(for: card.id.uuidString)
-                        }
-                        .onLongPressGesture {
-                            if canEditResource("card", card.id) { editingCard = card }
-                        }
-                        .highPriorityGesture(
-                            DragGesture(minimumDistance: 10)
-                                .onEnded { value in
-                                    if isPopped && value.translation.height < -10 {
-                                        togglePop(for: card.id.uuidString)
-                                    }
-                                },
-                            including: isPopped ? .gesture : .none
-                        )
-                }
-            }
-            
-            InstitutionCardView(
-                institution: inst,
-                totalMonthlyPayment: instLoans.reduce(0) { $0 + $1.monthlyPayment },
-                cardCount: instCards.count,
-                loanCount: instLoans.count,
-                loans: instLoans,
-                vm: vm,
-                onEdit: { if canEditResource("institution", inst.id) { editingInst = inst } },
-                onEditLoan: { if canEditResource("loan", $0.id) { editingLoan = $0 } },
-                canEdit: canEditResource("institution", inst.id),
-                editableLoanIDs: editableLoanIDs,
-                canAccessCredentials: canAccessCredentials
-            )
-            .id(inst.id)
-            .zIndex(20)
-        }
-        .padding(.top, instCards.isEmpty ? 0 : (foremostPeekOffset + CGFloat(instCards.count - 1) * stackedPeekOffset) + 16)
-        .padding(.bottom, 24)
-    }
-
-    @ViewBuilder
     private func standaloneWalletStack(cards: [FinancialCard]) -> some View {
         let peekOffset: CGFloat = 36
         let fullCardH: CGFloat = 210
@@ -623,59 +745,21 @@ struct FinancialView: View {
         if !cards.isEmpty {
             ZStack(alignment: .bottom) {
                 ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
-                    let isPopped = poppedCardId == card.id.uuidString
-                    let yOffset = isPopped ? 0.0 : -(CGFloat(index) * peekOffset)
-                    let scale = isPopped ? 1.0 : max(0.88, 1.0 - CGFloat(index) * 0.03)
-                    let rotationAngle: Double = isPopped ? 0 : -3 - Double(index) * 1.0
-                    let shadowRadius: CGFloat = isPopped ? 20 : 4
-                    let shadowOpacity: Double = isPopped ? 0.5 : 0.15
-                    
-                    FinancialCardVisual(card: card, isPopped: isPopped, canAccessCredentials: canAccessCredentials)
-                        .id(card.id)
+                    FinancialCardVisual(card: card, isPopped: false, canAccessCredentials: canAccessCredentials)
                         .frame(maxWidth: .infinity)
                         .frame(height: fullCardH)
-                        .scaleEffect(scale, anchor: .bottom)
-                        .rotation3DEffect(
-                            .degrees(rotationAngle),
-                            axis: (x: 1, y: 0, z: 0),
-                            anchor: .bottom,
-                            perspective: 0.3
-                        )
-                        .offset(y: yOffset)
-                        .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius, y: isPopped ? 12 : 2)
-                        .zIndex(isPopped ? 150 : Double(cards.count - index))
-                        .animation(
-                            isPopped
-                                ? .spring(response: 0.55, dampingFraction: 0.78, blendDuration: 0.1)
-                                : .spring(response: 0.4, dampingFraction: 0.82, blendDuration: 0.05),
-                            value: isPopped
-                        )
-                        .animation(
-                            .spring(response: 0.5, dampingFraction: 0.8),
-                            value: poppedCardId
-                        )
-                        .onTapGesture {
-                            if poppedCardId == card.id.uuidString {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                poppedCardId = nil
-                            } else {
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                poppedCardId = card.id.uuidString
-                            }
-                        }
+                        .scaleEffect(max(0.88, 1 - CGFloat(index) * 0.03), anchor: .bottom)
+                        .rotation3DEffect(.degrees(-3 - Double(index)), axis: (x: 1, y: 0, z: 0),
+                                          anchor: .bottom, perspective: 0.3)
+                        .modifier(WalletCardTapSource(id: card.id, exposedHeight: index == 0 ? fullCardH - 120 : peekOffset,
+                                                      cutoff: index == 0 ? .slantedSleeve : .rounded) {
+                            openCard(card, from: $0)
+                        })
                         .onLongPressGesture {
                             if canEditResource("card", card.id) { editingCard = card }
                         }
-                        .highPriorityGesture(
-                            DragGesture(minimumDistance: 10)
-                                .onEnded { value in
-                                    if isPopped && value.translation.height < -10 {
-                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        poppedCardId = nil
-                                    }
-                                },
-                            including: isPopped ? .gesture : .none
-                        )
+                        .offset(y: -CGFloat(index) * peekOffset)
+                        .zIndex(Double(cards.count - index))
                 }
                 
                 // Front Leather Sleeve
@@ -688,30 +772,24 @@ struct FinancialView: View {
         }
     }
 
+    private func beginLoanPayment(_ loan: Loan) {
+        guard canEditResource("loan", loan.id) else { return }
+        paymentLoan = loan
+    }
+
     private func standaloneLoanGroup(
         loans: [Loan],
         isPaidOff: Bool,
         isExpanded: Binding<Bool>
-    ) -> some View {
+    ) -> StandaloneLoanGroupCard {
         StandaloneLoanGroupCard(
             loans: loans,
             isPaidOff: isPaidOff,
             isExpanded: isExpanded,
             editableLoanIDs: editableLoanIDs,
             onEdit: { if canEditResource("loan", $0.id) { editingLoan = $0 } },
-            onAddPayment: { loan in
-                guard canEditResource("loan", loan.id) else { return }
-                paymentLoan = loan
-                paymentDraft = LoanPayment(
-                    id: UUID(),
-                    userId: loan.userId,
-                    loanId: loan.id,
-                    date: Date(),
-                    amount: 0.0,
-                    source: ""
-                )
-                showLoanPaymentHUD = true
-            },
+            onOpenPhoneLoan: !onboardingState.isTutorialActive ? { phoneLoanID = $0.id } : nil,
+            onAddPayment: beginLoanPayment,
             onTogglePaid: { loan in
                 guard canEditResource("loan", loan.id) else { return }
                 var updatedLoan = loan
@@ -729,6 +807,25 @@ struct FinancialView: View {
         )
     }
 
+    private func phoneStandaloneLoans(active: [Loan], paidOff: [Loan]) -> some View {
+        let paidOffGroup = standaloneLoanGroup(loans: paidOff, isPaidOff: true,
+                                               isExpanded: $paidOffStandaloneLoansExpanded)
+        let activeGroup = standaloneLoanGroup(loans: active, isPaidOff: false,
+                                              isExpanded: $activeStandaloneLoansExpanded)
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: PhoneBentoSpacing.item))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: PhoneBentoSpacing.item))
+
+        return VStack(spacing: PhoneBentoSpacing.item) {
+            layout {
+                paidOffGroup.phoneTile
+                activeGroup.phoneTile
+            }
+            paidOffGroup.phoneDetails
+            activeGroup.phoneDetails
+        }
+    }
+
     private var readOnlyEmptyState: some View {
         DynamicGlassCard(cornerRadius: 24, height: 190) {
             VStack(spacing: 14) {
@@ -736,7 +833,7 @@ struct FinancialView: View {
                     .font(.system(size: 34, weight: .semibold))
                     .foregroundStyle(Color(hex: "#C1AA78"))
 
-                VStack(spacing: 6) {
+                VStack(spacing: showsPhoneFinancePanels ? PhoneBentoSpacing.label : 6) {
                     Text("NO FINANCIAL ACCOUNTS SHARED")
                         .font(.system(size: 13, weight: .bold))
                         .tracking(1.5)
@@ -749,8 +846,8 @@ struct FinancialView: View {
             }
             .padding(.horizontal, 28)
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 24)
+        .padding(.horizontal, showsPhoneFinancePanels ? 0 : 20)
+        .padding(.top, showsPhoneFinancePanels ? PhoneBentoSpacing.section : 24)
         .accessibilityElement(children: .combine)
     }
 
@@ -942,5 +1039,265 @@ struct FinancialView: View {
                 value: ["financialActionBar": geo.frame(in: .global)]
             )
         }
+    }
+}
+
+
+private struct PhoneFinanceSummary: View {
+    private enum Metric: String {
+        case cash, cardBalances, investments
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .cash: "Cash on hand"
+            case .cardBalances: "Card balances"
+            case .investments: "Investments"
+            }
+        }
+
+        var heading: LocalizedStringKey {
+            switch self {
+            case .cash: "Cash on hand by account"
+            case .cardBalances: "Card balances by card"
+            case .investments: "Investment accounts"
+            }
+        }
+    }
+
+    private struct AccountBalances {
+        let currencies: [String]
+        let currency: String
+        let accounts: [FinancialReportInstitutionAccount]
+
+        init(_ accounts: [FinancialReportInstitutionAccount], selectedCurrency: String?) {
+            let currencies = Set(accounts.map(\.currency)).sorted()
+            let currency = selectedCurrency.flatMap { currencies.contains($0) ? $0 : nil }
+                ?? (currencies.contains("USD") ? "USD" : currencies.first ?? "USD")
+            self.currencies = currencies
+            self.currency = currency
+            self.accounts = accounts.filter { $0.currency == currency }
+        }
+
+        var total: String {
+            accounts.isEmpty ? "—" : DuoGlassReportStyle.amount(
+                accounts.reduce(0) { $0 + $1.account.balance }, currency: currency
+            )
+        }
+    }
+
+    let institutions: [Institution]
+    let credit: FinancialCreditMetrics
+    let isLoaded: Bool
+    let openInstitution: (Institution) -> Void
+    let openCard: (FinancialCard) -> Void
+    let openAccount: (FinancialReportInstitutionAccount) -> Void
+    @State private var selectedMetric: Metric = .cash
+    @State private var selectedCashCurrency: String?
+    @State private var selectedInvestmentCurrency: String?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let cash = AccountBalances(
+            FinancialReportInstitutionAccount.phoneCash(in: institutions), selectedCurrency: selectedCashCurrency
+        )
+        let investments = AccountBalances(
+            FinancialReportInstitutionAccount.investments(in: institutions), selectedCurrency: selectedInvestmentCurrency
+        )
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+            metricButton(.cash, amount: cash.total, prominent: true)
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: PhoneBentoSpacing.item) { secondaryMetrics(investments) }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: PhoneBentoSpacing.item) { secondaryMetrics(investments) }
+                    VStack(spacing: PhoneBentoSpacing.item) { secondaryMetrics(investments) }
+                }
+            }
+
+            if !institutions.isEmpty {
+                InstitutionLogoStrip(institutions: institutions, accessibilityPrefix: "finance.institution",
+                                     logoSize: PhoneBentoStyle.reportLogoSize, onOpen: openInstitution)
+                    .padding(.vertical, PhoneBentoSpacing.tileInset)
+            }
+
+            HStack {
+                Text(selectedMetric.heading)
+                    .phoneSectionHeading(panelProvidesInset: true)
+                Spacer(minLength: 0)
+                switch selectedMetric {
+                case .cash:
+                    currencyPicker(cash, selection: $selectedCashCurrency, label: "Cash currency")
+                case .cardBalances:
+                    EmptyView()
+                case .investments:
+                    currencyPicker(investments, selection: $selectedInvestmentCurrency, label: "Investment currency")
+                }
+            }
+
+            VStack(spacing: PhoneBentoSpacing.item) {
+                switch selectedMetric {
+                case .cash:
+                    accountRows(cash, emptyMessage: "No active checking or savings accounts.")
+                case .cardBalances:
+                    let cardsWithBalances = credit.cards.filter { $0.balance != 0 }
+                    if cardsWithBalances.isEmpty {
+                        empty(credit.cards.isEmpty ? "No credit cards." : "All card balances are zero.")
+                    }
+                    ForEach(cardsWithBalances) { card in
+                        Button { openCard(card) } label: {
+                            balanceRow(card.name.isEmpty ? "Credit card" : card.name,
+                                subtitle: accountLabel(card.institutionName ?? "", last4: card.last4 ?? ""),
+                                amount: DuoGlassReportStyle.amount(card.balance), navigates: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("finance.summary.card.\(card.id)")
+                    }
+                case .investments:
+                    accountRows(investments, emptyMessage: "No active investment accounts.")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func secondaryMetrics(_ investments: AccountBalances) -> some View {
+        metricButton(.cardBalances, amount: credit.cards.isEmpty ? "—" : DuoGlassReportStyle.amount(credit.balances))
+        metricButton(.investments, amount: investments.total)
+    }
+
+    private func metricButton(_ metric: Metric, amount: String, prominent: Bool = false) -> some View {
+        Button {
+            selectedMetric = metric
+        } label: {
+            PhoneFinanceMetricTile(metric.title, value: amount, prominent: prominent, emphasized: selectedMetric == metric)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selectedMetric == metric ? .isSelected : [])
+        .accessibilityIdentifier("finance.summary.\(metric.rawValue)")
+    }
+
+    @ViewBuilder
+    private func currencyPicker(_ balances: AccountBalances, selection: Binding<String?>, label: String) -> some View {
+        if balances.currencies.count > 1 {
+            Menu {
+                ForEach(balances.currencies, id: \.self) { code in
+                    Button { selection.wrappedValue = code } label: {
+                        if code == balances.currency { Label(code, systemImage: "checkmark") }
+                        else { Text(code) }
+                    }
+                }
+            } label: {
+                Label(balances.currency, systemImage: "chevron.up.chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("\(label), \(balances.currency)")
+            .tint(.zifrGold)
+        }
+    }
+
+    @ViewBuilder
+    private func accountRows(_ balances: AccountBalances, emptyMessage: LocalizedStringKey) -> some View {
+        if balances.accounts.isEmpty { empty(emptyMessage) }
+        ForEach(balances.accounts) { item in
+            let row = balanceRow(item.account.name.isEmpty ? item.account.type : item.account.name,
+                subtitle: accountLabel(item.bank.name, last4: item.account.last4),
+                amount: DuoGlassReportStyle.amount(item.account.balance, currency: balances.currency),
+                bank: item.bank, navigates: true)
+            Button { openAccount(item) } label: { row }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("finance.summary.\(selectedMetric == .investments ? "investment" : "account").\(item.account.id)")
+        }
+    }
+
+    private func balanceRow(_ title: String, subtitle: String, amount: String, bank: Institution? = nil, navigates: Bool = false) -> some View {
+        let label = HStack(spacing: PhoneBentoSpacing.item) {
+            if let bank {
+                FaviconImage(website: bank.loginUrl ?? "", size: 24,
+                             fallbackInitial: bank.name.first.map { String($0).uppercased() })
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                Text(title).font(PhoneBentoStyle.rowTitle)
+                if !subtitle.isEmpty {
+                    Text(subtitle).font(PhoneBentoStyle.rowSubtitle).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+            }
+        }
+        let balance = HStack(spacing: PhoneBentoSpacing.item) {
+            Text(amount).font(PhoneBentoStyle.rowTitle).monospacedDigit()
+            if navigates {
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            }
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: PhoneBentoSpacing.item) {
+                label.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 8)
+                balance.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                label
+                balance
+            }
+        }
+        .padding(.horizontal, PhoneBentoSpacing.tileInset)
+        .padding(.vertical, PhoneBentoSpacing.item)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .background(PhoneBentoStyle.financialTile, in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func accountLabel(_ bank: String, last4: String) -> String {
+        [bank, last4.isEmpty ? "" : "••\(last4)"].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private func empty(_ message: LocalizedStringKey) -> some View {
+        Text(isLoaded ? message : "Loading accounts…")
+            .font(.subheadline)
+            .foregroundStyle(.white.opacity(0.60))
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct PhoneFinanceMetricTile: View {
+    let title: LocalizedStringKey
+    let value: String
+    var prominent: Bool
+    var emphasized: Bool?
+    var footer: String?
+
+    init(_ title: LocalizedStringKey, value: String, prominent: Bool = false, emphasized: Bool? = nil,
+         footer: String? = nil) {
+        self.title = title
+        self.value = value
+        self.prominent = prominent
+        self.emphasized = emphasized
+        self.footer = footer
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+            Text(title)
+                .font(PhoneBentoStyle.metricCaption)
+                .foregroundStyle(emphasized == nil ? Color.white.opacity(0.66) : Color.white.opacity(emphasized == true ? 1 : 0.88))
+            Text(value)
+                .font(prominent ? PhoneBentoStyle.primaryAmount : PhoneBentoStyle.tileAmount)
+                .foregroundStyle(emphasized == false ? PhoneBentoStyle.inactiveReportAmount : .white)
+                .monospacedDigit()
+                .minimumScaleFactor(0.65)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: prominent ? .center : .leading)
+            if let footer {
+                Divider().overlay(Color.white.opacity(0.12)).padding(.top, PhoneBentoSpacing.label)
+                Text(footer)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.66))
+                    .padding(.top, PhoneBentoSpacing.label)
+            }
+        }
+        .padding(PhoneBentoSpacing.tileInset)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(PhoneReportTileSurface(selected: emphasized, cornerRadius: prominent ? 13 : 11))
+        .accessibilityElement(children: .combine)
     }
 }

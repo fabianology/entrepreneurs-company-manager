@@ -13,6 +13,7 @@ private struct AdminProButtonStyle: ButtonStyle {
 }
 
 struct AdminSettingsView: View {
+    @Environment(MiloomDuoLayoutState.self) private var duoLayout
     @Bindable var vm: AppViewModel
     @Environment(AuthViewModel.self) private var authVM
     @Environment(\.dismiss) private var dismiss
@@ -31,6 +32,7 @@ struct AdminSettingsView: View {
     @State private var showingNotificationPreferences: Bool = false
     @State private var showingLinkedAccounts: Bool = false
     @State private var showingCollaborators: Bool = false
+    @State private var showingSharedItems = false
     @State private var collaboratorsSheetNeedsDismissal = false
     @State private var showingActiveSessions: Bool = false
     @State private var showingVaultSecurity: Bool = false
@@ -66,6 +68,310 @@ struct AdminSettingsView: View {
     }
 
     var body: some View {
+        Group {
+            if duoLayout.isStandardIPhone { phoneAdmin }
+            else { legacyAdmin }
+        }
+        .navigationBarHidden(true)
+        .onReceive(NotificationCenter.default.publisher(for: .miloomInvitationLinkOpened)) { notification in
+            guard collaboratorsSheetNeedsDismissal else { return }
+            (notification.object as? InvitationPresentationRequest)?.waitsForCollaboratorsDismissal = true
+            showingCollaborators = false
+        }
+        .gesture(
+            DragGesture()
+                .onEnded { value in
+                    if value.translation.width > 50 && abs(value.translation.height) < 50 {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        dismiss()
+                    }
+                }
+        )
+        .alert("Export Data", isPresented: $showingExportAlert) {
+            Button("Cancel", role: .cancel) { }
+            Button("Export (JSON)") {
+                // Trigger export
+            }
+        } message: {
+            Text("A secure download link containing all your company and financial data will be generated.")
+        }
+        .sheet(isPresented: $showingDeleteAccountSheet) {
+            DeleteAccountView()
+                .environment(authVM)
+        }
+        .task {
+            if let session = try? await SupabaseService.shared.client.auth.session {
+                await MainActor.run {
+                    self.userEmail = session.user.email ?? "User"
+                }
+            } else {
+                await MainActor.run { self.userEmail = "User" }
+            }
+            await authVM.fetchActiveSessions()
+        }
+        .sheet(isPresented: $showingEditProfile) {
+            EditProfileView(userEmail: $userEmail)
+                .environment(authVM)
+        }
+        .sheet(isPresented: $showingPremiumUpgrade) {
+            PremiumUpgradeView()
+                .environment(authVM)
+        }
+        .sheet(isPresented: $showingMessages) {
+            NotificationInboxView(vm: vm) { route in
+                showingMessages = false
+                dismiss()
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(250))
+                    notificationRouter.enqueue(route)
+                }
+            }
+        }
+        .sheet(isPresented: $showingNotificationPreferences) {
+            BriefingPreferencesSheet()
+        }
+        .sheet(isPresented: $showingLinkedAccounts) {
+            LinkedAccountsSheet(vm: vm, appState: appState)
+        }
+        .sheet(isPresented: $showingCollaborators, onDismiss: {
+            collaboratorsSheetNeedsDismissal = false
+            NotificationCenter.default.post(name: .miloomInvitationCoverDismissed, object: nil)
+        }) {
+            CollaboratorsSheet(vm: vm, appState: appState)
+        }
+        .sheet(isPresented: $showingActiveSessions) {
+            ActiveSessionsSheet()
+                .environment(authVM)
+        }
+        .sheet(isPresented: $showingVaultSecurity) {
+            VaultSecuritySheet()
+        }
+    }
+
+    private var phoneAdmin: some View {
+        ZStack {
+            PhoneReportLightLeak().ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.panelInset) {
+                        HStack(spacing: PhoneBentoSpacing.item) {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                dismiss()
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .font(.body.weight(.semibold))
+                                    .frame(width: 38, height: 38)
+                                    .background(.black.opacity(0.55), in: Circle())
+                                    .frame(width: 44, height: 44)
+                            }
+                            .accessibilityLabel("Back")
+                            Text("ACCOUNT & SETTINGS")
+                                .font(.callout.weight(.semibold))
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                        phoneProfile
+                    }
+                    phoneSection("Notifications") {
+                        phoneLink("Inbox", icon: "tray", subtitle: "Alerts, briefings, and activity", count: appState.unreadInboxCount) {
+                            showingMessages = true
+                        }
+                        phoneDivider
+                        phoneLink("Notifications & Alerts", icon: "bell", subtitle: notificationPreferencesSummary) {
+                            showingNotificationPreferences = true
+                        }
+                    }
+                    phoneSection("Security & privacy") {
+                        Toggle(isOn: Binding(get: { authVM.isBiometricEnabled }, set: { authVM.isBiometricEnabled = $0 })) {
+                            phoneRowLabel("Require Face ID", icon: "faceid")
+                        }
+                        phoneDivider
+                        Menu {
+                            Button("Immediately") { autoLockTimeout = 0 }
+                            Button("1 Minute") { autoLockTimeout = 1 }
+                            Button("5 Minutes") { autoLockTimeout = 5 }
+                        } label: {
+                            HStack {
+                                phoneRowLabel("Auto-Lock", icon: "clock")
+                                Text(autoLockTimeout == 0 ? "Immediately" : "\(autoLockTimeout) min")
+                                    .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                                phoneChevron
+                            }.contentShape(Rectangle())
+                        }
+                        phoneDivider
+                        phoneLink("Export My Data", icon: "square.and.arrow.down") { showingExportAlert = true }
+                        phoneDivider
+                        Toggle(isOn: Binding(get: { aiConsentStatus == "yes" }, set: { aiConsentStatus = $0 ? "yes" : "no" })) {
+                            phoneRowLabel("AI Document Processing", icon: "wand.and.stars")
+                        }
+                        phoneDivider
+                        phoneLink("Password Vault", icon: "lock.shield", subtitle: "Encryption, recovery, and trusted devices") {
+                            showingVaultSecurity = true
+                        }
+                        .accessibilityHint("Opens password encryption and trusted device settings")
+                    }
+                    phoneSection("Account access") {
+                        phoneLink("Linked Accounts", icon: "link", subtitle: "Manage Plaid bank connections", count: activeInstitutions.count) {
+                            showingLinkedAccounts = true
+                        }
+                        phoneDivider
+                        phoneLink("Collaborators & Sharing", icon: "person.2", subtitle: "Manage access and active shares") {
+                            collaboratorsSheetNeedsDismissal = true
+                            showingCollaborators = true
+                        }
+                        if authVM.currentUser != nil {
+                            phoneDivider
+                            phoneLink("Shared items", icon: "folder", subtitle: "Items shared with you") {
+                                showingSharedItems = true
+                            }
+                        }
+                        phoneDivider
+                        phoneLink("Active Sessions", icon: "iphone", subtitle: "Manage signed-in devices",
+                                  count: authVM.activeSessions.count,
+                                  loading: authVM.isLoadingActiveSessions && authVM.activeSessions.isEmpty) {
+                            showingActiveSessions = true
+                        }
+                        .accessibilityHint("Opens signed-in device management")
+                    }
+                    phoneSection("Account actions") {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            Task { await authVM.signOut() }
+                        } label: { phoneRowLabel("Sign Out This Device") }
+                        Divider()
+                        Button {
+                            UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                            showingDeleteAccountSheet = true
+                        } label: { phoneRowLabel("Delete Account").foregroundStyle(.red) }
+                    }
+                }
+                .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+                .padding(.top, PhoneBentoSpacing.item)
+                .padding(.bottom, PhoneBentoSpacing.section)
+            }
+            .scrollIndicators(.hidden)
+            .refreshable { await authVM.fetchActiveSessions() }
+        }
+        .foregroundStyle(.white)
+        .buttonStyle(.plain)
+        .sheet(isPresented: $showingSharedItems) {
+            SharedWithMeView()
+        }
+    }
+
+    private var phoneProfile: some View {
+        VStack(spacing: PhoneBentoSpacing.label) {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                showingEditProfile = true
+            } label: {
+                HStack(spacing: PhoneBentoSpacing.tileInset) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 13).fill(Color.white.opacity(0.12))
+                        Image(systemName: "person.crop.circle.fill")
+                            .font(.title2).foregroundStyle(.white.opacity(0.85))
+                        if case let .string(url)? = authVM.currentUser?.userMetadata["avatar_url"] {
+                            AsyncImage(url: URL(string: url)) { image in
+                                image.resizable().scaledToFill()
+                            } placeholder: { Color.clear }
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 13))
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                        Text(userEmail).font(.headline).lineLimit(2)
+                        Text("Edit profile").font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "pencil").foregroundStyle(.white.opacity(0.75))
+                }
+                .padding(PhoneBentoSpacing.tileInset)
+                .frame(minHeight: 72)
+                .background { PhoneDashboardHeaderGlass() }
+                .contentShape(Rectangle())
+            }
+            let beta = accessController.isBetaAccessActive
+            let title = beta ? "MILOOM Pro — Beta Access" : accessController.hasProSubscription ? "Manage MILOOM Pro" : "Upgrade to MILOOM Pro"
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                if !beta { showingPremiumUpgrade = true }
+            } label: {
+                HStack {
+                    phoneRowLabel(title, icon: beta || accessController.hasProSubscription ? "checkmark.seal.fill" : "star.fill",
+                                  subtitle: accessController.membershipSubtitle, iconColor: .miloomGold)
+                    if beta { Image(systemName: "checkmark").foregroundStyle(Color.miloomGold) }
+                    else { phoneChevron }
+                }
+                .contentShape(Rectangle())
+            }
+        }
+        .padding(PhoneBentoSpacing.panelInset)
+        .background { PhoneReportSectionGlass() }
+    }
+
+    private func phoneSection<Rows: View>(_ title: String, @ViewBuilder rows: () -> Rows) -> some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+            Text(title).phoneSectionHeading()
+            VStack(spacing: 0, content: rows)
+                .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                .background { PhoneReportSectionGlass() }
+        }
+    }
+
+    private var phoneDivider: some View {
+        Divider().overlay(.white.opacity(0.10)).padding(.leading, 32)
+    }
+
+    private var phoneChevron: some View {
+        Image(systemName: "chevron.forward")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(PhoneBentoStyle.secondaryInk)
+            .accessibilityHidden(true)
+    }
+
+    private func phoneRowLabel(_ title: String, icon: String? = nil, subtitle: String? = nil,
+                               iconColor: Color = Color.white.opacity(0.68)) -> some View {
+        HStack(spacing: PhoneBentoSpacing.tileInset) {
+            if let icon {
+                Image(systemName: icon).font(.body).frame(width: 20)
+                    .foregroundStyle(iconColor).accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                Text(title).font(.body.weight(.medium))
+                if let subtitle {
+                    Text(subtitle).font(PhoneBentoStyle.rowSubtitle).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+            }
+            .multilineTextAlignment(.leading)
+        }
+        .padding(.vertical, PhoneBentoSpacing.item)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minHeight: subtitle == nil ? 51 : 61)
+        .contentShape(Rectangle())
+    }
+
+    private func phoneLink(_ title: String, icon: String, subtitle: String? = nil,
+                           count: Int = 0, loading: Bool = false, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            HStack {
+                phoneRowLabel(title, icon: icon, subtitle: subtitle)
+                if loading {
+                    ProgressView().controlSize(.small).accessibilityLabel("Loading active sessions")
+                } else if count > 0 {
+                    Text("\(count)").font(.caption.weight(.semibold)).monospacedDigit()
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(.white.opacity(0.14), in: Capsule())
+                }
+                phoneChevron
+            }
+            .contentShape(Rectangle())
+        }
+    }
+
+    private var legacyAdmin: some View {
         ZStack(alignment: .top) {
             Color.zifrBG.ignoresSafeArea()
             
@@ -579,81 +885,8 @@ struct AdminSettingsView: View {
                 await authVM.fetchActiveSessions()
             }
         }
-        .navigationBarHidden(true)
-        .onReceive(NotificationCenter.default.publisher(for: .miloomInvitationLinkOpened)) { notification in
-            guard collaboratorsSheetNeedsDismissal else { return }
-            (notification.object as? InvitationPresentationRequest)?.waitsForCollaboratorsDismissal = true
-            showingCollaborators = false
-        }
-        .gesture(
-            DragGesture()
-                .onEnded { value in
-                    if value.translation.width > 50 && abs(value.translation.height) < 50 {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        dismiss()
-                    }
-                }
-        )
-        .alert("Export Data", isPresented: $showingExportAlert) {
-            Button("Cancel", role: .cancel) { }
-            Button("Export (JSON)") {
-                // Trigger export
-            }
-        } message: {
-            Text("A secure download link containing all your company and financial data will be generated.")
-        }
-        .sheet(isPresented: $showingDeleteAccountSheet) {
-            DeleteAccountView()
-                .environment(authVM)
-        }
-        .task {
-            if let session = try? await SupabaseService.shared.client.auth.session {
-                await MainActor.run {
-                    self.userEmail = session.user.email ?? "User"
-                }
-            } else {
-                await MainActor.run { self.userEmail = "User" }
-            }
-            await authVM.fetchActiveSessions()
-        }
-        .sheet(isPresented: $showingEditProfile) {
-            EditProfileView(userEmail: $userEmail)
-                .environment(authVM)
-        }
-        .sheet(isPresented: $showingPremiumUpgrade) {
-            PremiumUpgradeView()
-                .environment(authVM)
-        }
-        .sheet(isPresented: $showingMessages) {
-            NotificationInboxView(vm: vm) { route in
-                showingMessages = false
-                dismiss()
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(250))
-                    notificationRouter.enqueue(route)
-                }
-            }
-        }
-        .sheet(isPresented: $showingNotificationPreferences) {
-            BriefingPreferencesSheet()
-        }
-        .sheet(isPresented: $showingLinkedAccounts) {
-            LinkedAccountsSheet(vm: vm, appState: appState)
-        }
-        .sheet(isPresented: $showingCollaborators, onDismiss: {
-            collaboratorsSheetNeedsDismissal = false
-            NotificationCenter.default.post(name: .miloomInvitationCoverDismissed, object: nil)
-        }) {
-            CollaboratorsSheet(vm: vm, appState: appState)
-        }
-        .sheet(isPresented: $showingActiveSessions) {
-            ActiveSessionsSheet()
-                .environment(authVM)
-        }
-        .sheet(isPresented: $showingVaultSecurity) {
-            VaultSecuritySheet()
-        }
     }
+
 }
 
 struct SettingsRow: View {
@@ -1016,6 +1249,14 @@ private final class VaultSecurityController {
 private struct VaultSecuritySheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var appState
+    @Environment(MiloomDuoLayoutState.self) private var layout
+    private enum PhonePage: Hashable {
+        case overview, tools, grant(UUID), replace(String)
+    }
+    @State private var phonePage = PhonePage.overview
+    @State private var recoveryPresentation = 0
+    private var isPhone: Bool { layout.isStandardIPhone }
+
     @State private var controller = VaultSecurityController()
     @State private var showingMigrationConfirmation = false
     @State private var showingPreparationConfirmation = false
@@ -1039,59 +1280,52 @@ private struct VaultSecuritySheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 20) {
-                    statusCard
-
-                    if let recoveryCode = controller.recoveryCode {
-                        recoveryCodeCard(recoveryCode)
-                    }
-
-                    if controller.isInitialized && !controller.isUnlocked {
-                        deviceAccessCard
-                        recoveryCard
-                    }
-
-                    if controller.isUnlocked {
-                        trustedDevicesCard
-                        if !controller.pendingSecretRequests.isEmpty || controller.secretRequestLoadFailed {
-                            credentialRequestsCard
+                VStack(alignment: .leading, spacing: isPhone ? PhoneBentoSpacing.section : 20) {
+                    if isPhone {
+                        phoneContent
+                    } else {
+                        statusCard
+                        if let code = controller.recoveryCode { recoveryCodeCard(code) }
+                        if controller.isInitialized && !controller.isUnlocked {
+                            deviceAccessCard
+                            recoveryCard
                         }
-                        if !controller.lockedResourceSecrets.isEmpty || controller.lockedResourceLoadFailed {
-                            lockedResourceSecretsCard
+                        if controller.isUnlocked {
+                            trustedDevicesCard
+                            pendingRequests
+                            lockedCredentials
+                            maintenance
                         }
-                        migrationCard
-                        if controller.scopedSecretServiceAvailable {
-                            resourcePreparationCard
-                        }
-                        auditCard
-                        secretSharingBoundaryCard
-                    }
-
-                    ZifrSheetCard(title: "ZERO-KNOWLEDGE SECURITY", icon: "lock.shield.fill") {
-                        Text("Miloom stores encrypted vault-key wraps and public device keys. Your recovery code and plaintext vault key stay off the server.")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Color.white.opacity(0.58))
-                            .fixedSize(horizontal: false, vertical: true)
+                        securityExplanation
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
                 .padding(.top, 16)
                 .padding(.bottom, 40)
             }
-            .background(Color(hex: "#1C1C1E"))
+            .id(recoveryPresentation)
+            .id(phonePage)
+            .scrollIndicators(isPhone ? .hidden : .automatic)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if isPhone { phoneHeader }
+            }
+            .background {
+                if isPhone { PhoneReportLightLeak().ignoresSafeArea() }
+                else { Color(hex: "#1C1C1E") }
+            }
             .navigationTitle("Password Vault")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color(hex: "#1C1C1E"), for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar(isPhone ? .hidden : .automatic, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Text("Password Vault")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(Color.zifrGold)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .fontWeight(.semibold)
+                if !isPhone {
+                    ToolbarItem(placement: .principal) {
+                        Text("Password Vault").font(.system(size: 17, weight: .bold)).foregroundStyle(Color.zifrGold)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }.fontWeight(.semibold)
+                    }
                 }
             }
             .overlay {
@@ -1111,6 +1345,16 @@ private struct VaultSecuritySheet: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel(operation)
                 }
+            }
+        }
+        .preferredColorScheme(isPhone ? .dark : nil)
+        .onChange(of: phonePageAvailable) { _, available in
+            if !available { phonePage = .overview }
+        }
+        .onChange(of: controller.recoveryCode) { _, code in
+            if isPhone && code != nil {
+                phonePage = .overview
+                recoveryPresentation += 1
             }
         }
         .task { await controller.load() }
@@ -1166,7 +1410,7 @@ private struct VaultSecuritySheet: View {
             case .rotate(let secret):
                 return Alert(
                 title: Text("Replace Locked Credential Key?"),
-                message: Text("Miloom will re-encrypt \(secret.resourceTitle ?? secret.resourceType.capitalized) in \(secret.companyName) under a new resource key. Previous collaborator device grants will not carry over. Passwords already viewed outside Miloom cannot be recalled; change them at the provider if needed."),
+                message: Text(rotationMessage(secret)),
                 primaryButton: .default(Text("Replace Key")) {
                     Task { await controller.rotateLockedResourceSecret(secret) }
                 },
@@ -1179,10 +1423,167 @@ private struct VaultSecuritySheet: View {
         .presentationCornerRadius(24)
     }
 
+    private var phoneHeader: some View {
+        HStack(spacing: PhoneBentoSpacing.item) {
+            if phonePage != .overview {
+                Button { phonePage = .overview } label: {
+                    Image(systemName: "chevron.backward").frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain).accessibilityLabel("Back to Password Vault")
+            }
+            Text("PASSWORD VAULT").font(.callout.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Spacer()
+            Button("Done") { dismiss() }.font(PhoneBentoStyle.rowTitle)
+                .buttonStyle(.bordered).buttonBorderShape(.capsule).frame(minHeight: 44)
+        }
+        .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+        .padding(.top, PhoneBentoSpacing.tileInset)
+    }
+
+    private var phonePageAvailable: Bool {
+        switch phonePage {
+        case .overview: true
+        case .tools: controller.isUnlocked
+        case .grant(let id): controller.isUnlocked && controller.pendingSecretRequests.contains { $0.id == id }
+        case .replace(let id): controller.isUnlocked && controller.lockedResourceSecrets.contains { $0.id == id }
+        }
+    }
+
+    @ViewBuilder private var phoneContent: some View {
+        switch phonePage {
+        case .overview:
+            if let code = controller.recoveryCode { recoveryCodeCard(code) }
+            statusCard
+            if controller.isInitialized && !controller.isUnlocked {
+                deviceAccessCard
+                recoveryCard
+            }
+            if controller.isUnlocked {
+                pendingRequests
+                trustedDevicesCard
+                lockedCredentials
+                vaultCard("Encryption & recovery", icon: "key") {
+                    Button { phonePage = .tools } label: {
+                        HStack(spacing: PhoneBentoSpacing.tileInset) {
+                            Image(systemName: "key.horizontal").foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                                Text("Manage encryption & recovery").font(PhoneBentoStyle.rowTitle)
+                                Text("Existing passwords, resource keys, and recovery code")
+                                    .font(PhoneBentoStyle.rowSubtitle).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            DisclosureStateChevron(isExpanded: false)
+                        }
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else { securityExplanation }
+        case .tools:
+            if controller.isUnlocked {
+                maintenance
+                securityExplanation
+            }
+        case .grant(let id):
+            if controller.isUnlocked, let request = controller.pendingSecretRequests.first(where: { $0.id == id }) {
+                vaultCard("Grant credential access?", icon: "key.horizontal") {
+                    HStack {
+                        heroIcon("key.horizontal")
+                        VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                            Text(request.resourceTitle ?? request.resourceType.capitalized).font(PhoneBentoStyle.detailTitle)
+                            Text(request.companyName).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Divider()
+                    reviewRow(icon: "person", value: request.recipientEmail, caption: "Recipient")
+                    Divider()
+                    reviewRow(icon: "iphone", value: request.recipientDeviceLabel, caption: "Recipient device")
+                    Text("This person can reveal the credentials on this device. Previously viewed passwords cannot be taken back.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Button("Grant Access") {
+                        phonePage = .overview
+                        Task { await controller.approveSecretRequest(request) }
+                    }.buttonStyle(PhoneVaultButtonStyle(prominent: true))
+                    cancelReview
+                }.privacySensitive()
+            }
+        case .replace(let id):
+            if controller.isUnlocked, let secret = controller.lockedResourceSecrets.first(where: { $0.id == id }) {
+                vaultCard("Replace locked credential key?", icon: "lock.shield") {
+                    reviewRow(icon: "lock.shield", value: secret.resourceTitle ?? secret.resourceType.capitalized, caption: secret.companyName)
+                    Text(rotationMessage(secret)).font(.subheadline).foregroundStyle(.secondary)
+                    Button("Replace Key") {
+                        phonePage = .overview
+                        Task { await controller.rotateLockedResourceSecret(secret) }
+                    }.buttonStyle(PhoneVaultButtonStyle(prominent: true))
+                    cancelReview
+                }.privacySensitive()
+            }
+        }
+    }
+
+    private func reviewRow(icon: String, value: String, caption: String) -> some View {
+        HStack(spacing: PhoneBentoSpacing.tileInset) {
+            Image(systemName: icon).frame(width: 24).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                Text(value).font(PhoneBentoStyle.rowTitle)
+                Text(caption).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var cancelReview: some View {
+        Button("Cancel") { phonePage = .overview }.buttonStyle(PhoneVaultButtonStyle())
+    }
+
+    @ViewBuilder private var pendingRequests: some View {
+        if !controller.pendingSecretRequests.isEmpty || controller.secretRequestLoadFailed { credentialRequestsCard }
+    }
+
+    @ViewBuilder private var lockedCredentials: some View {
+        if !controller.lockedResourceSecrets.isEmpty || controller.lockedResourceLoadFailed { lockedResourceSecretsCard }
+    }
+
+    @ViewBuilder private var maintenance: some View {
+        migrationCard
+        if controller.scopedSecretServiceAvailable { resourcePreparationCard }
+        auditCard
+        secretSharingBoundaryCard
+    }
+
+    private var securityExplanation: some View {
+        vaultCard("How the vault is protected", legacyTitle: "ZERO-KNOWLEDGE SECURITY", icon: "lock.shield.fill") {
+            Text("Miloom stores encrypted vault-key wraps and public device keys. Your recovery code and plaintext vault key stay off the server.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private func vaultCard<Content: View>(_ title: String, legacyTitle: String? = nil, icon: String,
+                                                      @ViewBuilder content: @escaping () -> Content) -> some View {
+        if isPhone {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                Text(title).phoneSectionHeading()
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.tileInset, content: content)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(PhoneBentoSpacing.panelInset)
+                    .background { PhoneReportSectionGlass() }
+            }
+        } else {
+            ZifrSheetCard(title: legacyTitle ?? title.uppercased(), icon: icon, content: content)
+        }
+    }
+
+    private func heroIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol).font(.title2.weight(.semibold))
+            .frame(width: 48, height: 48)
+            .background(PhoneBentoStyle.inactiveReportTile, in: RoundedRectangle(cornerRadius: 14))
+            .accessibilityHidden(true)
+    }
+
     @ViewBuilder
     private var statusCard: some View {
-        ZifrSheetCard(title: "VAULT STATUS", icon: "key.viewfinder") {
-            if controller.isLoading && controller.overview == nil {
+        vaultCard("Vault status", icon: "key.viewfinder") {
+            if (controller.isLoading || (isPhone && !controller.hasLoaded)) && controller.overview == nil {
                 HStack(spacing: 12) {
                     ProgressView().tint(Color.zifrGold)
                     Text("Checking vault security…").foregroundStyle(.secondary)
@@ -1197,34 +1598,38 @@ private struct VaultSecuritySheet: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     Button("Try Again") { Task { await controller.load() } }
-                        .buttonStyle(.bordered)
-                        .tint(Color.zifrGold)
-                        .controlSize(.large)
+                        .modifier(VaultActionAppearance(isPhone: isPhone, kind: .secondary, size: .large))
                 }
             } else if !controller.isInitialized {
                 VStack(alignment: .leading, spacing: 14) {
-                    Label("Not set up", systemImage: "lock.open")
-                        .font(.headline)
-                        .foregroundStyle(Color.zifrGold)
+                    if isPhone {
+                        HStack(spacing: PhoneBentoSpacing.tileInset) {
+                            heroIcon("lock.open")
+                            Text("Not set up").font(PhoneBentoStyle.detailTitle)
+                        }
+                    } else {
+                        Label("Not set up", systemImage: "lock.open").font(.headline).foregroundStyle(Color.zifrGold)
+                    }
                     Text("Create an account vault to sync encrypted passwords across devices without sending the plaintext key to Miloom.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     Button("Set Up Synced Vault") { Task { await controller.setup() } }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Color.zifrGold)
-                        .foregroundStyle(Color.black)
-                        .controlSize(.large)
+                        .modifier(VaultActionAppearance(isPhone: isPhone, kind: .primary, size: .large))
                 }
             } else {
                 HStack(spacing: 14) {
-                    Image(systemName: controller.isUnlocked ? "lock.shield.fill" : "lock.trianglebadge.exclamationmark")
+                    if isPhone {
+                        heroIcon(controller.isUnlocked ? "lock.shield.fill" : "lock.shield")
+                    } else {
+                        Image(systemName: controller.isUnlocked ? "lock.shield.fill" : "lock.trianglebadge.exclamationmark")
                         .font(.system(size: 24, weight: .semibold))
                         .foregroundStyle(controller.isUnlocked ? Color.green : Color.orange)
                         .frame(width: 44, height: 44)
                         .background(.thinMaterial, in: Circle())
+                    }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(controller.isUnlocked ? "Vault Unlocked" : "This Device Needs Access")
-                            .font(.headline)
+                        Text(controller.isUnlocked ? (isPhone ? "Vault unlocked" : "Vault Unlocked") : (isPhone ? "This device needs access" : "This Device Needs Access"))
+                            .font(isPhone ? PhoneBentoStyle.detailTitle : .headline)
                             .foregroundStyle(.white)
                         Text(controller.isUnlocked ? "Passwords use your synced account key" : "Approve this device or use recovery")
                             .font(.caption)
@@ -1237,7 +1642,7 @@ private struct VaultSecuritySheet: View {
     }
 
     private func recoveryCodeCard(_ code: String) -> some View {
-        ZifrSheetCard(title: "SAVE YOUR RECOVERY CODE", icon: "exclamationmark.shield.fill") {
+        vaultCard("Save your recovery code", icon: "exclamationmark.shield.fill") {
             VStack(alignment: .leading, spacing: 14) {
                 Text("This code is shown once. Store it in a trusted password manager before continuing.")
                     .font(.subheadline)
@@ -1257,19 +1662,16 @@ private struct VaultSecuritySheet: View {
                     Label("Copy Recovery Code", systemImage: "doc.on.doc")
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.bordered)
-                .tint(Color.zifrGold)
+                .modifier(VaultActionAppearance(isPhone: isPhone, kind: .secondary))
                 Button("I Saved This Code") { controller.recoveryCode = nil }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.zifrGold)
-                    .foregroundStyle(Color.black)
+                    .modifier(VaultActionAppearance(isPhone: isPhone, kind: .primary))
                     .frame(maxWidth: .infinity)
             }
         }
     }
 
     private var deviceAccessCard: some View {
-        ZifrSheetCard(title: "THIS DEVICE", icon: "iphone") {
+        vaultCard("This device", icon: "iphone") {
             VStack(alignment: .leading, spacing: 12) {
                 if let device = controller.currentDevice {
                     if device.status == "revoked" {
@@ -1280,10 +1682,7 @@ private struct VaultSecuritySheet: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Button("Request Access Again") { Task { await controller.requestAccess() } }
-                            .buttonStyle(.borderedProminent)
-                            .tint(Color.zifrGold)
-                            .foregroundStyle(Color.black)
-                            .controlSize(.large)
+                            .modifier(VaultActionAppearance(isPhone: isPhone, kind: .primary, size: .large))
                     } else {
                         Label("Approval requested", systemImage: "clock.badge.exclamationmark")
                             .font(.subheadline.weight(.semibold))
@@ -1297,17 +1696,14 @@ private struct VaultSecuritySheet: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     Button("Request Device Access") { Task { await controller.requestAccess() } }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Color.zifrGold)
-                        .foregroundStyle(Color.black)
-                        .controlSize(.large)
+                        .modifier(VaultActionAppearance(isPhone: isPhone, kind: .primary, size: .large))
                 }
             }
         }
     }
 
     private var recoveryCard: some View {
-        ZifrSheetCard(title: "RECOVER ACCESS", icon: "lifepreserver.fill") {
+        vaultCard("Recover access", icon: "lifepreserver.fill") {
             VStack(spacing: 12) {
                 TextField("Recovery code", text: $controller.recoveryInput)
                     .textInputAutocapitalization(.never)
@@ -1319,21 +1715,19 @@ private struct VaultSecuritySheet: View {
                     .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .privacySensitive()
                 Button("Recover This Device") { Task { await controller.recover() } }
-                    .buttonStyle(.bordered)
-                    .tint(Color.zifrGold)
-                    .controlSize(.large)
+                    .modifier(VaultActionAppearance(isPhone: isPhone, kind: .secondary, size: .large))
                     .disabled(controller.recoveryInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
     }
 
     private var trustedDevicesCard: some View {
-        ZifrSheetCard(title: "TRUSTED DEVICES", icon: "laptopcomputer.and.iphone") {
+        vaultCard("Trusted devices", icon: "laptopcomputer.and.iphone") {
             VStack(spacing: 0) {
                 ForEach(controller.overview?.devices ?? []) { device in
                     HStack(spacing: 12) {
                         Image(systemName: device.id == controller.currentDevice?.id ? "iphone.gen3" : "iphone")
-                            .foregroundStyle(device.status == "approved" ? Color.zifrGold : Color.orange)
+                            .foregroundStyle(isPhone ? PhoneBentoStyle.secondaryInk : (device.status == "approved" ? Color.zifrGold : Color.orange))
                             .frame(width: 30)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(device.label)
@@ -1341,20 +1735,18 @@ private struct VaultSecuritySheet: View {
                                 .foregroundStyle(.white)
                             Text(device.id == controller.currentDevice?.id ? "This device" : device.status.capitalized)
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(isPhone && device.status == "pending" ? Color.zifrGold : Color.secondary)
                         }
                         Spacer()
                         if device.status == "pending" {
                             HStack(spacing: 8) {
                                 Button("Approve") { Task { await controller.approve(device) } }
-                                    .buttonStyle(.bordered)
-                                    .tint(Color.zifrGold)
-                                    .controlSize(.small)
+                                    .modifier(VaultActionAppearance(isPhone: isPhone, kind: .approve, size: .small))
                                 Button(role: .destructive) { pendingAlert = .revoke(device) } label: {
                                     Image(systemName: "xmark")
                                         .frame(width: 30, height: 30)
                                 }
-                                .buttonStyle(.bordered)
+                                .modifier(VaultActionAppearance(isPhone: isPhone, kind: .destructive))
                                 .accessibilityLabel("Cancel access request for \(device.label)")
                             }
                         } else if device.status == "approved" && device.id != controller.currentDevice?.id {
@@ -1362,7 +1754,7 @@ private struct VaultSecuritySheet: View {
                                 Image(systemName: "trash")
                                     .frame(width: 32, height: 32)
                             }
-                            .buttonStyle(.bordered)
+                            .modifier(VaultActionAppearance(isPhone: isPhone, kind: .destructive))
                             .accessibilityLabel("Revoke \(device.label)")
                         } else if device.status == "approved" {
                             Image(systemName: "checkmark.seal.fill")
@@ -1384,21 +1776,21 @@ private struct VaultSecuritySheet: View {
     }
 
     private var credentialRequestsCard: some View {
-        ZifrSheetCard(title: "CREDENTIAL ACCESS REQUESTS", icon: "key.horizontal.fill") {
+        vaultCard("Credential access requests", icon: "key.horizontal.fill") {
             if controller.secretRequestLoadFailed {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Credential requests couldn’t be checked. Your existing vault access was not changed.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     Button("Try Again") { Task { await controller.load() } }
-                        .buttonStyle(.bordered)
-                        .tint(Color.zifrGold)
+                        .modifier(VaultActionAppearance(isPhone: isPhone, kind: .secondary))
                 }
             } else {
                 VStack(spacing: 0) {
                     ForEach(controller.pendingSecretRequests) { request in
                         Button {
-                            pendingAlert = .approve(request)
+                            if isPhone { phonePage = .grant(request.id) }
+                            else { pendingAlert = .approve(request) }
                         } label: {
                             HStack(alignment: .top, spacing: 12) {
                                 Image(systemName: "person.crop.circle.badge.checkmark")
@@ -1437,15 +1829,14 @@ private struct VaultSecuritySheet: View {
     }
 
     private var lockedResourceSecretsCard: some View {
-        ZifrSheetCard(title: "LOCKED RESOURCE CREDENTIALS", icon: "lock.shield") {
+        vaultCard("Locked resource credentials", icon: "lock.shield") {
             if controller.lockedResourceLoadFailed {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Locked credentials couldn't be checked. Existing access was not changed.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     Button("Try Again") { Task { await controller.load() } }
-                        .buttonStyle(.bordered)
-                        .tint(Color.zifrGold)
+                        .modifier(VaultActionAppearance(isPhone: isPhone, kind: .secondary))
                 }
             } else {
                 VStack(alignment: .leading, spacing: 12) {
@@ -1463,9 +1854,11 @@ private struct VaultSecuritySheet: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 8)
-                            Button("Replace Key") { pendingAlert = .rotate(secret) }
-                                .buttonStyle(.bordered)
-                                .tint(Color.zifrGold)
+                            Button("Replace Key") {
+                                if isPhone { phonePage = .replace(secret.id) }
+                                else { pendingAlert = .rotate(secret) }
+                            }
+                                .modifier(VaultActionAppearance(isPhone: isPhone, kind: .secondary))
                                 .disabled(controller.activeOperation != nil)
                         }
                         .frame(minHeight: 52)
@@ -1477,7 +1870,7 @@ private struct VaultSecuritySheet: View {
     }
 
     private var migrationCard: some View {
-        ZifrSheetCard(title: "ENCRYPTION MIGRATION", icon: "arrow.triangle.2.circlepath") {
+        vaultCard("Encryption & recovery", legacyTitle: "ENCRYPTION MIGRATION", icon: "arrow.triangle.2.circlepath") {
             VStack(alignment: .leading, spacing: 12) {
                 if let report = controller.migrationReport {
                     Label("\(report.migratedFields) field\(report.migratedFields == 1 ? "" : "s") encrypted", systemImage: "checkmark.circle.fill")
@@ -1498,28 +1891,22 @@ private struct VaultSecuritySheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Button("Encrypt Existing Passwords") { showingMigrationConfirmation = true }
-                    .buttonStyle(.bordered)
-                    .tint(Color.zifrGold)
-                    .controlSize(.large)
+                    .modifier(VaultActionAppearance(isPhone: isPhone, kind: .secondary, size: .large))
                 if controller.overview?.metadata?.rotationStatus == "migrating" {
                     Button("Resume Key Rotation") { Task { await controller.resumeRotation() } }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Color.orange)
-                        .controlSize(.large)
+                        .modifier(VaultActionAppearance(isPhone: isPhone, kind: .rotation, size: .large))
                     Text("The previous key remains encrypted under the current key until every old-version vault field has migrated.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Button("Replace Recovery Code") { Task { await controller.rotateRecoveryCode() } }
-                    .buttonStyle(.bordered)
-                    .tint(Color.zifrGold)
-                    .controlSize(.large)
+                    .modifier(VaultActionAppearance(isPhone: isPhone, kind: .secondary, size: .large))
             }
         }
     }
 
     private var resourcePreparationCard: some View {
-        ZifrSheetCard(title: "RESOURCE CREDENTIALS", icon: "key.horizontal.fill") {
+        vaultCard("Resource credentials", icon: "key.horizontal.fill") {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Prepare separate encrypted copies of credentials for future, precisely scoped sharing. This step grants no new access and leaves your existing passwords unchanged.")
                     .font(.subheadline)
@@ -1559,16 +1946,14 @@ private struct VaultSecuritySheet: View {
                 Button("Prepare Encrypted Copies") {
                     showingPreparationConfirmation = true
                 }
-                .buttonStyle(.bordered)
-                .tint(Color.zifrGold)
-                .controlSize(.large)
+                .modifier(VaultActionAppearance(isPhone: isPhone, kind: .secondary, size: .large))
                 .disabled(controller.activeOperation != nil)
             }
         }
     }
 
     private var auditCard: some View {
-        ZifrSheetCard(title: "VAULT ACTIVITY", icon: "clock.arrow.circlepath") {
+        vaultCard("Vault activity", icon: "clock.arrow.circlepath") {
             if controller.overview?.auditEvents.isEmpty != false {
                 Text("No vault security activity yet.")
                     .font(.subheadline)
@@ -1598,9 +1983,9 @@ private struct VaultSecuritySheet: View {
     }
 
     private var secretSharingBoundaryCard: some View {
-        ZifrSheetCard(title: "COLLABORATOR SECRET ACCESS", icon: "person.2.fill") {
+        vaultCard("Credential sharing", legacyTitle: "COLLABORATOR SECRET ACCESS", icon: "person.2.fill") {
             Label {
-                Text("Company and resource sharing never includes passwords or account numbers. A future secret grant must be separate, resource-specific, and explicitly confirmed.")
+                Text(isPhone ? "Sharing an entity or resource does not share its passwords or account numbers. Credential access requires a separate approval for that resource and device." : "Company and resource sharing never includes passwords or account numbers. A future secret grant must be separate, resource-specific, and explicitly confirmed.")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color.white.opacity(0.58))
                     .fixedSize(horizontal: false, vertical: true)
@@ -1609,6 +1994,10 @@ private struct VaultSecuritySheet: View {
                     .foregroundStyle(Color.zifrGold)
             }
         }
+    }
+
+    private func rotationMessage(_ secret: LockedResourceSecret) -> String {
+        "Miloom will re-encrypt \(secret.resourceTitle ?? secret.resourceType.capitalized) in \(secret.companyName) under a new resource key. Previous collaborator device grants will not carry over. Passwords already viewed outside Miloom cannot be recalled; change them at the provider if needed."
     }
 
     private func auditTitle(_ type: String) -> String {
@@ -1636,8 +2025,52 @@ private struct VaultSecuritySheet: View {
     }
 }
 
+private struct PhoneVaultButtonStyle: ButtonStyle {
+    var prominent = false
+    var compact = false
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let fill = configuration.role == .destructive ? PhoneBentoStyle.red :
+            (prominent ? PhoneBentoStyle.activeReportTile : PhoneBentoStyle.inactiveReportTile)
+        configuration.label.font(compact ? .caption.weight(.semibold) : PhoneBentoStyle.rowTitle)
+            .foregroundStyle(.white)
+            .padding(.horizontal, compact ? 8 : PhoneBentoSpacing.tileInset)
+            .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? 30 : 44)
+            .background(fill, in: RoundedRectangle(cornerRadius: 13))
+            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
+    }
+}
+
+private struct VaultActionAppearance: ViewModifier {
+    var isPhone: Bool
+    enum Kind { case primary, secondary, approve, destructive, rotation }
+    let kind: Kind
+    var size = ControlSize.regular
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if isPhone {
+            content.buttonStyle(PhoneVaultButtonStyle(prominent: kind != .secondary,
+                                                      compact: kind == .approve || kind == .destructive))
+        } else {
+            switch kind {
+            case .primary:
+                content.buttonStyle(.borderedProminent).tint(Color.zifrGold).foregroundStyle(.black).controlSize(size)
+            case .rotation:
+                content.buttonStyle(.borderedProminent).tint(.orange).controlSize(size)
+            case .secondary, .approve:
+                content.buttonStyle(.bordered).tint(Color.zifrGold).controlSize(size)
+            case .destructive:
+                content.buttonStyle(.bordered)
+            }
+        }
+    }
+}
+
 struct ActiveSessionsSheet: View {
     @Environment(AuthViewModel.self) private var authVM
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var sessionToRevoke: ActiveSession?
@@ -1654,6 +2087,114 @@ struct ActiveSessionsSheet: View {
     }
 
     var body: some View {
+        Group {
+            if layout.isStandardIPhone { phoneSheet } else { legacySheet }
+        }
+        .task {
+            await authVM.fetchActiveSessions()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, !authVM.activeSessions.isEmpty else { return }
+            Task { await authVM.fetchActiveSessions() }
+        }
+        .alert(item: $sessionToRevoke) { session in
+            let device = parseUserAgent(session.userAgent).name
+            return Alert(
+                title: Text("Revoke \(device)?"),
+                message: Text("This device will no longer be able to refresh its sign-in. Its current access may continue briefly until its security token expires."),
+                primaryButton: .destructive(Text("Revoke")) {
+                    Task { await authVM.revokeSession(id: session.id) }
+                },
+                secondaryButton: .cancel()
+            )
+        }
+        .alert("Sign Out Other Devices?", isPresented: $showingSignOutOtherSessionsConfirmation) {
+            Button("Cancel", role: .cancel) { }
+            Button("Sign Out Other Devices", role: .destructive) {
+                Task { await authVM.signOutOtherSessions() }
+            }
+        } message: {
+            Text("Your current device will stay signed in. Every other device will need to sign in again after its current security token expires.")
+        }
+        .presentationDetents([.fraction(0.86), .large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
+    }
+
+    private var phoneSheet: some View {
+        let sessions = authVM.activeSessions
+        let current = sessions.filter(\.isCurrent)
+        let others = sessions.filter { !$0.isCurrent }
+        return PhoneReviewSheet(title: "Active sessions",
+                                subtitle: "\(sessions.count) signed-in \(sessions.count == 1 ? "device" : "devices")") {
+            Button("Done") { dismiss() }.buttonStyle(PhoneReviewButtonStyle(compact: true))
+        } content: {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                HStack {
+                    Text(current.isEmpty ? "Signed-in devices" : "Current device").phoneSectionHeading()
+                    Spacer()
+                    refreshButton
+                }
+                if sessions.isEmpty {
+                    sessionsContent.background { PhoneReportSectionGlass() }
+                } else if !current.isEmpty {
+                    sessionRows(current).background { PhoneReportSectionGlass() }
+                }
+            }
+            if !others.isEmpty {
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                    Text("Other devices").phoneSectionHeading()
+                    sessionRows(others).background { PhoneReportSectionGlass() }
+                }
+                VStack(spacing: PhoneBentoSpacing.label) {
+                    Button(role: .destructive) {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        showingSignOutOtherSessionsConfirmation = true
+                    } label: {
+                        Text(authVM.isSigningOutOtherSessions ? "Signing out other devices…" : "Sign out other devices")
+                            .font(PhoneBentoStyle.rowTitle)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .foregroundStyle(.white)
+                            .background(PhoneBentoStyle.red, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(authVM.isSigningOutOtherSessions)
+                    .accessibilityHint("Only this iPhone stays signed in")
+                    Text("Only this iPhone stays signed in")
+                        .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+            }
+            if !sessions.isEmpty { sessionFeedback }
+            Text("Revoked devices lose access when their current security token expires.")
+                .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                .padding(.horizontal, PhoneBentoSpacing.panelInset)
+        }
+        .refreshable { await authVM.fetchActiveSessions() }
+    }
+
+    private var refreshButton: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            Task { await authVM.fetchActiveSessions() }
+        } label: {
+            if authVM.isLoadingActiveSessions && !authVM.activeSessions.isEmpty {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(Color.zifrGold)
+            } else {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.zifrGold)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(authVM.isLoadingActiveSessions)
+        .accessibilityLabel("Refresh active sessions")
+    }
+
+    private var legacySheet: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 20) {
@@ -1666,25 +2207,7 @@ struct ActiveSessionsSheet: View {
                         contentBottomPadding: 0,
                         contentSpacing: 0,
                         trailing: {
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                Task { await authVM.fetchActiveSessions() }
-                            } label: {
-                                if authVM.isLoadingActiveSessions && !authVM.activeSessions.isEmpty {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                        .tint(Color.zifrGold)
-                                } else {
-                                    Image(systemName: "arrow.clockwise")
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundStyle(Color.zifrGold)
-                                        .frame(width: 32, height: 32)
-                                        .contentShape(Rectangle())
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(authVM.isLoadingActiveSessions)
-                            .accessibilityLabel("Refresh active sessions")
+                            refreshButton
                         }
                     ) {
                         sessionsContent
@@ -1781,35 +2304,6 @@ struct ActiveSessionsSheet: View {
                 }
             }
         }
-        .task {
-            await authVM.fetchActiveSessions()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            guard phase == .active, !authVM.activeSessions.isEmpty else { return }
-            Task { await authVM.fetchActiveSessions() }
-        }
-        .alert(item: $sessionToRevoke) { session in
-            let device = parseUserAgent(session.userAgent).name
-            return Alert(
-                title: Text("Revoke \(device)?"),
-                message: Text("This device will no longer be able to refresh its sign-in. Its current access may continue briefly until its security token expires."),
-                primaryButton: .destructive(Text("Revoke")) {
-                    Task { await authVM.revokeSession(id: session.id) }
-                },
-                secondaryButton: .cancel()
-            )
-        }
-        .alert("Sign Out Other Devices?", isPresented: $showingSignOutOtherSessionsConfirmation) {
-            Button("Cancel", role: .cancel) { }
-            Button("Sign Out Other Devices", role: .destructive) {
-                Task { await authVM.signOutOtherSessions() }
-            }
-        } message: {
-            Text("Your current device will stay signed in. Every other device will need to sign in again after its current security token expires.")
-        }
-        .presentationDetents([.fraction(0.86), .large])
-        .presentationDragIndicator(.visible)
-        .presentationCornerRadius(24)
     }
 
     @ViewBuilder
@@ -1842,22 +2336,34 @@ struct ActiveSessionsSheet: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 20)
         } else {
-            ForEach(authVM.activeSessions) { session in
+            sessionRows(authVM.activeSessions)
+        }
+        sessionFeedback
+    }
+
+    private func sessionRows(_ sessions: [ActiveSession]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(sessions) { session in
                 SessionRow(
                     session: session,
+                    phoneStyle: layout.isStandardIPhone,
                     isRevoking: authVM.revokingSessionID == session.id,
                     onRevoke: {
                         sessionToRevoke = session
                     }
                 )
 
-                if session.id != authVM.activeSessions.last?.id {
+                if session.id != sessions.last?.id {
                     Divider()
                         .background(Color.white.opacity(0.1))
                         .padding(.leading, 56)
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var sessionFeedback: some View {
 
         if let notice = authVM.activeSessionsNotice {
             Divider().background(Color.white.opacity(0.1)).padding(.leading, 56)
@@ -1922,6 +2428,7 @@ private struct SessionFeedbackRow: View {
 
 struct SessionRow: View {
     let session: ActiveSession
+    var phoneStyle = false
     let isRevoking: Bool
     var onRevoke: (() -> Void)? = nil
 
@@ -1939,16 +2446,10 @@ struct SessionRow: View {
                 .accessibilityHidden(true)
             
             VStack(alignment: .leading, spacing: 4) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        sessionDeviceName
-                        currentDeviceBadge
-                    }
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        sessionDeviceName
-                        currentDeviceBadge
-                    }
+                if phoneStyle {
+                    Text(session.isCurrent ? "This iPhone" : deviceDetails.name).font(.headline)
+                } else {
+                    legacyDeviceHeading
                 }
 
                 Text(sessionLastActiveDescription(session.updatedAt))
@@ -1978,12 +2479,13 @@ struct SessionRow: View {
                             .frame(minWidth: 58)
                     } else {
                         Text("Revoke")
+                            .underline(phoneStyle)
                             .font(.subheadline.weight(.semibold))
                             .frame(minWidth: 58)
                     }
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.red)
+                .foregroundStyle(phoneStyle ? PhoneBentoStyle.secondaryInk : Color.red)
                 .frame(minHeight: 44)
                 .disabled(isRevoking)
                 .accessibilityLabel("Revoke \(deviceDetails.name) session")
@@ -1993,6 +2495,19 @@ struct SessionRow: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
         .background(Color.clear)
+    }
+
+    private var legacyDeviceHeading: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                sessionDeviceName
+                currentDeviceBadge
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                sessionDeviceName
+                currentDeviceBadge
+            }
+        }
     }
 
     private var sessionDeviceName: some View {
@@ -2074,6 +2589,7 @@ func parseUserAgent(_ userAgent: String?) -> (name: String, icon: String) {
 }
 
 struct LinkedAccountRow: View {
+    @Environment(MiloomDuoLayoutState.self) private var layout
     let inst: Institution
     let plaidItem: PlaidItemSummary
     @Bindable var vm: AppViewModel
@@ -2084,28 +2600,178 @@ struct LinkedAccountRow: View {
     @State private var isUnlinking = false
     @State private var unlinkError: String?
 
+    init(inst: Institution, plaidItem: PlaidItemSummary, vm: AppViewModel, appState: AppState,
+         initiallyExpanded: Bool = false, onUnlinked: @escaping (String) -> Void) {
+        self.inst = inst
+        self.plaidItem = plaidItem
+        self.vm = vm
+        self.appState = appState
+        self.onUnlinked = onUnlinked
+        _isExpanded = State(initialValue: initiallyExpanded)
+    }
+
     private var hasConnectionIssue: Bool {
         inst.isDisconnected || plaidItem.status != "active" || plaidItem.errorCode?.isEmpty == false
     }
     
     var body: some View {
+        Group {
+            if layout.isStandardIPhone { phoneSheet } else { legacySheet }
+        }
+        .alert("Unlink Connection?", isPresented: $showingUnlinkAlert) {
+            Button("Cancel", role: .cancel) {}
+            Button("Unlink", role: .destructive) {
+                isUnlinking = true
+                Task {
+                    do {
+                        try await vm.deleteInstitutionConfirmed(inst, appState: appState)
+                        await MainActor.run {
+                            isUnlinking = false
+                            UINotificationFeedbackGenerator().notificationOccurred(.success)
+                            onUnlinked(inst.name)
+                        }
+                    } catch {
+                        await MainActor.run {
+                            isUnlinking = false
+                            unlinkError = error.localizedDescription
+                        }
+                    }
+                }
+            }
+        } message: {
+            Text("This will permanently remove the Plaid connection for \(inst.name) and erase all linked card and bank account data.")
+        }
+        .alert("Could Not Unlink", isPresented: Binding(
+            get: { unlinkError != nil },
+            set: { if !$0 { unlinkError = nil } }
+        )) {
+            Button("OK", role: .cancel) { unlinkError = nil }
+        } message: {
+            Text(unlinkError ?? "The Plaid connection was not removed. Please try again.")
+        }
+    }
+
+    private var phoneSheet: some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.smooth) { isExpanded.toggle() }
+            } label: {
+                HStack(spacing: PhoneBentoSpacing.tileInset) {
+                    bankLogo
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                        Text(inst.name).font(.headline)
+                        Text(appState.companies.first { $0.id == inst.companyId }?.name ?? "Unknown Entity")
+                            .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        HStack(spacing: 6) {
+                            Circle().fill(hasConnectionIssue ? PhoneBentoStyle.red : Color.green)
+                                .frame(width: 7, height: 7)
+                            Text(hasConnectionIssue ? "Connection issue" : "Connected via Plaid")
+                                .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        }
+                    }
+                    Spacer()
+                    DisclosureStateChevron(isExpanded: isExpanded)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            if isExpanded {
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                    if inst.accounts.isEmpty {
+                        Text("No sub-accounts found").font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    }
+                    ForEach(inst.accounts) { account in
+                        if account.id != inst.accounts.first?.id { Divider() }
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(account.name).font(PhoneBentoStyle.rowTitle)
+                                Text([account.type, account.last4.isEmpty ? "" : "•••• \(account.last4)"]
+                                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                                    .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                            }
+                            Spacer()
+                            Text(formatCurrency(account.balance, code: account.currency))
+                                .font(PhoneBentoStyle.rowTitle).monospacedDigit()
+                        }
+                    }
+                }
+                .padding(PhoneBentoSpacing.tileInset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(PhoneBentoStyle.financialTile, in: RoundedRectangle(cornerRadius: 12))
+            }
+            if hasConnectionIssue {
+                Divider()
+                HStack(spacing: PhoneBentoSpacing.item) {
+                    reconnectMessage.frame(maxWidth: .infinity, alignment: .leading)
+                    reconnectButton.frame(maxWidth: 148)
+                }
+            }
+            if isExpanded {
+                Button(role: .destructive) {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    showingUnlinkAlert = true
+                } label: {
+                    Text(isUnlinking ? "Unlinking…" : "Unlink institution")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(PhoneBentoStyle.red)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isUnlinking)
+            }
+        }
+        .padding(PhoneBentoSpacing.panelInset)
+        .background { PhoneReportSectionGlass() }
+    }
+
+    private var reconnectMessage: some View {
+        Text("Reconnect to sync recent bank updates.")
+            .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+    }
+
+    @ViewBuilder
+    private var bankLogo: some View {
+        if let loginUrl = inst.loginUrl, !loginUrl.isEmpty {
+            FaviconImage(website: loginUrl, size: 36)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color(hex: "#1A7077"))
+                    .frame(width: 36, height: 36)
+                Image(systemName: "building.columns.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle(.white)
+            }
+        }
+
+    }
+
+    private var reconnectButton: some View {
+        PlaidLinkButton(
+            companyId: inst.companyId,
+            institutionId: inst.id,
+            buttonText: layout.isStandardIPhone ? "Reconnect" : "Fix",
+            isReconnect: true,
+            phoneRepairStyle: layout.isStandardIPhone,
+            onSuccess: { _, _, _ in
+                var updatedInst = inst
+                updatedInst.isDisconnected = false
+                vm.saveInstitution(updatedInst, appState: appState)
+            }
+        )
+    }
+
+    private var legacySheet: some View {
         VStack(spacing: 0) {
             // Top Header (Tappable to expand)
             HStack(spacing: 16) {
-                if let loginUrl = inst.loginUrl, !loginUrl.isEmpty {
-                    FaviconImage(website: loginUrl, size: 36)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                } else {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Color(hex: "#1A7077"))
-                            .frame(width: 36, height: 36)
-                        Image(systemName: "building.columns.fill")
-                            .font(.system(size: 16))
-                            .foregroundStyle(.white)
-                    }
-                }
-                
+                bankLogo
+
                 VStack(alignment: .leading, spacing: 4) {
                     Text(inst.name)
                         .font(.system(size: 16, weight: .bold))
@@ -2238,17 +2904,7 @@ struct LinkedAccountRow: View {
                     }
                     Spacer()
                     
-                    PlaidLinkButton(
-                        companyId: inst.companyId,
-                        institutionId: inst.id,
-                        buttonText: "Fix",
-                        isReconnect: true,
-                        onSuccess: { _, _, _ in
-                            var updatedInst = inst
-                            updatedInst.isDisconnected = false
-                            vm.saveInstitution(updatedInst, appState: appState)
-                        }
-                    )
+                    reconnectButton
                     .frame(width: 80, height: 32)
                 }
                 .padding(12)
@@ -2278,39 +2934,8 @@ struct LinkedAccountRow: View {
                     lineWidth: 1.5
                 )
         }
-        .alert("Unlink Connection?", isPresented: $showingUnlinkAlert) {
-            Button("Cancel", role: .cancel) {}
-            Button("Unlink", role: .destructive) {
-                isUnlinking = true
-                Task {
-                    do {
-                        try await vm.deleteInstitutionConfirmed(inst, appState: appState)
-                        await MainActor.run {
-                            isUnlinking = false
-                            UINotificationFeedbackGenerator().notificationOccurred(.success)
-                            onUnlinked(inst.name)
-                        }
-                    } catch {
-                        await MainActor.run {
-                            isUnlinking = false
-                            unlinkError = error.localizedDescription
-                        }
-                    }
-                }
-            }
-        } message: {
-            Text("This will permanently remove the Plaid connection for \(inst.name) and erase all linked card and bank account data.")
-        }
-        .alert("Could Not Unlink", isPresented: Binding(
-            get: { unlinkError != nil },
-            set: { if !$0 { unlinkError = nil } }
-        )) {
-            Button("OK", role: .cancel) { unlinkError = nil }
-        } message: {
-            Text(unlinkError ?? "The Plaid connection was not removed. Please try again.")
-        }
     }
-    
+
     private func formatCurrency(_ value: Double, code: String) -> String {
         let formatter = NumberFormatter()
         formatter.numberStyle = .currency
@@ -2323,6 +2948,7 @@ struct LinkedAccountRow: View {
 struct LinkedAccountsSheet: View {
     @Bindable var vm: AppViewModel
     let appState: AppState
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(\.dismiss) private var dismiss
     @State private var unlinkConfirmation: String?
     
@@ -2351,49 +2977,76 @@ struct LinkedAccountsSheet: View {
     }
     
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVStack(spacing: 12) {
-                    if let unlinkConfirmation {
-                        HStack(spacing: 10) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                            Text("\(unlinkConfirmation) was removed from Plaid and deleted from the server.")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.8))
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                        .background(Color.green.opacity(0.1))
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
+        Group {
+            if layout.isStandardIPhone { phoneSheet } else { legacySheet }
+        }
+        .presentationDetents([.fraction(0.86), .large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
+    }
 
-                    if activeInstitutions.isEmpty {
-                        ContentUnavailableView(
-                            "No Linked Accounts",
-                            systemImage: "building.columns",
-                            description: Text("Plaid-linked accounts will appear here.")
+    private var phoneSheet: some View {
+        let count = activeInstitutions.count
+        return PhoneReviewSheet(title: "Linked accounts",
+                                subtitle: "\(count) linked \(count == 1 ? "institution" : "institutions")") {
+            Button("Done") { dismiss() }.buttonStyle(PhoneReviewButtonStyle(compact: true))
+        } content: {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                Text("Institutions").phoneSectionHeading()
+                institutionsContent
+            }
+        }
+    }
+
+    private var institutionsContent: some View {
+        LazyVStack(spacing: 12) {
+            if let unlinkConfirmation {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text("\(unlinkConfirmation) was removed from Plaid and deleted from the server.")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.8))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .background(Color.green.opacity(0.1))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+
+            if activeInstitutions.isEmpty {
+                ContentUnavailableView(
+                    "No Linked Accounts",
+                    systemImage: "building.columns",
+                    description: Text("Plaid-linked accounts will appear here.")
+                )
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 48)
+            } else {
+                ForEach(activeInstitutions) { inst in
+                    if let item = plaidItem(for: inst) {
+                        LinkedAccountRow(
+                            inst: inst,
+                            plaidItem: item,
+                            vm: vm,
+                            appState: appState,
+                            initiallyExpanded: layout.isStandardIPhone && inst.id == activeInstitutions.first?.id,
+                            onUnlinked: { unlinkConfirmation = $0 }
                         )
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 48)
-                    } else {
-                        ForEach(activeInstitutions) { inst in
-                            if let item = plaidItem(for: inst) {
-                                LinkedAccountRow(
-                                    inst: inst,
-                                    plaidItem: item,
-                                    vm: vm,
-                                    appState: appState,
-                                    onUnlinked: { unlinkConfirmation = $0 }
-                                )
-                            }
-                        }
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 16)
-                .padding(.bottom, 40)
+            }
+        }
+    }
+
+    private var legacySheet: some View {
+        NavigationStack {
+            ScrollView {
+                institutionsContent
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
+                    .padding(.bottom, 40)
             }
             .background(Color(hex: "#1C1C1E"))
             .navigationTitle("Linked Accounts")
@@ -2415,9 +3068,6 @@ struct LinkedAccountsSheet: View {
                 }
             }
         }
-        .presentationDetents([.fraction(0.86), .large])
-        .presentationDragIndicator(.visible)
-        .presentationCornerRadius(24)
     }
 }
 
@@ -2441,6 +3091,11 @@ struct CollaboratorsSheet: View {
     let appState: AppState
     @Environment(AuthViewModel.self) private var authVM
     @Environment(\.dismiss) private var dismiss
+    @Environment(MiloomDuoLayoutState.self) private var layout
+
+    private enum PhoneAccessAction { case manage, block, unblock }
+    @State private var phoneAction: PhoneAccessAction?
+    @State private var otherExpanded = false
     
     @State private var collaborators: [ManagedResourceAccess] = []
     @State private var blockedCollaborators: [BlockedCollaborator] = []
@@ -2542,38 +3197,46 @@ struct CollaboratorsSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
-                        LazyVStack(spacing: 16) {
-                            ForEach(groupedCollaborators) { group in
-                                EntityCollaboratorsCard(
-                                    group: group,
-                                    appState: appState,
-                                    resendingInvitationId: resendingInvitationId,
-                                    canManage: canManage,
-                                    canResend: { !isAdminManaged($0) },
-                                    onResend: performResend
-                                ) { collab in
-                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                    selectedAccess = collab
-                                    showingRevokeOptions = true
+                        LazyVStack(alignment: .leading, spacing: layout.isStandardIPhone ? PhoneBentoSpacing.section : 16) {
+                            let groups = groupedCollaborators
+                            ForEach(groups) { group in
+                                let isFirst = layout.isStandardIPhone && group.id == groups.first?.id
+                                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                                    if isFirst { Text("Shared access").phoneSectionHeading() }
+                                    EntityCollaboratorsCard(
+                                        group: group,
+                                        appState: appState,
+                                        resendingInvitationId: resendingInvitationId,
+                                        canManage: canManage,
+                                        canResend: { !isAdminManaged($0) },
+                                        onResend: performResend,
+                                        onRevoke: manageAccess,
+                                        isExpanded: isFirst
+                                    )
                                 }
                             }
-                            
+
                             if !uncategorizedShares.isEmpty {
-                                UncategorizedCollaboratorsCard(
-                                    shares: uncategorizedShares,
-                                    resendingInvitationId: resendingInvitationId,
-                                    onResend: performResend
-                                ) { collab in
-                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                    selectedAccess = collab
-                                    showingRevokeOptions = true
+                                if layout.isStandardIPhone {
+                                    phoneOtherShares
+                                } else {
+                                    UncategorizedCollaboratorsCard(
+                                        shares: uncategorizedShares,
+                                        resendingInvitationId: resendingInvitationId,
+                                        onResend: performResend,
+                                        onRevoke: manageAccess
+                                    )
                                 }
                             }
 
                             if !blockedCollaborators.isEmpty {
-                                BlockedCollaboratorsCard(blocks: blockedCollaborators) { block in
-                                    selectedBlock = block
-                                    showingUnblockAlert = true
+                                if layout.isStandardIPhone {
+                                    phoneBlockedPeople
+                                } else {
+                                    BlockedCollaboratorsCard(blocks: blockedCollaborators) { block in
+                                        selectedBlock = block
+                                        showingUnblockAlert = true
+                                    }
                                 }
                             }
                         }
@@ -2581,33 +3244,55 @@ struct CollaboratorsSheet: View {
                         .padding(.top, 16)
                         .padding(.bottom, 40)
                     }
+                    .scrollIndicators(layout.isStandardIPhone ? .hidden : .automatic)
                     .refreshable {
                         await loadCollaborators()
                     }
                 }
             }
-            .background(Color(hex: "#1C1C1E"))
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if layout.isStandardIPhone {
+                    HStack(spacing: PhoneBentoSpacing.item) {
+                        Text("COLLABORATORS & SHARING")
+                            .font(.callout.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: 0)
+                        Button("Done") { dismiss() }
+                            .font(PhoneBentoStyle.rowTitle)
+                            .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                            .frame(minHeight: 44)
+                    }
+                    .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+                    .padding(.top, PhoneBentoSpacing.tileInset)
+                }
+            }
+            .background {
+                if layout.isStandardIPhone { PhoneReportLightLeak().ignoresSafeArea() }
+                else { Color(hex: "#1C1C1E") }
+            }
             .navigationTitle("Collaborators & Sharing")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color(hex: "#1C1C1E"), for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar(layout.isStandardIPhone ? .hidden : .visible, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Text("Collaborators & Sharing")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(Color(hex: "#C1AA78"))
-                }
-
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        dismiss()
+                if !layout.isStandardIPhone {
+                    ToolbarItem(placement: .principal) {
+                        Text("Collaborators & Sharing")
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(Color(hex: "#C1AA78"))
                     }
-                    .fontWeight(.semibold)
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }.fontWeight(.semibold)
+                    }
                 }
             }
         }
         .task {
             await loadCollaborators()
+        }
+        .preferredColorScheme(layout.isStandardIPhone ? .dark : nil)
+        .sheet(isPresented: Binding(get: { phoneAction != nil }, set: { if !$0 { phoneAction = nil } })) {
+            phoneActionSheet
         }
         .confirmationDialog(
             "Manage \(selectedAccess?.email ?? "Collaborator")",
@@ -2665,6 +3350,151 @@ struct CollaboratorsSheet: View {
         .presentationCornerRadius(24)
     }
     
+    private func manageAccess(_ access: ManagedResourceAccess) {
+        guard canManage(access) else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        selectedAccess = access
+        if layout.isStandardIPhone { phoneAction = .manage }
+        else { showingRevokeOptions = true }
+    }
+
+    private var phoneOtherShares: some View {
+        VStack(spacing: 0) {
+            Button { otherExpanded.toggle() } label: {
+                HStack {
+                    Image(systemName: "folder")
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                        Text("Other shared items").font(PhoneBentoStyle.rowTitle)
+                        Text("Uncategorized or legacy shares").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("\(uncategorizedShares.count)").font(.caption).foregroundStyle(.secondary)
+                    DisclosureStateChevron(isExpanded: otherExpanded)
+                }
+                .padding(PhoneBentoSpacing.panelInset).contentShape(Rectangle())
+            }
+            if otherExpanded {
+                ForEach(uncategorizedShares) { access in
+                    PhoneManagedAccessRow(access: access, resource: access.resourceType.capitalized,
+                                          canManage: canManage(access), canResend: !isAdminManaged(access),
+                                          isResending: resendingInvitationId == access.id,
+                                          onResend: { performResend(access) }, onManage: { manageAccess(access) })
+                }
+                .padding(.horizontal, PhoneBentoSpacing.panelInset)
+            }
+        }
+        .buttonStyle(.plain)
+        .background { PhoneReportSectionGlass() }
+    }
+
+    private var phoneBlockedPeople: some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+            Text("Blocked people").phoneSectionHeading()
+            VStack(spacing: 0) {
+                ForEach(blockedCollaborators) { block in
+                    if block.id != blockedCollaborators.first?.id { Divider() }
+                    HStack {
+                        VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                            Text(block.email).font(PhoneBentoStyle.rowTitle)
+                            Text("Blocked").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Unblock") {
+                            selectedBlock = block
+                            phoneAction = .unblock
+                        }
+                        .font(.subheadline.weight(.semibold)).buttonStyle(.borderedProminent)
+                        .tint(PhoneBentoStyle.activeReportTile)
+                        .accessibilityLabel("Unblock \(block.email)")
+                        .accessibilityHint("Allows this person to be invited again")
+                    }
+                    .padding(.vertical, PhoneBentoSpacing.tileInset)
+                }
+            }
+            .padding(.horizontal, PhoneBentoSpacing.panelInset)
+            .background { PhoneReportSectionGlass() }
+        }
+    }
+
+    private var phoneActionSheet: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.panelInset) {
+                switch phoneAction {
+                case .manage:
+                    if let access = selectedAccess, canManage(access) {
+                        Text("Manage access").phoneSectionHeading(panelProvidesInset: true)
+                        Text(access.email).font(PhoneBentoStyle.detailTitle)
+                        Text([access.displayResource(in: appState), access.role, access.status.capitalized].joined(separator: " · "))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        if isAdminManaged(access) {
+                            Text("Entity Admins can remove Viewer access from this resource only. Other shares remain in place.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        VStack(spacing: 0) {
+                            phoneActionButton(access.accessKind == "invitation" ? "Cancel This Invitation" : "Remove from This Resource") {
+                                phoneAction = nil
+                                performRevoke(scope: .resource)
+                            }
+                            if !isAdminManaged(access) {
+                                Divider()
+                                phoneActionButton("Remove from This Entity") {
+                                    phoneAction = nil
+                                    performRevoke(scope: .entity)
+                                }
+                                .disabled(access.companyId == nil)
+                            }
+                        }
+                        .background { PhoneReportSectionGlass() }
+                        if !isAdminManaged(access) {
+                            phoneActionButton("Block All Access for This Person", fill: PhoneBentoStyle.red) {
+                                phoneAction = .block
+                            }
+                        }
+                    }
+                case .block:
+                    if let access = selectedAccess, !isAdminManaged(access) {
+                        Text("Block all access?").font(PhoneBentoStyle.detailTitle)
+                        Text("Remove \(access.email) from every resource you've shared with them and prevent new invitations until you unblock them? There is no Undo.")
+                            .foregroundStyle(.secondary)
+                        phoneActionButton("Block All Access", fill: PhoneBentoStyle.red) {
+                            phoneAction = nil
+                            performRevoke(scope: .person)
+                        }
+                    }
+                case .unblock:
+                    if let block = selectedBlock {
+                        Text("Unblock collaborator?").font(PhoneBentoStyle.detailTitle)
+                        Text("\(block.email) can be invited again after being unblocked.").foregroundStyle(.secondary)
+                        phoneActionButton("Unblock", fill: PhoneBentoStyle.activeReportTile) {
+                            phoneAction = nil
+                            performUnblock()
+                        }
+                    }
+                case nil: EmptyView()
+                }
+                phoneActionButton("Cancel", fill: PhoneBentoStyle.financialTile) { phoneAction = nil }
+            }
+            .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+            .padding(.vertical, PhoneBentoSpacing.section)
+        }
+        .scrollIndicators(.hidden)
+        .presentationBackground { PhoneReportLightLeak() }
+        .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+        .preferredColorScheme(.dark)
+    }
+
+    private func phoneActionButton(_ title: LocalizedStringKey, fill: Color = .clear,
+                                  action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(PhoneBentoStyle.rowTitle)
+                .padding(.horizontal, PhoneBentoSpacing.tileInset)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(fill, in: RoundedRectangle(cornerRadius: 13))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func loadCollaborators() async {
         guard (try? await SupabaseService.shared.client.auth.session) != nil else { return }
         
@@ -2782,6 +3612,7 @@ struct CollaboratorsSheet: View {
 }
 
 struct EntityCollaboratorsCard: View {
+    @Environment(MiloomDuoLayoutState.self) private var layout
     let group: EntityCollaborators
     let appState: AppState
     let resendingInvitationId: UUID?
@@ -2790,13 +3621,76 @@ struct EntityCollaboratorsCard: View {
     let onResend: (ManagedResourceAccess) -> Void
     let onRevoke: (ManagedResourceAccess) -> Void
     
-    @State private var isExpanded: Bool = false
+    @State var isExpanded = false
     @State private var isCompanyExpanded: Bool = true
     @State private var isBanksExpanded: Bool = false
     @State private var isSubscriptionsExpanded: Bool = false
     @State private var isDocumentsExpanded: Bool = false
     
     var body: some View {
+        if layout.isStandardIPhone { phoneCard } else { legacyCard }
+    }
+
+    private var phoneCard: some View {
+        VStack(spacing: 0) {
+            Button { withAnimation { isExpanded.toggle() } } label: {
+                HStack(spacing: PhoneBentoSpacing.tileInset) {
+                    CompanyAvatar(company: group.company, size: 36)
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                        Text(group.company.name.isEmpty ? "New Entity" : group.company.name)
+                            .font(PhoneBentoStyle.rowTitle)
+                        Text(group.company.structure).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    let count = group.companyShares.count + group.bankShares.count + group.subscriptionShares.count + group.documentShares.count
+                    Text(count == 1 ? "1 share" : "\(count) shares").font(.caption).foregroundStyle(.secondary)
+                    DisclosureStateChevron(isExpanded: isExpanded)
+                }
+                .padding(PhoneBentoSpacing.panelInset).contentShape(Rectangle())
+                .background { PhoneDashboardHeaderGlass() }
+            }
+            if isExpanded {
+                VStack(spacing: 0) {
+                    phoneGroup("Company access", icon: "building.2", shares: group.companyShares, expanded: $isCompanyExpanded)
+                    phoneGroup("Financials", icon: "building.columns", shares: group.bankShares, expanded: $isBanksExpanded)
+                    phoneGroup("Services", icon: "square.3.layers.3d", shares: group.subscriptionShares, expanded: $isSubscriptionsExpanded)
+                    phoneGroup("Vault", icon: "doc.text", shares: group.documentShares, expanded: $isDocumentsExpanded)
+                }
+                .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                .padding(.bottom, PhoneBentoSpacing.item)
+            }
+        }
+        .buttonStyle(.plain)
+        .background { PhoneReportSectionGlass() }
+    }
+
+    @ViewBuilder private func phoneGroup(_ title: LocalizedStringKey, icon: String, shares: [ManagedResourceAccess],
+                                         expanded: Binding<Bool>) -> some View {
+        if !shares.isEmpty {
+            Divider()
+            Button { withAnimation { expanded.wrappedValue.toggle() } } label: {
+                HStack {
+                    Image(systemName: icon).frame(width: 20).foregroundStyle(.secondary)
+                    Text(title).font(.subheadline)
+                    Spacer()
+                    Text("\(shares.count)").font(.caption).foregroundStyle(.secondary)
+                    DisclosureStateChevron(isExpanded: expanded.wrappedValue)
+                }
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            if expanded.wrappedValue {
+                ForEach(shares) { access in
+                    PhoneManagedAccessRow(access: access,
+                                          resource: access.resourceType == "company" ? nil : access.displayResource(in: appState),
+                                          canManage: canManage(access), canResend: canResend(access),
+                                          isResending: resendingInvitationId == access.id,
+                                          onResend: { onResend(access) }, onManage: { onRevoke(access) })
+                }
+            }
+        }
+    }
+
+    private var legacyCard: some View {
         VStack(spacing: 0) {
             Button {
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
@@ -2860,7 +3754,7 @@ struct EntityCollaboratorsCard: View {
                             if isCompanyExpanded {
                                 VStack(spacing: 8) {
                                     ForEach(group.companyShares) { collab in
-                                        NestedCollaboratorRow(collab: collab, resourceName: resourceName(for: collab), isResending: resendingInvitationId == collab.id, canManage: canManage(collab), canResend: canResend(collab), onResend: { onResend(collab) }, onRevoke: { onRevoke(collab) })
+                                        NestedCollaboratorRow(collab: collab, resourceName: collab.displayResource(in: appState), isResending: resendingInvitationId == collab.id, canManage: canManage(collab), canResend: canResend(collab), onResend: { onResend(collab) }, onRevoke: { onRevoke(collab) })
                                     }
                                 }
                                 .transition(.opacity.combined(with: .move(edge: .top)))
@@ -2887,7 +3781,7 @@ struct EntityCollaboratorsCard: View {
                             if isBanksExpanded {
                                 VStack(spacing: 8) {
                                     ForEach(group.bankShares) { collab in
-                                        NestedCollaboratorRow(collab: collab, resourceName: resourceName(for: collab), isResending: resendingInvitationId == collab.id, canManage: canManage(collab), canResend: canResend(collab), onResend: { onResend(collab) }, onRevoke: { onRevoke(collab) })
+                                        NestedCollaboratorRow(collab: collab, resourceName: collab.displayResource(in: appState), isResending: resendingInvitationId == collab.id, canManage: canManage(collab), canResend: canResend(collab), onResend: { onResend(collab) }, onRevoke: { onRevoke(collab) })
                                     }
                                 }
                                 .transition(.opacity.combined(with: .move(edge: .top)))
@@ -2914,7 +3808,7 @@ struct EntityCollaboratorsCard: View {
                             if isSubscriptionsExpanded {
                                 VStack(spacing: 8) {
                                     ForEach(group.subscriptionShares) { collab in
-                                        NestedCollaboratorRow(collab: collab, resourceName: resourceName(for: collab), isResending: resendingInvitationId == collab.id, canManage: canManage(collab), canResend: canResend(collab), onResend: { onResend(collab) }, onRevoke: { onRevoke(collab) })
+                                        NestedCollaboratorRow(collab: collab, resourceName: collab.displayResource(in: appState), isResending: resendingInvitationId == collab.id, canManage: canManage(collab), canResend: canResend(collab), onResend: { onResend(collab) }, onRevoke: { onRevoke(collab) })
                                     }
                                 }
                                 .transition(.opacity.combined(with: .move(edge: .top)))
@@ -2941,7 +3835,7 @@ struct EntityCollaboratorsCard: View {
                             if isDocumentsExpanded {
                                 VStack(spacing: 8) {
                                     ForEach(group.documentShares) { collab in
-                                        NestedCollaboratorRow(collab: collab, resourceName: resourceName(for: collab), isResending: resendingInvitationId == collab.id, canManage: canManage(collab), canResend: canResend(collab), onResend: { onResend(collab) }, onRevoke: { onRevoke(collab) })
+                                        NestedCollaboratorRow(collab: collab, resourceName: collab.displayResource(in: appState), isResending: resendingInvitationId == collab.id, canManage: canManage(collab), canResend: canResend(collab), onResend: { onResend(collab) }, onRevoke: { onRevoke(collab) })
                                     }
                                 }
                                 .transition(.opacity.combined(with: .move(edge: .top)))
@@ -2957,20 +3851,68 @@ struct EntityCollaboratorsCard: View {
         .modifier(AdminSheetCardSurface(cornerRadius: 20))
     }
 
-    private func resourceName(for access: ManagedResourceAccess) -> String {
-        switch access.resourceType.lowercased() {
-        case "company": return group.company.name
+}
+
+private extension ManagedResourceAccess {
+    func displayResource(in appState: AppState) -> String {
+        switch resourceType.lowercased() {
+        case "company": return appState.companies.first(where: { $0.id == companyId })?.name ?? "Entity"
         case "all_financials": return "All Financials"
         case "all_institutions": return "All Institutions"
         case "all_subscriptions": return "All Subscriptions"
         case "all_documents": return "All Documents"
-        case "institution": return appState.institutions.first(where: { $0.id == access.resourceId })?.name ?? "Financial Institution"
-        case "card": return appState.cards.first(where: { $0.id == access.resourceId })?.name ?? "Financial Card"
-        case "loan": return appState.loans.first(where: { $0.id == access.resourceId })?.name ?? "Loan"
-        case "subscription": return appState.subscriptions.first(where: { $0.id == access.resourceId })?.name ?? "Subscription"
-        case "document": return appState.documents.first(where: { $0.id == access.resourceId })?.name ?? "Document"
+        case "institution": return appState.institutions.first(where: { $0.id == resourceId })?.name ?? "Financial Institution"
+        case "card": return appState.cards.first(where: { $0.id == resourceId })?.name ?? "Financial Card"
+        case "loan": return appState.loans.first(where: { $0.id == resourceId })?.name ?? "Loan"
+        case "subscription": return appState.subscriptions.first(where: { $0.id == resourceId })?.name ?? "Subscription"
+        case "document": return appState.documents.first(where: { $0.id == resourceId })?.name ?? "Document"
         default: return "Shared Resource"
         }
+    }
+}
+
+private struct PhoneManagedAccessRow: View {
+    let access: ManagedResourceAccess
+    let resource: String?
+    let canManage: Bool
+    let canResend: Bool
+    let isResending: Bool
+    let onResend: () -> Void
+    let onManage: () -> Void
+
+    var body: some View {
+        Divider()
+        HStack(spacing: PhoneBentoSpacing.label) {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                Text(access.email).font(PhoneBentoStyle.rowTitle)
+                let status = Text(access.status.capitalized)
+                    .foregroundColor(access.status.lowercased() == "pending" ? .zifrGold : .secondary)
+                (Text(access.role + " · ") + status + Text(resource.map { " · " + $0 } ?? ""))
+                    .font(PhoneBentoStyle.rowSubtitle).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            if access.accessKind == "invitation" && canResend {
+                Button(action: onResend) {
+                    ZStack {
+                        Circle().fill(Color.zifrGold.opacity(0.12))
+                        if isResending { ProgressView().controlSize(.small) }
+                        else { Image(systemName: "paperplane").foregroundStyle(Color.zifrGold) }
+                    }
+                    .frame(width: 32, height: 32).frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .disabled(isResending).accessibilityLabel("Resend invitation to \(access.email)")
+            }
+            if canManage {
+                Button(action: onManage) {
+                    Image(systemName: "ellipsis").font(.subheadline.weight(.semibold))
+                        .frame(width: 32, height: 32).background(PhoneBentoStyle.inactiveReportTile, in: Circle())
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Manage access for \(access.email)")
+            }
+        }
+        .padding(.vertical, PhoneBentoSpacing.label)
+        .buttonStyle(.plain)
     }
 }
 
