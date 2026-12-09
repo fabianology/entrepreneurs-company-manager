@@ -10,6 +10,10 @@ struct EditSubscriptionSheet: View {
     let isNew: Bool
     var onSave: (() -> Void)? = nil
 
+    @Environment(MiloomDuoLayoutState.self) private var layout
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var initialPhoneDraft: Subscription?
+    private var phoneEditor: Bool { !isNew && layout.isStandardIPhone }
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @State private var resourceCredentialStatus = "checking"
@@ -17,7 +21,7 @@ struct EditSubscriptionSheet: View {
     @State private var saveError: String?
     @State private var showDelete = false
     @State private var showShareSheet = false
-    
+
     private var allSubscriptions: [Subscription] { appState.subscriptions }
 
     private var isViewer: Bool {
@@ -68,7 +72,7 @@ struct EditSubscriptionSheet: View {
         var showSubServicesTab: Bool
         var showLinkedEmailsTab: Bool
     }
-    
+
     @State private var snapshot: Snapshot?
 
     private var currentSnapshot: Snapshot {
@@ -82,6 +86,7 @@ struct EditSubscriptionSheet: View {
     }
 
     private var isDirty: Bool {
+        if phoneEditor { return initialPhoneDraft.map { $0 != sub } ?? false }
         guard let snap = snapshot else { return isNew && !sub.name.isEmpty }
         return snap != currentSnapshot
     }
@@ -237,27 +242,31 @@ struct EditSubscriptionSheet: View {
         }
     }
 
+    private var billingCycleBinding: Binding<String> {
+        Binding(
+            get: { sub.billingCycle },
+            set: { (newCycle: String) in
+                if newCycle != sub.billingCycle {
+                    if newCycle == "Monthly" {
+                        sub.nextRenewal = "1"
+                        sub.nextRenewalAt = SubscriptionRenewalScheduler.nextDueDate(monthlyDay: 1)
+                    } else {
+                        let nextDue = SubscriptionRenewalScheduler.nextDueDate(from: Date(), cycle: .yearly)
+                        sub.nextRenewalAt = nextDue
+                        sub.nextRenewal = SubscriptionRenewalScheduler.yearlyDisplayDate(nextDue)
+                    }
+                }
+                sub.billingCycle = newCycle
+            }
+        )
+    }
+
     private var billingCycleCard: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("BILLING CYCLE")
                 .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(Color.white.opacity(0.45))
-            CustomSegmentedControl(options: ["Monthly", "Yearly"], selection: Binding(
-                get: { sub.billingCycle },
-                set: { (newCycle: String) in
-                    if newCycle != sub.billingCycle {
-                        if newCycle == "Monthly" {
-                            sub.nextRenewal = "1"
-                            sub.nextRenewalAt = SubscriptionRenewalScheduler.nextDueDate(monthlyDay: 1)
-                        } else {
-                            let nextDue = SubscriptionRenewalScheduler.nextDueDate(from: Date(), cycle: .yearly)
-                            sub.nextRenewalAt = nextDue
-                            sub.nextRenewal = SubscriptionRenewalScheduler.yearlyDisplayDate(nextDue)
-                        }
-                    }
-                    sub.billingCycle = newCycle
-                }
-            ))
+            CustomSegmentedControl(options: ["Monthly", "Yearly"], selection: billingCycleBinding)
         }
     }
 
@@ -299,7 +308,7 @@ struct EditSubscriptionSheet: View {
             Text("PAID FROM")
                 .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(Color.white.opacity(0.45))
-            
+
             Button {
                 showPaymentPicker = true
             } label: {
@@ -323,267 +332,454 @@ struct EditSubscriptionSheet: View {
         }
     }
 
+    private var credentialFields: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                ZifrAutocompleteField(
+                    label: "LOGIN ID",
+                    placeholder: "username or email",
+                    text: Binding(get: { sub.loginId ?? "" }, set: { sub.loginId = $0 }),
+                    keyboardType: .emailAddress,
+                    textContentType: .username,
+                    suggestions: allSubscriptions.compactMap { $0.loginId }.filter { !$0.isEmpty } + institutions.compactMap { $0.username }.filter { !$0.isEmpty } + institutions.compactMap { $0.email }.filter { !$0.isEmpty }
+                )
+
+                ZStack(alignment: .bottomTrailing) {
+                    ZifrField(
+                        label: "PASSWORD",
+                        placeholder: "••••••••",
+                        text: Binding(get: { SecurityService.editableValue(sub.password) }, set: { sub.password = $0 }),
+                        isSecure: !showPassword,
+                        textContentType: .password
+                    )
+                    .textInputAutocapitalization(.never)
+
+                    SecretVisibilityToggle(isVisible: $showPassword)
+                        .padding(.bottom, 2)
+                }
+                if SecurityService.isLockedValue(sub.password) {
+                    Image(systemName: "lock.trianglebadge.exclamationmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.gray)
+                        .accessibilityLabel("Password locked on this device")
+                }
+            }
+
+            DynamicLoginLabelView(loginId: sub.loginId ?? "", ignoreSubscriptionId: sub.id.uuidString)
+        }
+    }
+
+    private var phoneContent: some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
+            SharedItemOverrideBanner(resourceId: sub.id, defaultCompanyId: sub.companyId)
+            HStack(spacing: PhoneBentoSpacing.item) {
+                FaviconImage(website: sub.website ?? "", size: 36, fallbackInitial: String(sub.name.prefix(1)).uppercased())
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                    Text(sub.name.isEmpty ? "Unnamed service" : sub.name).font(PhoneBentoStyle.detailTitle)
+                    Text(sub.resolvedServiceType.title).font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+            }
+            PhoneReviewPanel(title: Text("Service details")) {
+                PhoneReviewField("Service name") {
+                    TextField("Service name", text: $sub.name).accessibilityIdentifier("service.edit.name")
+                }
+                PhoneReviewField("Website") {
+                    TextField("Website address", text: Binding(get: { sub.website ?? "" }, set: { sub.website = $0 }))
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+                phoneColumns {
+                    phoneMenu("Pricing", values: ["paid", "free"], selection: $sub.pricingModel)
+                        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
+                    phoneMenu("Service type", values: RecurringServiceType.allCases.map(\.rawValue), selection: serviceTypeBinding)
+                }
+            }
+            .disabled(isViewer)
+            ResourceCredentialAccessCard(resourceType: "subscription", resourceID: sub.id, ownerUserID: sub.userId,
+                                         usesPhonePanel: true, onStatusChange: { resourceCredentialStatus = $0 })
+            if canAccessCredentials {
+                PhoneReviewPanel(title: Text("Credentials")) { credentialFields }.disabled(isViewer)
+            } else if resourceCredentialStatus == "unavailable" || resourceCredentialStatus == "not_ready" {
+                PhoneReviewPanel(title: Text("Credentials")) { ownerOnlyCredentialNotice }
+            }
+            Group {
+                if !sub.isFree { phoneBilling }
+                PhoneReviewPanel(title: Text("Supplemental services")) {
+                    ForEach(sub.subServices) { item in
+                        Button {
+                            subDraft = item
+                            subDraftID = item.id
+                            showSubServiceHUD = true
+                        } label: {
+                            HStack {
+                                Text(item.name.isEmpty ? "Unnamed service" : item.name)
+                                Spacer()
+                                Text(DuoGlassReportStyle.amount(item.cost, currency: DuoGlassReportStyle.currency(sub.currency)))
+                                    + Text(item.billingCycle == .monthly ? "/mo" : "/yr").font(.caption)
+                                Image(systemName: "chevron.forward").font(.caption)
+                            }.frame(minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        .contextMenu {
+                            Button("Delete supplemental service", role: .destructive) {
+                                sub.subServices.removeAll { $0.id == item.id }
+                            }
+                        }
+                        Divider()
+                    }
+                    Button { subDraft = SubService(); subDraftID = nil; showSubServiceHUD = true } label: {
+                        Label("Add supplemental service", systemImage: "plus").frame(minHeight: 44)
+                    }
+                }
+                PhoneReviewPanel(title: Text("Security & recovery")) {
+                    phoneMenu("Two-factor authentication", values: twoFAOptions, selection: $sub.twoFactorAuth)
+                    PhoneReviewField("Recovery method") {
+                        TextField("Phone or email", text: Binding(get: { sub.recoveryMethod ?? "" }, set: { sub.recoveryMethod = $0 }))
+                            .autocorrectionDisabled()
+                    }
+                }
+                PhoneReviewPanel(title: Text("Linked emails")) {
+                    ForEach(Array(sub.linkedEmails.enumerated()), id: \.element.id) { index, email in
+                        Button {
+                            emailDraft = email; emailDraftIndex = index; showEmailHUD = true
+                        } label: {
+                            HStack { Text(email.email); Spacer(); Image(systemName: "chevron.forward").font(.caption) }
+                                .frame(minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        .contextMenu {
+                            Button("Delete linked email", role: .destructive) { sub.linkedEmails.removeAll { $0.id == email.id } }
+                        }
+                        Divider()
+                    }
+                    Button { emailDraft = LinkedEmail(); emailDraftIndex = nil; showEmailHUD = true } label: {
+                        Label("Add linked email", systemImage: "plus").frame(minHeight: 44)
+                    }
+                }
+                PhoneReviewPanel(title: Text("Purpose & notes")) {
+                    PhoneReviewField {
+                        TextField("Add a note", text: Binding(get: { sub.notes ?? "" }, set: { sub.notes = $0 }), axis: .vertical)
+                            .lineLimit(2...6)
+                    }
+                }
+            }.disabled(isViewer)
+            ResourceConnectionsSection(reference: ResourceReference(kind: .subscription, resourceId: sub.id), phoneDisclosure: true)
+            Group {
+                if canManageSharing {
+                    PhoneReviewPanel(title: Text("Sharing")) {
+                        Button { showShareSheet = true } label: {
+                            Label("Share service", systemImage: "person.crop.circle.badge.plus").frame(minHeight: 44)
+                        }
+                    }
+                }
+                Button(role: .destructive) { showDeleteConfirm = true } label: {
+                    Label("Delete \(sub.name.isEmpty ? "service" : sub.name)", systemImage: "trash")
+                        .font(PhoneBentoStyle.rowTitle).foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(PhoneBentoStyle.red, in: RoundedRectangle(cornerRadius: 13))
+                }.buttonStyle(.plain)
+                .confirmationDialog("Delete \"\(sub.name.isEmpty ? "this service" : sub.name)\"?", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+                    Button("Delete Service", role: .destructive) { vm.deleteSub(sub, appState: appState); dismiss() }
+                    Button("Cancel", role: .cancel) {}
+                } message: { Text("This will permanently delete this service and all associated data. This action cannot be undone.") }
+            }.disabled(isViewer)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+        .padding(.vertical, PhoneBentoSpacing.section)
+    }
+
+    private var phoneColumns: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: PhoneBentoSpacing.item))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: PhoneBentoSpacing.item))
+    }
+
+    private func phoneMenu(_ title: LocalizedStringKey, values: [String], selection: Binding<String>) -> some View {
+        PhoneReviewField(title) {
+            Picker(title, selection: selection) {
+                ForEach(values, id: \.self) { Text($0.prefix(1).uppercased() + String($0.dropFirst())).tag($0) }
+            }.labelsHidden().pickerStyle(.menu).tint(.white)
+        }
+    }
+
+    private var phoneBilling: some View {
+        PhoneReviewPanel(title: Text("Billing & renewal")) {
+            phoneColumns {
+                PhoneReviewField("Base plan cost") {
+                    HStack(spacing: 4) {
+                        Text(DuoGlassReportStyle.currency(sub.currency)).font(.caption).foregroundStyle(.secondary)
+                        DoubleField(placeholder: "0.00", value: $sub.cost).accessibilityIdentifier("service.edit.cost")
+                    }
+                }
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                    Text("Autopay").font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    Toggle("Autopay", isOn: autoPayBinding).labelsHidden().tint(.zifrBG)
+                        .accessibilityIdentifier("service.edit.autopay")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+            }
+            Text("Billing cycle").font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            PhoneReportPillPicker(options: ["Monthly", "Yearly"], selection: billingCycleBinding) { Text($0) }
+            phoneColumns {
+                PhoneReviewField("Renews on") {
+                    if sub.billingCycle == "Monthly" {
+                        Picker("Renews on", selection: dayBinding) {
+                            ForEach(1...31, id: \.self) { Text(ordinal($0)).tag($0) }
+                        }.labelsHidden().tint(.white)
+                    } else {
+                        DatePicker("Renews on", selection: renewalDateBinding, displayedComponents: .date)
+                            .labelsHidden().datePickerStyle(.compact)
+                    }
+                }
+                phoneMenu("Status", values: ["Active", "Paused"], selection: $sub.status)
+            }
+            PhoneReviewField("Paid from") {
+                Button { showPaymentPicker = true } label: {
+                    HStack { Text(paymentMethodWithInstitution.isEmpty ? "Select account or card" : paymentMethodWithInstitution); Spacer(); Image(systemName: "chevron.forward").font(.caption) }
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var legacyContent: some View {
+        VStack(spacing: 20) {
+            SharedItemOverrideBanner(resourceId: sub.id, defaultCompanyId: sub.companyId)
+
+            if !isNew {
+                ResourceConnectionsSection(
+                    reference: ResourceReference(kind: .subscription, resourceId: sub.id)
+                )
+                ResourceCredentialAccessCard(
+                    resourceType: "subscription", resourceID: sub.id,
+                    ownerUserID: sub.userId,
+                    onStatusChange: { resourceCredentialStatus = $0 }
+                )
+            }
+
+            Group {
+                // MARK: – Identity & Service Details Card
+                ZifrSheetCard(title: "SERVICE DETAILS", icon: "lock.shield") {
+                    VStack(spacing: 16) {
+                        HStack(alignment: .top, spacing: 12) {
+                            CompactPickerField(
+                                title: "PRICING",
+                                options: ["paid", "free"],
+                                selection: Binding(get: { sub.pricingModel }, set: { sub.pricingModel = $0 })
+                            )
+
+                            CompactPickerField(
+                                title: "SERVICE TYPE",
+                                options: RecurringServiceType.allCases.map(\.rawValue),
+                                selection: serviceTypeBinding,
+                                displayName: serviceTypePickerTitle
+                            )
+                        }
+
+                        HStack(spacing: 12) {
+                            ZifrField(
+                                label: "SERVICE NAME",
+                                placeholder: "e.g. Shopify",
+                                text: Binding(get: { sub.name }, set: { sub.name = $0 })
+                            )
+                            ZifrField(
+                                label: "WEBSITE",
+                                placeholder: "shopify.com",
+                                text: Binding(get: { sub.website ?? "" }, set: { sub.website = $0 }),
+                                keyboardType: .URL,
+                                textContentType: .URL
+                            )
+                            .textInputAutocapitalization(.never)
+                        }
+
+                        if canAccessCredentials {
+                            credentialFields
+                        } else {
+                            ownerOnlyCredentialNotice
+                        }
+                    }
+                }
+
+                // MARK: – Billing (Paid only)
+                if !sub.isFree {
+                    ZifrSheetCard(title: "BILLING & RENEWAL", icon: "creditcard") {
+                        VStack(spacing: 16) {
+                            HStack(spacing: 12) {
+                                costCard
+                                autoPayCard
+                            }
+                            billingCycleCard
+                            HStack(spacing: 12) {
+                                renewalCard
+                                statusCard
+                            }
+                            paidFromCard
+                        }
+                    }
+                }
+
+                // MARK: – Notes
+                ZifrSheetCard(title: "PURPOSE & NOTES", icon: "note.text") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        TextField("e.g. Design tool used by marketing...",
+                                  text: Binding(get: { sub.notes ?? "" }, set: { sub.notes = $0 }),
+                                  axis: .vertical)
+                            .lineLimit(3...6)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.white)
+                            .padding(14)
+                            .background(Color(hex: "#2C2C2E"))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.06), lineWidth: 1))
+                    }
+                }
+
+                // MARK: – Security & Recovery
+                ZifrSheetCard(title: "SECURITY & RECOVERY", icon: "shield.lefthalf.filled") {
+                    HStack(spacing: 12) {
+                        // 2FA Picker card
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("2FA")
+                                .font(.system(size: 12, weight: .regular))
+                                .foregroundStyle(Color.white.opacity(0.45))
+                            Picker("", selection: Binding(get: { sub.twoFactorAuth }, set: { sub.twoFactorAuth = $0 })) {
+                                ForEach(twoFAOptions, id: \.self) { opt in
+                                    Text(opt).tag(opt)
+                                }
+                            }
+                            .labelsHidden()
+                            .padding(.leading, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(height: 44)
+                            .background(Color(hex: "#2C2C2E"))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.06), lineWidth: 1))
+                        }
+
+                        // Recovery TextField card
+                        ZifrField(
+                            label: "RECOVERY",
+                            placeholder: "Phone, email…",
+                            text: Binding(get: { sub.recoveryMethod ?? "" }, set: { sub.recoveryMethod = $0 })
+                        )
+                        .autocorrectionDisabled()
+                    }
+                }
+
+                // MARK: – Supplemental Services
+                SubServicesSection(
+                    sub: $sub,
+                    onAdd: {
+                        subDraft = SubService()
+                        subDraftID = nil
+                        showSubServiceHUD = true
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    },
+                    onEdit: { service in
+                        subDraft = service
+                        subDraftID = service.id
+                        showSubServiceHUD = true
+                    }
+                )
+
+                // MARK: – Linked Emails
+                LinkedEmailsSection(
+                    sub: sub,
+                    onAdd: {
+                        emailDraft = LinkedEmail()
+                        emailDraftIndex = nil
+                        showEmailHUD = true
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    },
+                    onEdit: { idx, email in
+                        emailDraft = email
+                        emailDraftIndex = idx
+                        showEmailHUD = true
+                    }
+                )
+
+                // MARK: – Actions
+                if !isNew {
+                    if canManageSharing {
+                        ZifrSheetCard(title: "ACTIONS", icon: "slider.horizontal.3") {
+                            VStack(spacing: 12) {
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    showShareSheet = true
+                                } label: {
+                                    VStack(spacing: 4) {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "person.crop.circle.badge.plus")
+                                            Text("Share Service")
+                                        }
+                                        .font(.system(size: 13, weight: .semibold))
+                                        Text("Generate a share link for collaborators")
+                                            .font(.system(size: 10, weight: .regular))
+                                            .foregroundStyle(Color.white.opacity(0.6))
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                }
+                                .buttonStyle(MiloomSecondaryButtonStyle())
+                            }
+                        }
+                    }
+
+                    // ── Unencapsulated Bottom Delete Button ─────
+                    Button(role: .destructive) {
+                        UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                        showDeleteConfirm = true
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Image(systemName: "trash")
+                            Text("Delete \(sub.name.isEmpty ? "Service" : sub.name)")
+                            Spacer()
+                        }
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.red)
+                        .padding(.vertical, 14)
+                        .background(Color.white.opacity(0.05))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(.plain)
+                    .confirmationDialog(
+                        "Delete \"\(sub.name.isEmpty ? "this service" : sub.name)\"?",
+                        isPresented: $showDeleteConfirm,
+                        titleVisibility: .visible
+                    ) {
+                        Button("Delete Service", role: .destructive) {
+                            vm.deleteSub(sub, appState: appState)
+                            dismiss()
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("This will permanently delete this service and all associated data. This action cannot be undone.")
+                    }
+                }
+            } // End Group
+            .disabled(isViewer)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 16)
+        .padding(.bottom, 40)
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 20) {
-                    SharedItemOverrideBanner(resourceId: sub.id, defaultCompanyId: sub.companyId)
-
-                    if !isNew {
-                        ResourceConnectionsSection(
-                            reference: ResourceReference(kind: .subscription, resourceId: sub.id)
-                        )
-                        ResourceCredentialAccessCard(
-                            resourceType: "subscription", resourceID: sub.id,
-                            ownerUserID: sub.userId,
-                            onStatusChange: { resourceCredentialStatus = $0 }
-                        )
-                    }
-
-                    Group {
-                        // MARK: – Identity & Service Details Card
-                        ZifrSheetCard(title: "SERVICE DETAILS", icon: "lock.shield") {
-                            VStack(spacing: 16) {
-                                HStack(alignment: .top, spacing: 12) {
-                                    CompactPickerField(
-                                        title: "PRICING",
-                                        options: ["paid", "free"],
-                                        selection: Binding(get: { sub.pricingModel }, set: { sub.pricingModel = $0 })
-                                    )
-
-                                    CompactPickerField(
-                                        title: "SERVICE TYPE",
-                                        options: RecurringServiceType.allCases.map(\.rawValue),
-                                        selection: serviceTypeBinding,
-                                        displayName: serviceTypePickerTitle
-                                    )
-                                }
-
-                                HStack(spacing: 12) {
-                                    ZifrField(
-                                        label: "SERVICE NAME",
-                                        placeholder: "e.g. Shopify",
-                                        text: Binding(get: { sub.name }, set: { sub.name = $0 })
-                                    )
-                                    ZifrField(
-                                        label: "WEBSITE",
-                                        placeholder: "shopify.com",
-                                        text: Binding(get: { sub.website ?? "" }, set: { sub.website = $0 }),
-                                        keyboardType: .URL,
-                                        textContentType: .URL
-                                    )
-                                    .textInputAutocapitalization(.never)
-                                }
-                                
-                                if canAccessCredentials {
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        HStack(spacing: 12) {
-                                            ZifrAutocompleteField(
-                                                label: "LOGIN ID",
-                                                placeholder: "username or email",
-                                                text: Binding(get: { sub.loginId ?? "" }, set: { sub.loginId = $0 }),
-                                                keyboardType: .emailAddress,
-                                                textContentType: .username,
-                                                suggestions: allSubscriptions.compactMap { $0.loginId }.filter { !$0.isEmpty } + institutions.compactMap { $0.username }.filter { !$0.isEmpty } + institutions.compactMap { $0.email }.filter { !$0.isEmpty }
-                                            )
-
-                                            ZStack(alignment: .bottomTrailing) {
-                                                ZifrField(
-                                                    label: "PASSWORD",
-                                                    placeholder: "••••••••",
-                                                    text: Binding(get: { SecurityService.editableValue(sub.password) }, set: { sub.password = $0 }),
-                                                    isSecure: !showPassword,
-                                                    textContentType: .password
-                                                )
-                                                .textInputAutocapitalization(.never)
-
-                                                SecretVisibilityToggle(isVisible: $showPassword)
-                                                    .padding(.bottom, 2)
-                                            }
-                                            if SecurityService.isLockedValue(sub.password) {
-                                                Image(systemName: "lock.trianglebadge.exclamationmark")
-                                                    .font(.system(size: 14, weight: .semibold))
-                                                    .foregroundStyle(Color.gray)
-                                                    .accessibilityLabel("Password locked on this device")
-                                            }
-                                        }
-
-                                        DynamicLoginLabelView(loginId: sub.loginId ?? "", ignoreSubscriptionId: sub.id.uuidString)
-                                    }
-                                } else {
-                                    ownerOnlyCredentialNotice
-                                }
-                            }
-                        }
-
-                        // MARK: – Billing (Paid only)
-                        if !sub.isFree {
-                            ZifrSheetCard(title: "BILLING & RENEWAL", icon: "creditcard") {
-                                VStack(spacing: 16) {
-                                    HStack(spacing: 12) {
-                                        costCard
-                                        autoPayCard
-                                    }
-                                    billingCycleCard
-                                    HStack(spacing: 12) {
-                                        renewalCard
-                                        statusCard
-                                    }
-                                    paidFromCard
-                                }
-                            }
-                        }
-
-                        // MARK: – Notes
-                        ZifrSheetCard(title: "PURPOSE & NOTES", icon: "note.text") {
-                            VStack(alignment: .leading, spacing: 6) {
-                                TextField("e.g. Design tool used by marketing...",
-                                          text: Binding(get: { sub.notes ?? "" }, set: { sub.notes = $0 }),
-                                          axis: .vertical)
-                                    .lineLimit(3...6)
-                                    .font(.system(size: 14, weight: .medium))
-                                    .foregroundStyle(.white)
-                                    .padding(14)
-                                    .background(Color(hex: "#2C2C2E"))
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.06), lineWidth: 1))
-                            }
-                        }
-
-                        // MARK: – Security & Recovery
-                        ZifrSheetCard(title: "SECURITY & RECOVERY", icon: "shield.lefthalf.filled") {
-                            HStack(spacing: 12) {
-                                // 2FA Picker card
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("2FA")
-                                        .font(.system(size: 12, weight: .regular))
-                                        .foregroundStyle(Color.white.opacity(0.45))
-                                    Picker("", selection: Binding(get: { sub.twoFactorAuth }, set: { sub.twoFactorAuth = $0 })) {
-                                        ForEach(twoFAOptions, id: \.self) { opt in
-                                            Text(opt).tag(opt)
-                                        }
-                                    }
-                                    .labelsHidden()
-                                    .padding(.leading, 6)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .frame(height: 44)
-                                    .background(Color(hex: "#2C2C2E"))
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.06), lineWidth: 1))
-                                }
-
-                                // Recovery TextField card
-                                ZifrField(
-                                    label: "RECOVERY",
-                                    placeholder: "Phone, email…",
-                                    text: Binding(get: { sub.recoveryMethod ?? "" }, set: { sub.recoveryMethod = $0 })
-                                )
-                                .autocorrectionDisabled()
-                            }
-                        }
-
-                        // MARK: – Supplemental Services
-                        SubServicesSection(
-                            sub: $sub,
-                            onAdd: {
-                                subDraft = SubService()
-                                subDraftID = nil
-                                showSubServiceHUD = true
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            },
-                            onEdit: { service in
-                                subDraft = service
-                                subDraftID = service.id
-                                showSubServiceHUD = true
-                            }
-                        )
-
-                        // MARK: – Linked Emails
-                        LinkedEmailsSection(
-                            sub: sub,
-                            onAdd: {
-                                emailDraft = LinkedEmail()
-                                emailDraftIndex = nil
-                                showEmailHUD = true
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            },
-                            onEdit: { idx, email in
-                                emailDraft = email
-                                emailDraftIndex = idx
-                                showEmailHUD = true
-                            }
-                        )
-
-                        // MARK: – Actions
-                        if !isNew {
-                            if canManageSharing {
-                                ZifrSheetCard(title: "ACTIONS", icon: "slider.horizontal.3") {
-                                    VStack(spacing: 12) {
-                                        Button {
-                                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                            showShareSheet = true
-                                        } label: {
-                                            VStack(spacing: 4) {
-                                                HStack(spacing: 6) {
-                                                    Image(systemName: "person.crop.circle.badge.plus")
-                                                    Text("Share Service")
-                                                }
-                                                .font(.system(size: 13, weight: .semibold))
-                                                Text("Generate a share link for collaborators")
-                                                    .font(.system(size: 10, weight: .regular))
-                                                    .foregroundStyle(Color.white.opacity(0.6))
-                                            }
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 10)
-                                        }
-                                        .buttonStyle(MiloomSecondaryButtonStyle())
-                                    }
-                                }
-                            }
-
-                            // ── Unencapsulated Bottom Delete Button ─────
-                            Button(role: .destructive) {
-                                UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-                                showDeleteConfirm = true
-                            } label: {
-                                HStack {
-                                    Spacer()
-                                    Image(systemName: "trash")
-                                    Text("Delete \(sub.name.isEmpty ? "Service" : sub.name)")
-                                    Spacer()
-                                }
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.red)
-                                .padding(.vertical, 14)
-                                .background(Color.white.opacity(0.05))
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                            }
-                            .buttonStyle(.plain)
-                            .confirmationDialog(
-                                "Delete \"\(sub.name.isEmpty ? "this service" : sub.name)\"?",
-                                isPresented: $showDeleteConfirm,
-                                titleVisibility: .visible
-                            ) {
-                                Button("Delete Service", role: .destructive) {
-                                    vm.deleteSub(sub, appState: appState)
-                                    dismiss()
-                                }
-                                Button("Cancel", role: .cancel) {}
-                            } message: {
-                                Text("This will permanently delete this service and all associated data. This action cannot be undone.")
-                            }
-                        }
-                    } // End Group
-                    .disabled(isViewer)
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 16)
-                .padding(.bottom, 40)
+                if phoneEditor { phoneContent } else { legacyContent }
             }
             .scrollDismissesKeyboard(.interactively)
-            .background(Color(hex: "#1C1C1E"))
+            .scrollIndicators(phoneEditor ? .hidden : .automatic)
+            .background {
+                if phoneEditor { PhoneReportLightLeak().ignoresSafeArea() }
+                else { Color(hex: "#1C1C1E") }
+            }
             .disabled(isSaving)
             .onAppear {
+                if phoneEditor, initialPhoneDraft != nil { return }
+                if phoneEditor, let date = sub.nextRenewalAt, (sub.nextRenewal ?? "").isEmpty {
+                    sub.nextRenewal = sub.billingCycle == "Monthly" ? String(Calendar.current.component(.day, from: date))
+                        : SubscriptionRenewalScheduler.yearlyDisplayDate(date)
+                }
                 if (sub.nextRenewal ?? "").isEmpty {
                     if sub.billingCycle == "Monthly" {
                         sub.nextRenewal = "1"
@@ -593,6 +789,7 @@ struct EditSubscriptionSheet: View {
                         sub.nextRenewal = df.string(from: Date())
                     }
                 }
+                if phoneEditor { initialPhoneDraft = sub }
                 snapshot = currentSnapshot
                 if sub.twoFactorAuth != "None" || !(sub.recoveryMethod ?? "").isEmpty {
                     showSecurity = true
@@ -616,9 +813,9 @@ struct EditSubscriptionSheet: View {
             }
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    Text(sub.name.isEmpty ? "New Service" : sub.name)
+                    Text(phoneEditor ? "Edit Service" : (sub.name.isEmpty ? "New Service" : sub.name))
                         .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(Color(hex: "#C1AA78"))
+                        .foregroundStyle(phoneEditor ? Color.white : Color(hex: "#C1AA78"))
                 }
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
@@ -629,23 +826,22 @@ struct EditSubscriptionSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if !isViewer {
-                        Button(isSaving ? "Saving…" : "Save") {
-                            guard !isSaving else { return }
-                            isSaving = true
-                            Task { @MainActor in
-                                defer { isSaving = false }
-                                do {
-                                    sub = try await vm.saveSubscriptionConfirmed(sub, appState: appState)
-                                    onSave?()
-                                    dismiss()
-                                } catch {
-                                    saveError = ResourceSaveFailure.message(for: error, resource: "service")
-                                }
+                        if phoneEditor {
+                            let valid = isDirty && !sub.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            Button(action: saveService) {
+                                Text(isSaving ? "Saving…" : "Save")
+                                    .font(PhoneBentoStyle.rowTitle).foregroundStyle(.white)
+                                    .padding(.horizontal, 14).padding(.vertical, 8)
+                                    .background(valid ? Color.zifrBG : Color.white.opacity(0.10), in: Capsule())
                             }
+                            .buttonStyle(.plain)
+                            .disabled(!valid || isSaving)
+                        } else {
+                            Button(isSaving ? "Saving…" : "Save", action: saveService)
+                                .fontWeight(.semibold)
+                                .tint(isDirty ? .green : nil)
+                                .disabled(isSaving || sub.name.trimmingCharacters(in: .whitespaces).isEmpty)
                         }
-                        .fontWeight(.semibold)
-                        .tint(isDirty ? .green : nil)
-                        .disabled(isSaving || sub.name.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 }
             }
@@ -716,6 +912,21 @@ struct EditSubscriptionSheet: View {
             }
             .sheet(isPresented: $showShareSheet) {
                 ShareEntitySheet(resourceId: sub.id, resourceType: "subscription", resourceTitle: sub.name.isEmpty ? "Subscription" : sub.name)
+            }
+        }
+    }
+
+    private func saveService() {
+        guard !isSaving else { return }
+        isSaving = true
+        Task { @MainActor in
+            defer { isSaving = false }
+            do {
+                sub = try await vm.saveSubscriptionConfirmed(sub, appState: appState)
+                onSave?()
+                dismiss()
+            } catch {
+                saveError = ResourceSaveFailure.message(for: error, resource: "service")
             }
         }
     }
@@ -901,7 +1112,7 @@ struct SubServiceHUD: View {
                                     Text("PAID FROM")
                                         .font(.system(size: 12, weight: .regular))
                                         .foregroundStyle(Color.white.opacity(0.45))
-                                    
+
                                     Button {
                                         showPaymentPicker = true
                                     } label: {
@@ -1185,9 +1396,9 @@ struct LinkedEmailCardView: View {
         for sub in allSubscriptions {
             let isPrimary = (sub.loginId ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines) == normalizedEmail
             let isLinked = sub.linkedEmails.contains { $0.email.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) == normalizedEmail }
-            
+
             let sName = sub.name.isEmpty ? "Unnamed Service" : sub.name
-            
+
             if isPrimary || isLinked {
                 if !seen.contains(sName) {
                     results.append(UsedInEmailService(name: sName, role: isPrimary ? .primary : .linked))
@@ -1215,7 +1426,7 @@ struct LinkedEmailCardView: View {
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    
+
                     HStack(spacing: 6) {
                         if !em.provider.isEmpty {
                             Text(em.provider)
@@ -1254,7 +1465,7 @@ struct LinkedEmailCardView: View {
                                     .clipShape(Capsule())
                                     .overlay(Capsule().stroke(svc.role == .primary ? Color.green.opacity(0.2) : Color.blue.opacity(0.2), lineWidth: 1))
                                 }
-                                
+
                                 ForEach(legacyTags, id: \.self) { tag in
                                     Text(tag)
                                         .font(.system(size: 9, weight: .bold))
@@ -1348,10 +1559,10 @@ struct LinkedEmailsSection: View {
 struct LinkedEmailHUD: View {
     @Binding var draft: LinkedEmail
     let isNew: Bool
-    
+
     @Environment(AppState.self) private var appState
     private var allInstitutions: [Institution] { appState.institutions }
-    
+
     private var allLogins: [String] {
         let subLogins = allSubscriptions.compactMap { $0.loginId }
         let instUsers = allInstitutions.compactMap { $0.username }
@@ -1363,7 +1574,7 @@ struct LinkedEmailHUD: View {
     var onDelete: (() -> Void)? = nil
 
     @State private var initialDraft: LinkedEmail? = nil
-    
+
     private var allSubscriptions: [Subscription] { appState.subscriptions }
 
     struct UsedInService: Hashable {
@@ -1382,9 +1593,9 @@ struct LinkedEmailHUD: View {
         for sub in allSubscriptions {
             let isPrimary = (sub.loginId ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines) == normalizedEmail
             let isLinked = sub.linkedEmails.contains { $0.email.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) == normalizedEmail }
-            
+
             let sName = sub.name.isEmpty ? "Unnamed Service" : sub.name
-            
+
             if isPrimary || isLinked {
                 if !seen.contains(sName) {
                     results.append(UsedInService(name: sName, role: isPrimary ? .primary : .linked))
@@ -1425,7 +1636,7 @@ struct LinkedEmailHUD: View {
             Text("USED IN")
                 .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(Color.white.opacity(0.45))
-            
+
             if computedServices.isEmpty && legacyTags.isEmpty {
                 HStack {
                     Text("Auto-generates when linked to services...")
@@ -1462,7 +1673,7 @@ struct LinkedEmailHUD: View {
                             .clipShape(Capsule())
                             .overlay(Capsule().stroke(svc.role == .primary ? Color.green.opacity(0.2) : Color.blue.opacity(0.2), lineWidth: 1))
                         }
-                        
+
                         ForEach(legacyTags, id: \.self) { tag in
                             Text(tag)
                                 .font(.system(size: 10, weight: .bold))
@@ -1613,9 +1824,9 @@ struct PaymentMethodPickerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var appState
     private var allCompanies: [Company] { appState.companies }
-    
+
     private var allInstitutions: [Institution] { appState.institutions }
-    
+
     private var allCards: [FinancialCard] { appState.cards }
 
     @State private var searchText = ""
@@ -1624,7 +1835,7 @@ struct PaymentMethodPickerView: View {
     @State private var itemToEdit: String? = nil
     @State private var editedItemName: String = ""
     @State private var showEditAlert = false
-    
+
     @State private var selectedScope: String = "current"
 
     struct AccountDisplay: Identifiable {
@@ -1635,7 +1846,7 @@ struct PaymentMethodPickerView: View {
         let companyId: UUID
         let account: InstitutionAccount
     }
-    
+
     private var currentCompanyName: String {
         allCompanies.first { $0.id == companyId }?.name ?? "Current Entity"
     }
@@ -1643,7 +1854,7 @@ struct PaymentMethodPickerView: View {
     private var effectiveInstitutions: [Institution] {
         selectedScope == "all" ? allInstitutions : institutions
     }
-    
+
     private var effectiveCards: [FinancialCard] {
         selectedScope == "all" ? allCards : cards
     }
@@ -1670,16 +1881,16 @@ struct PaymentMethodPickerView: View {
         if searchText.isEmpty { return effectiveCards }
         return effectiveCards.filter { ($0.name + $0.type + ($0.last4 ?? "") + ($0.institutionName ?? "")).localizedCaseInsensitiveContains(searchText) }
     }
-    
+
     var allCustomMethods: [String] {
         let stored = storedCustomMethods.split(separator: ",").map(String.init)
         let predefinedAccounts = Set(accountDisplays.map { $0.account.name.isEmpty ? $0.account.type : $0.account.name })
         let predefinedCards = Set(effectiveCards.map(\.name))
         let allPredefined = predefinedAccounts.union(predefinedCards)
-        
+
         return Array(Set(stored).subtracting(allPredefined)).sorted()
     }
-    
+
     var filteredCustomMethods: [String] {
         if searchText.isEmpty { return allCustomMethods }
         return allCustomMethods.filter { $0.localizedCaseInsensitiveContains(searchText) }
@@ -1970,7 +2181,7 @@ struct PaymentMethodPickerView: View {
                     .listRowBackground(Color(hex: "#2C2C2E"))
                 }
             }
-            
+
             if !filteredCustomMethods.isEmpty {
                 Section("Custom Entries") {
                     ForEach(filteredCustomMethods, id: \.self) { customMethod in
@@ -2021,7 +2232,7 @@ struct PaymentMethodPickerView: View {
                     }
                 }
             }
-            
+
             if !filteredAccounts.isEmpty {
                 Section("Bank Accounts") {
                     ForEach(filteredAccounts) { display in
@@ -2064,14 +2275,14 @@ struct PaymentMethodPickerView: View {
                                     .font(.system(size: 12))
                                 }
                                 Spacer()
-                                
+
                                 VStack(alignment: .trailing, spacing: 4) {
                                     if currentMethodId == display.institutionId && currentMethod == name {
                                         Image(systemName: "checkmark")
                                             .font(.system(size: 14, weight: .bold))
                                             .foregroundStyle(Color.zifrGreen)
                                     }
-                                    
+
                                     let compId = display.companyId
                                     if let company = allCompanies.first(where: { $0.id == compId }) {
                                         Text(company.name.isEmpty ? "" : company.name.uppercased())
@@ -2089,7 +2300,7 @@ struct PaymentMethodPickerView: View {
                     }
                 }
             }
-            
+
             if !filteredCards.isEmpty {
                 Section("Cards") {
                     ForEach(filteredCards) { card in
@@ -2131,14 +2342,14 @@ struct PaymentMethodPickerView: View {
                                     .font(.system(size: 12))
                                 }
                                 Spacer()
-                                
+
                                 VStack(alignment: .trailing, spacing: 4) {
                                     if currentMethodId == card.id || (currentMethodId == nil && currentMethod == card.name) {
                                         Image(systemName: "checkmark")
                                             .font(.system(size: 14, weight: .bold))
                                             .foregroundStyle(Color.zifrGreen)
                                     }
-                                    
+
                                     if let company = allCompanies.first(where: { $0.id == card.companyId }) {
                                         Text(company.name.isEmpty ? "" : company.name.uppercased())
                                             .font(.system(size: 10, weight: .semibold))

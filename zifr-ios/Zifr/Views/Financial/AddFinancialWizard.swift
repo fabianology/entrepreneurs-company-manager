@@ -1317,7 +1317,7 @@ private struct InstrumentActionStyle: ViewModifier {
     }
 }
 
-private struct PhoneWizardActionStyle: ButtonStyle {
+struct PhoneWizardActionStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {

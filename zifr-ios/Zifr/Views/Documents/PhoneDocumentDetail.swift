@@ -20,7 +20,7 @@ struct PhoneDocumentDetail: View {
                     Text(doc.name.isEmpty ? "Unnamed Document" : doc.name).multilineTextAlignment(.center)
                 } subtitle: { Text(companyName) }
 
-                section("Attachment") {
+                section("Attachment", inset: 0) {
                     if let path = doc.url?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
                         if let link = DataRepository.externalDocumentURL(path), let host = link.host {
                             linkCard(link, host: host)
@@ -30,18 +30,16 @@ struct PhoneDocumentDetail: View {
                         }
                     } else {
                         Text("No attachment").foregroundStyle(PhoneBentoStyle.secondaryInk)
+                            .padding(PhoneBentoSpacing.panelInset)
                     }
                 }
                 section("Document info") {
-                    let layout = typeSize.isAccessibilitySize
-                        ? AnyLayout(VStackLayout(spacing: PhoneBentoSpacing.item))
-                        : AnyLayout(HStackLayout(alignment: .top, spacing: PhoneBentoSpacing.item))
-                    layout {
-                        tile("Category", value: CompanyDocument.normalizeType(doc.type))
-                        tile("Upload date", value: doc.uploadDate.flatMap { SearchText.date($0)?.formatted(date: .abbreviated, time: .omitted) } ?? doc.uploadDate ?? "")
-                    }
+                    infoRow("Category", value: CompanyDocument.normalizeType(doc.type))
+                    Divider()
+                    infoRow("Upload date", value: doc.uploadDate.flatMap { SearchText.date($0)?.formatted(date: .abbreviated, time: .omitted) } ?? doc.uploadDate ?? "")
                     if let expiry = doc.expiresAt {
-                        tile("Expiration date", value: expiry.formatted(date: .abbreviated, time: .omitted))
+                        Divider()
+                        infoRow("Expiration date", value: expiry.formatted(date: .abbreviated, time: .omitted))
                     }
                 }
                 if let notes = doc.notes, !notes.isEmpty {
@@ -53,35 +51,40 @@ struct PhoneDocumentDetail: View {
             .padding(.bottom, 104)
         }
         .scrollIndicators(.hidden)
-        .background(PhoneBentoStyle.canvas)
+        .background { PhoneReportLightLeak().ignoresSafeArea() }
         .foregroundStyle(.white)
         .accessibilityAction(.escape) { dismiss() }
     }
 
-    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    private func section<Content: View>(_ title: String, inset: CGFloat = PhoneBentoSpacing.panelInset, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
             Text(title).phoneSectionHeading()
-            VStack(alignment: .leading, spacing: PhoneBentoSpacing.item, content: content)
+            VStack(alignment: .leading, spacing: 0, content: content)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(PhoneBentoSpacing.panelInset)
-                .background(PhoneBentoStyle.panel, in: RoundedRectangle(cornerRadius: PhoneBentoStyle.panelRadius))
+                .padding(inset)
+                .clipShape(RoundedRectangle(cornerRadius: PhoneBentoStyle.panelRadius))
+                .background { PhoneReportSectionGlass() }
         }
     }
 
-    private func tile(_ label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+    private func infoRow(_ label: String, value: String) -> some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: PhoneBentoSpacing.label))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: PhoneBentoSpacing.item))
+        return layout {
             Text(label).font(PhoneBentoStyle.rowSubtitle).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            if !typeSize.isAccessibilitySize { Spacer() }
             Text(value.isEmpty ? "—" : value).font(PhoneBentoStyle.rowTitle)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(PhoneBentoSpacing.tileInset)
-        .background(PhoneBentoStyle.tile, in: RoundedRectangle(cornerRadius: 12))
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
+    @ViewBuilder
     private func linkCard(_ link: URL, host: String) -> some View {
         let providers = ["drive.google.com": "Google Drive", "docs.google.com": "Google Docs",
                          "www.dropbox.com": "Dropbox", "onedrive.live.com": "OneDrive", "1drv.ms": "OneDrive"]
-        return Button(action: onOpen) {
+        Button(action: onOpen) {
             HStack(spacing: PhoneBentoSpacing.item) {
                 Image(systemName: "link").foregroundStyle(PhoneBentoStyle.secondaryInk)
                     .frame(width: 44, height: 44)
@@ -95,22 +98,47 @@ struct PhoneDocumentDetail: View {
                 Spacer(minLength: 0)
                 VaultOpenLabel(title: "Open link")
             }
+            .padding(PhoneBentoSpacing.panelInset)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("vault.detail.openLink")
         .contextMenu { ShareLink(item: link) { Label("Share link", systemImage: "square.and.arrow.up") } }
+        Divider()
+        VaultShareRow(url: link, isFile: false)
+    }
+}
+
+// iPhone Vault attachment controls share the original file or the saved URL.
+private struct VaultShareRow: View {
+    let url: URL
+    let isFile: Bool
+
+    var body: some View {
+        ShareLink(item: url) {
+            Label(isFile ? "Share file" : "Share link", systemImage: "square.and.arrow.up")
+                .font(.subheadline)
+                .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(isFile ? "vault.detail.shareFile" : "vault.detail.shareLink")
     }
 }
 
 private struct VaultOpenLabel: View {
     let title: String
     var body: some View {
-        HStack(spacing: 5) {
-            Text(title).font(.subheadline.weight(.semibold))
+        HStack(spacing: PhoneBentoSpacing.label) {
+            Text(title)
             Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
-                .foregroundStyle(PhoneBentoStyle.secondaryInk)
         }
+        .font(.subheadline.weight(.semibold))
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(PhoneBentoStyle.activeReportTile, in: RoundedRectangle(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(PhoneBentoStyle.selectedReportOutline) }
     }
 }
 
@@ -130,13 +158,34 @@ private struct PhoneVaultFile: View {
     private var isPDF: Bool { file?.pageCount != nil || (filename as NSString).pathExtension.lowercased() == "pdf" }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            openAttachment
+            if let file {
+                Divider()
+                VaultShareRow(url: file.url, isFile: true)
+            }
+        }
+        .sheet(isPresented: $showViewer) { if let file { DocumentViewerView(url: file.url) } }
+        .quickLookPreview($quickLookURL)
+        .task(id: path) {
+            do {
+                let result = try await VaultPreviewFile.load(path: path, title: documentName)
+                try Task.checkCancellation()
+                file = result
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
+    }
+
+    private var openAttachment: some View {
         Button {
             guard let file else { onOpenOriginal(); return }
             if !isPDF, file.image == nil, QLPreviewController.canPreview(file.url as NSURL) {
                 quickLookURL = file.url
             } else { showViewer = true }
         } label: {
-            VStack(alignment: .leading, spacing: PhoneBentoSpacing.panelInset) {
+            VStack(alignment: .leading, spacing: 0) {
                 GeometryReader { proxy in
                     if let image = file?.image {
                         Image(uiImage: image).resizable().scaledToFill()
@@ -150,8 +199,7 @@ private struct PhoneVaultFile: View {
                         }
                     }
                 }
-                .frame(height: 176)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .frame(height: 206)
                 HStack {
                     VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
                         Text(filename).font(PhoneBentoStyle.rowTitle).lineLimit(2).truncationMode(.middle)
@@ -163,6 +211,7 @@ private struct PhoneVaultFile: View {
                     Spacer(minLength: 4)
                     VaultOpenLabel(title: isPDF ? "Open PDF" : "Open file")
                 }
+                .padding(PhoneBentoSpacing.panelInset)
             }
             .contentShape(Rectangle())
         }
@@ -170,17 +219,6 @@ private struct PhoneVaultFile: View {
         .accessibilityIdentifier("vault.detail.openFile")
         .contextMenu {
             if let file { ShareLink(item: file.url) { Label("Share file", systemImage: "square.and.arrow.up") } }
-        }
-        .sheet(isPresented: $showViewer) { if let file { DocumentViewerView(url: file.url) } }
-        .quickLookPreview($quickLookURL)
-        .task(id: path) {
-            do {
-                let result = try await VaultPreviewFile.load(path: path, title: documentName)
-                try Task.checkCancellation()
-                file = result
-            } catch {
-                if !Task.isCancelled { failed = true }
-            }
         }
     }
 }

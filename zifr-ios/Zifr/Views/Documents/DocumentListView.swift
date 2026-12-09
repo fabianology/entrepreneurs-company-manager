@@ -1257,6 +1257,9 @@ struct EditDocumentSheet: View {
     @Environment(AuthViewModel.self) private var authVM
     @Environment(AccessController.self) private var accessController
     @Environment(\.dismiss) private var dismiss
+    @Environment(MiloomDuoLayoutState.self) private var layout
+    private var phoneEditor: Bool { !isNew && layout.isStandardIPhone }
+
     @State private var showDelete = false
     @State private var showRemoveFileConfirmation = false
     @State private var showShareSheet = false
@@ -1264,7 +1267,7 @@ struct EditDocumentSheet: View {
     @State private var isSaving = false
     @State private var saveError: String?
     @State private var showSaveError = false
-    
+
     @State private var selectedPhotoItem: PhotosPickerItem? = nil
     @State private var showFileImporter = false
     @State private var isUploading = false
@@ -1286,9 +1289,9 @@ struct EditDocumentSheet: View {
         guard let first = url.split(separator: "/").first else { return false }
         return UUID(uuidString: String(first)) != nil
     }
-    
+
     @State private var inputMode: Int = 0 // 0 = File, 1 = Link
-    
+
     private var uploadDateBinding: Binding<Date> {
         Binding {
             let df = DateFormatter()
@@ -1301,7 +1304,7 @@ struct EditDocumentSheet: View {
             doc.uploadDate = df.string(from: newDate)
         }
     }
-    
+
     private var isViewer: Bool {
         !AppViewModel.resourceAllowsEdit(
             appState.resourceShares, actorID: appState.portfolioUserID,
@@ -1318,12 +1321,12 @@ struct EditDocumentSheet: View {
             isOwnerPrivate: doc.visibility == "owner_private"
         )
     }
-    
+
     struct Snapshot: Equatable {
         var name, type, url, uploadDate, notes: String
         var expiresAt: Date?
     }
-    
+
     @State private var snapshot: Snapshot?
 
     private var currentSnapshot: Snapshot {
@@ -1335,259 +1338,339 @@ struct EditDocumentSheet: View {
         return snap != currentSnapshot
     }
 
+    private var phoneInfo: some View {
+        PhoneReviewPanel(title: Text("Document details")) {
+            PhoneReviewField("Document name") {
+                TextField("Document name", text: $doc.name)
+            }
+            PhoneReviewField("Document type") {
+                Picker("Document type", selection: $doc.type) {
+                    ForEach(CompanyDocument.types(for: companyStructure), id: \.self) { Text($0).tag($0) }
+                }.pickerStyle(.menu).tint(.white)
+            }
+            PhoneReviewField {
+                DatePicker("Upload date", selection: uploadDateBinding, displayedComponents: .date)
+            }
+            Toggle("Expiration or renewal", isOn: expirationEnabled)
+                .font(PhoneBentoStyle.rowTitle).tint(.zifrBG)
+            if doc.expiresAt != nil {
+                PhoneReviewField {
+                    DatePicker("Expiration date", selection: expirationDate, displayedComponents: .date)
+                }
+            }
+        }
+    }
+
+    private var expirationEnabled: Binding<Bool> {
+        Binding(get: { doc.expiresAt != nil }, set: { enabled in
+            doc.expiresAt = enabled ? (doc.expiresAt ?? Calendar.current.date(byAdding: .year, value: 1, to: Date())) : nil
+        })
+    }
+
+    private var expirationDate: Binding<Date> {
+        Binding(get: { doc.expiresAt ?? Date() }, set: { doc.expiresAt = $0 })
+    }
+
+    private var notesEditor: some View {
+        TextEditor(text: Binding(get: { doc.notes ?? "" }, set: { doc.notes = $0 }))
+            .foregroundStyle(.white).scrollContentBackground(.hidden)
+            .accessibilityLabel("Notes")
+    }
+
+    @ViewBuilder
+    private func section<Content: View>(_ title: LocalizedStringKey, legacy: String, icon: String,
+                                        @ViewBuilder content: @escaping () -> Content) -> some View {
+        if phoneEditor { PhoneReviewPanel(title: Text(title), content: content) }
+        else { ZifrSheetCard(title: legacy, icon: icon, content: content) }
+    }
+
+    private var legacyInfo: some View {
+        ZifrSheetCard(title: "Document Info", icon: "doc.text.fill") {
+            VStack(spacing: 14) {
+                ZifrField(label: "Document Name", placeholder: "Articles of Incorporation", text: Binding(get: { doc.name }, set: { doc.name = $0 }))
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Document Type").zifrLabel()
+                    HStack {
+                        Picker("Type", selection: Binding(get: { doc.type }, set: { doc.type = $0 })) {
+                            ForEach(CompanyDocument.types(for: companyStructure), id: \.self) { Text($0).tag($0) }
+                        }
+                        .pickerStyle(.menu)
+                        .tint(.white)
+                        Spacer()
+                    }
+                    .cifrField()
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Upload Date").zifrLabel()
+                    HStack {
+                        DatePicker("Upload Date", selection: uploadDateBinding, displayedComponents: .date)
+                            .labelsHidden()
+                            .colorScheme(.dark)
+                            .tint(.zifrBlue)
+                        Spacer()
+                    }
+                    .cifrField()
+                }
+
+                Toggle("EXPIRATION OR RENEWAL", isOn: expirationEnabled)
+                    .font(.system(size: 11, weight: .bold))
+                    .tint(Color.zifrGold)
+
+                if doc.expiresAt != nil {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Expiration Date").zifrLabel()
+                        DatePicker(
+                            "Expiration Date",
+                            selection: expirationDate,
+                            displayedComponents: .date
+                        )
+                        .labelsHidden()
+                        .tint(.zifrBlue)
+                        .cifrField()
+                    }
+                }
+            }
+        }
+    }
+
+    private var attachmentSection: some View {
+        section("File or link", legacy: "File & Storage", icon: "folder.fill") {
+            VStack(spacing: 14) {
+                Group {
+                    if phoneEditor {
+                        PhoneReportPillPicker(options: [0, 1], selection: $inputMode) {
+                            $0 == 0 ? Text("Local file") : Text("External link")
+                        }
+                    } else {
+                        Picker("Source", selection: $inputMode) {
+                            Text("Local File").tag(0)
+                            Text("External Link").tag(1)
+                        }.pickerStyle(.segmented)
+                    }
+                }
+                .disabled(cannotReplaceStoredFile)
+
+                if inputMode == 0 {
+                    VStack(spacing: 12) {
+                        if !canManageSharedFile {
+                            Label(
+                                canUploadSharedFile
+                                    ? "You can replace this file. The replacement is saved immediately."
+                                    : "The owner manages this document's file. You can still edit its details.",
+                                systemImage: canUploadSharedFile ? "doc.badge.arrow.up" : "lock.shield"
+                            )
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        if let url = doc.url, !url.isEmpty,
+                           !url.hasPrefix("http") || url.contains("/CompanyDocuments/") {
+                            HStack {
+                                Image(systemName: "doc.circle.fill")
+                                    .font(.system(size: 22))
+                                    .foregroundStyle(Color(hex: "#C1AA78"))
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Local File / Scan")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(.white)
+                                    Text(url)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(Color.white.opacity(0.5))
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+
+                                Button(role: .destructive) {
+                                    showRemoveFileConfirmation = true
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(phoneEditor ? PhoneBentoStyle.red : Color.red)
+                                        .font(.system(size: 16))
+                                }
+                                .accessibilityLabel("Remove document file")
+                                .disabled(!canUploadFile || isUploading)
+                                .confirmationDialog(
+                                    "Remove this file?",
+                                    isPresented: $showRemoveFileConfirmation,
+                                    titleVisibility: .visible
+                                ) {
+                                    Button("Remove File", role: .destructive) {
+                                        guard doc.url == url else { return }
+                                        if canManageSharedFile {
+                                            doc.url = nil
+                                        } else {
+                                            isUploading = true
+                                            uploadError = nil
+                                            Task {
+                                                do {
+                                                    try await DataRepository.shared.clearSharedDocumentFile(
+                                                        doc.id, expectedURL: url
+                                                    )
+                                                    await MainActor.run {
+                                                        doc.url = nil
+                                                        snapshot?.url = ""
+                                                        if let index = appState.documents.firstIndex(
+                                                            where: { $0.id == doc.id }
+                                                        ) {
+                                                            appState.documents[index].url = nil
+                                                        }
+                                                        isUploading = false
+                                                    }
+                                                } catch {
+                                                    await MainActor.run {
+                                                        uploadError = DocumentFileFailure.message(for: error)
+                                                        isUploading = false
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Button("Cancel", role: .cancel) {}
+                                } message: {
+                                    Text(canManageSharedFile
+                                         ? "The file will be detached when you save this document."
+                                         : "The file will be detached now. A stored file may take a short time to finish deleting.")
+                                }
+                            }
+                            .padding(12)
+                            .background(Color.white.opacity(0.05))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+
+                        HStack(spacing: 12) {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                if canUploadSharedFile || accessController.request(
+                                    .documentUpload,
+                                    source: "document_file_upload",
+                                    appState: appState,
+                                    userId: authVM.currentUser?.id
+                                ) {
+                                    showFileImporter = true
+                                } else {
+                                    showPremiumUpgrade = true
+                                }
+                            } label: {
+                                HStack {
+                                    Spacer()
+                                    Image(systemName: "folder.badge.plus")
+                                    Text("Choose File")
+                                    Spacer()
+                                }
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.vertical, 12)
+                                .background(phoneEditor ? PhoneBentoStyle.activeReportTile : Color.white.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canUploadFile)
+
+                            PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                                HStack {
+                                    Spacer()
+                                    Image(systemName: "photo.badge.plus")
+                                    Text("Choose Photo")
+                                    Spacer()
+                                }
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.vertical, 12)
+                                .background(phoneEditor ? PhoneBentoStyle.activeReportTile : Color.white.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                            }
+                            .disabled(!canUploadFile)
+                        }
+
+                        if isUploading {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .tint(.zifrBlue)
+                                Text("Updating document...")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Color.white.opacity(0.6))
+                            }
+                            .padding(.top, 4)
+                        }
+
+                        if let err = uploadError {
+                            Text(err)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(phoneEditor ? PhoneBentoStyle.red : Color.red)
+                                .padding(.top, 4)
+                        }
+                    }
+                } else {
+                    Group {
+                        if phoneEditor {
+                            PhoneReviewField("Saved link") {
+                                TextField("https://example.com", text: Binding(get: { doc.url ?? "" }, set: { doc.url = $0 }))
+                                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                                    .accessibilityLabel("Saved link")
+                            }
+                        } else {
+                            ZifrField(label: "URL / Link", placeholder: "https://drive.google.com/...", text: Binding(get: { doc.url ?? "" }, set: { doc.url = $0 }), keyboardType: .URL)
+                        }
+                    }
+                    .disabled(cannotReplaceStoredFile)
+                }
+            }
+        }
+    }
+
+    private func saveDocument() {
+        guard !isSaving else { return }
+        let draft = doc
+        isSaving = true
+        Task { @MainActor in
+            defer { isSaving = false }
+            do {
+                try await vm.saveDocumentConfirmed(draft, appState: appState)
+                dismiss()
+            } catch {
+                saveError = ResourceSaveFailure.message(for: error, resource: "document")
+                showSaveError = true
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
-                Color(hex: "#171717").ignoresSafeArea()
-                
+                if phoneEditor { PhoneReportLightLeak().ignoresSafeArea() }
+                else { Color(hex: "#171717").ignoresSafeArea() }
+
                 ScrollView {
-                    VStack(spacing: 16) {
+                    VStack(spacing: phoneEditor ? PhoneBentoSpacing.section : 16) {
                         SharedItemOverrideBanner(resourceId: doc.id, defaultCompanyId: doc.companyId)
-                        
+
                         Group {
-                            // 1. Document Info Card
-                            ZifrSheetCard(title: "Document Info", icon: "doc.text.fill") {
-                                VStack(spacing: 14) {
-                                    ZifrField(label: "Document Name", placeholder: "Articles of Incorporation", text: Binding(get: { doc.name }, set: { doc.name = $0 }))
-                                    
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Text("Document Type").zifrLabel()
-                                        HStack {
-                                            Picker("Type", selection: Binding(get: { doc.type }, set: { doc.type = $0 })) {
-                                                ForEach(CompanyDocument.types(for: companyStructure), id: \.self) { Text($0).tag($0) }
-                                            }
-                                            .pickerStyle(.menu)
-                                            .tint(.white)
-                                            Spacer()
-                                        }
-                                        .cifrField()
-                                    }
-                                    
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Text("Upload Date").zifrLabel()
-                                        HStack {
-                                            DatePicker("Upload Date", selection: uploadDateBinding, displayedComponents: .date)
-                                                .labelsHidden()
-                                                .colorScheme(.dark)
-                                                .tint(.zifrBlue)
-                                            Spacer()
-                                        }
-                                        .cifrField()
-                                    }
+                            if phoneEditor { phoneInfo } else { legacyInfo }
 
-                                    Toggle("EXPIRATION OR RENEWAL", isOn: Binding(
-                                        get: { doc.expiresAt != nil },
-                                        set: { enabled in
-                                            doc.expiresAt = enabled
-                                                ? (doc.expiresAt ?? Calendar.current.date(byAdding: .year, value: 1, to: Date()))
-                                                : nil
-                                        }
-                                    ))
-                                    .font(.system(size: 11, weight: .bold))
-                                    .tint(Color.zifrGold)
+                            attachmentSection
 
-                                    if doc.expiresAt != nil {
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            Text("Expiration Date").zifrLabel()
-                                            DatePicker(
-                                                "Expiration Date",
-                                                selection: Binding(
-                                                    get: { doc.expiresAt ?? Date() },
-                                                    set: { doc.expiresAt = $0 }
-                                                ),
-                                                displayedComponents: .date
-                                            )
-                                            .labelsHidden()
-                                            .tint(.zifrBlue)
-                                            .cifrField()
-                                        }
+                            section("Notes", legacy: "Notes", icon: "note.text") {
+                                if phoneEditor {
+                                    PhoneReviewField {
+                                        notesEditor.frame(minHeight: 80)
                                     }
+                                } else {
+                                    notesEditor.font(.system(size: 13))
+                                        .frame(minHeight: 80)
+                                        .padding(12).background(Color.white.opacity(0.05))
+                                        .clipShape(RoundedRectangle(cornerRadius: 12))
                                 }
                             }
-                            
-                            // 2. File & Storage Card
-                            ZifrSheetCard(title: "File & Storage", icon: "folder.fill") {
-                                VStack(spacing: 14) {
-                                    Picker("Source", selection: $inputMode) {
-                                        Text("Local File").tag(0)
-                                        Text("External Link").tag(1)
-                                    }
-                                    .pickerStyle(.segmented)
-                                    .disabled(cannotReplaceStoredFile)
-                                    
-                                    if inputMode == 0 {
-                                        VStack(spacing: 12) {
-                                            if !canManageSharedFile {
-                                                Label(
-                                                    canUploadSharedFile
-                                                        ? "You can replace this file. The replacement is saved immediately."
-                                                        : "The owner manages this document's file. You can still edit its details.",
-                                                    systemImage: canUploadSharedFile ? "doc.badge.arrow.up" : "lock.shield"
-                                                )
-                                                    .font(.footnote)
-                                                    .foregroundStyle(.secondary)
-                                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                            }
-                                            if let url = doc.url, !url.isEmpty,
-                                               !url.hasPrefix("http") || url.contains("/CompanyDocuments/") {
-                                                HStack {
-                                                    Image(systemName: "doc.circle.fill")
-                                                        .font(.system(size: 22))
-                                                        .foregroundStyle(Color(hex: "#C1AA78"))
-                                                    
-                                                    VStack(alignment: .leading, spacing: 2) {
-                                                        Text("Local File / Scan")
-                                                            .font(.system(size: 13, weight: .bold))
-                                                            .foregroundStyle(.white)
-                                                        Text(url)
-                                                            .font(.system(size: 10))
-                                                            .foregroundStyle(Color.white.opacity(0.5))
-                                                            .lineLimit(1)
-                                                    }
-                                                    Spacer()
-                                                    
-                                                    Button(role: .destructive) {
-                                                        showRemoveFileConfirmation = true
-                                                    } label: {
-                                                        Image(systemName: "xmark.circle.fill")
-                                                            .foregroundStyle(.red)
-                                                            .font(.system(size: 16))
-                                                    }
-                                                    .accessibilityLabel("Remove document file")
-                                                    .disabled(!canUploadFile || isUploading)
-                                                    .confirmationDialog(
-                                                        "Remove this file?",
-                                                        isPresented: $showRemoveFileConfirmation,
-                                                        titleVisibility: .visible
-                                                    ) {
-                                                        Button("Remove File", role: .destructive) {
-                                                            guard doc.url == url else { return }
-                                                            if canManageSharedFile {
-                                                                doc.url = nil
-                                                            } else {
-                                                                isUploading = true
-                                                                uploadError = nil
-                                                                Task {
-                                                                    do {
-                                                                        try await DataRepository.shared.clearSharedDocumentFile(
-                                                                            doc.id, expectedURL: url
-                                                                        )
-                                                                        await MainActor.run {
-                                                                            doc.url = nil
-                                                                            snapshot?.url = ""
-                                                                            if let index = appState.documents.firstIndex(
-                                                                                where: { $0.id == doc.id }
-                                                                            ) {
-                                                                                appState.documents[index].url = nil
-                                                                            }
-                                                                            isUploading = false
-                                                                        }
-                                                                    } catch {
-                                                                        await MainActor.run {
-                                                                            uploadError = DocumentFileFailure.message(for: error)
-                                                                            isUploading = false
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                        Button("Cancel", role: .cancel) {}
-                                                    } message: {
-                                                        Text(canManageSharedFile
-                                                             ? "The file will be detached when you save this document."
-                                                             : "The file will be detached now. A stored file may take a short time to finish deleting.")
-                                                    }
-                                                }
-                                                .padding(12)
-                                                .background(Color.white.opacity(0.05))
-                                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                                            }
-                                            
-                                            HStack(spacing: 12) {
-                                                Button {
-                                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                                    if canUploadSharedFile || accessController.request(
-                                                        .documentUpload,
-                                                        source: "document_file_upload",
-                                                        appState: appState,
-                                                        userId: authVM.currentUser?.id
-                                                    ) {
-                                                        showFileImporter = true
-                                                    } else {
-                                                        showPremiumUpgrade = true
-                                                    }
-                                                } label: {
-                                                    HStack {
-                                                        Spacer()
-                                                        Image(systemName: "folder.badge.plus")
-                                                        Text("Choose File")
-                                                        Spacer()
-                                                    }
-                                                    .font(.system(size: 13, weight: .bold))
-                                                    .foregroundStyle(.white)
-                                                    .padding(.vertical, 12)
-                                                    .background(Color.white.opacity(0.08))
-                                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                                                }
-                                                .buttonStyle(.plain)
-                                                .disabled(!canUploadFile)
-                                                
-                                                PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                                                    HStack {
-                                                        Spacer()
-                                                        Image(systemName: "photo.badge.plus")
-                                                        Text("Choose Photo")
-                                                        Spacer()
-                                                    }
-                                                    .font(.system(size: 13, weight: .bold))
-                                                    .foregroundStyle(.white)
-                                                    .padding(.vertical, 12)
-                                                    .background(Color.white.opacity(0.08))
-                                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                                                }
-                                                .disabled(!canUploadFile)
-                                            }
-                                            
-                                            if isUploading {
-                                                HStack(spacing: 8) {
-                                                    ProgressView()
-                                                        .tint(.zifrBlue)
-                                                    Text("Updating document...")
-                                                        .font(.system(size: 12))
-                                                        .foregroundStyle(Color.white.opacity(0.6))
-                                                }
-                                                .padding(.top, 4)
-                                            }
-                                            
-                                            if let err = uploadError {
-                                                Text(err)
-                                                    .font(.system(size: 11, weight: .medium))
-                                                    .foregroundStyle(.red)
-                                                    .padding(.top, 4)
-                                            }
-                                        }
-                                    } else {
-                                        ZifrField(label: "URL / Link", placeholder: "https://drive.google.com/...", text: Binding(get: { doc.url ?? "" }, set: { doc.url = $0 }), keyboardType: .URL)
-                                            .disabled(cannotReplaceStoredFile)
-                                    }
-                                }
-                            }
-                            
-                            // 3. Notes Card
-                            ZifrSheetCard(title: "Notes", icon: "note.text") {
-                                TextEditor(text: Binding(get: { doc.notes ?? "" }, set: { doc.notes = $0 }))
-                                    .font(.system(size: 13)).foregroundStyle(.white)
-                                    .scrollContentBackground(.hidden).frame(minHeight: 80)
-                                    .padding(12).background(Color.white.opacity(0.05))
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                            }
 
-                            ResourceConnectionsSection(reference: ResourceReference(kind: .document, resourceId: doc.id))
-                            
+                            ResourceConnectionsSection(reference: ResourceReference(kind: .document, resourceId: doc.id), phoneLoanStyle: phoneEditor)
+
                             // MARK: – Actions
                             if !isNew {
                                 if canManageSharing || (canManageSharedFile && doc.visibility == "owner_private") {
-                                    ZifrSheetCard(title: "ACTIONS", icon: "slider.horizontal.3") {
+                                    section("Actions", legacy: "ACTIONS", icon: "slider.horizontal.3") {
                                         VStack(spacing: 12) {
                                             if canManageSharedFile, doc.visibility == "owner_private", let review = appState.businessExpenseReviews.first(where: { $0.documents.contains { $0.id == doc.id } }) {
                                                 Button("Open business expense review") { linkedBusinessReview = review }
@@ -1629,9 +1712,9 @@ struct EditDocumentSheet: View {
                                         Spacer()
                                     }
                                     .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(.red)
+                                    .foregroundStyle(phoneEditor ? Color.white : .red)
                                     .padding(.vertical, 14)
-                                    .background(Color.white.opacity(0.05))
+                                    .background(phoneEditor ? PhoneBentoStyle.red : Color.white.opacity(0.05))
                                     .clipShape(RoundedRectangle(cornerRadius: 12))
                                 }
                                 .buttonStyle(.plain)
@@ -1652,14 +1735,16 @@ struct EditDocumentSheet: View {
                         }
                         .disabled(isViewer || isSaving)
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 16)
+                    .padding(.horizontal, phoneEditor ? PhoneCommandCenterContentWidth.sideInset : 20)
+                    .padding(.top, phoneEditor ? PhoneBentoSpacing.section : 16)
                     .padding(.bottom, 40)
                 }
+                .scrollIndicators(phoneEditor ? .hidden : .automatic)
             }
             .navigationTitle(isNew ? "New Document" : "Edit Document")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
+                if phoneEditor, snapshot != nil { return }
                 snapshot = currentSnapshot
                 if !isNew && !canManageSharedFile {
                     Task {
@@ -1667,12 +1752,13 @@ struct EditDocumentSheet: View {
                             .canUploadSharedDocumentFile(doc.id)
                     }
                 }
-                
+
                 if (doc.uploadDate ?? "").isEmpty {
                     let df = DateFormatter()
                     df.dateFormat = "MMM d, yyyy"
                     doc.uploadDate = df.string(from: Date())
                 }
+                if phoneEditor { snapshot = currentSnapshot }
                 if let url = doc.url, url.hasPrefix("http"),
                    !url.contains("/CompanyDocuments/") {
                     inputMode = 1
@@ -1692,7 +1778,7 @@ struct EditDocumentSheet: View {
                 }
                 isUploading = true
                 uploadError = nil
-                
+
                 Task {
                     do {
                         if let data = try? await item.loadTransferable(type: Data.self) {
@@ -1707,7 +1793,7 @@ struct EditDocumentSheet: View {
                                 ownerUserID: doc.userId, documentID: isNew ? nil : doc.id,
                                 expectedURL: oldURL.isEmpty ? nil : oldURL
                             )
-                            
+
                             await MainActor.run {
                                 doc.url = uploadUrl
                                 if !canManageSharedFile {
@@ -1746,21 +1832,21 @@ struct EditDocumentSheet: View {
                     guard let url = urls.first else { return }
                     isUploading = true
                     uploadError = nil
-                    
+
                     Task {
                         do {
                             guard url.startAccessingSecurityScopedResource() else {
                                 throw NSError(domain: "App", code: -2, userInfo: [NSLocalizedDescriptionKey: "Permission denied for this file."])
                             }
                             defer { url.stopAccessingSecurityScopedResource() }
-                            
+
                             let data = try Data(contentsOf: url)
                             let maxSize = 25 * 1024 * 1024 // 25 MB
                             guard data.count <= maxSize else {
                                 throw NSError(domain: "App", code: -3, userInfo: [NSLocalizedDescriptionKey: "File is too large (\(data.count / 1_048_576) MB). Maximum size is 25 MB."])
                             }
                             let fileName = url.lastPathComponent
-                            
+
                             let uti = url.pathExtension.lowercased()
                             let contentType: String
                             switch uti {
@@ -1777,14 +1863,14 @@ struct EditDocumentSheet: View {
                             case "csv": contentType = "text/csv"
                             default: contentType = "application/octet-stream"
                             }
-                            
+
                             let oldURL = snapshot?.url ?? ""
                             let uploadUrl = try await DataRepository.shared.uploadDocumentFile(
                                 fileData: data, fileName: fileName, contentType: contentType,
                                 ownerUserID: doc.userId, documentID: isNew ? nil : doc.id,
                                 expectedURL: oldURL.isEmpty ? nil : oldURL
                             )
-                            
+
                             await MainActor.run {
                                 doc.url = uploadUrl
                                 if !canManageSharedFile {
@@ -1813,10 +1899,10 @@ struct EditDocumentSheet: View {
                 ToolbarItem(placement: .principal) {
                     Text(isNew ? "New Document" : "Edit Document")
                         .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(Color(hex: "#C1AA78"))
+                        .foregroundStyle(phoneEditor ? Color.white : Color(hex: "#C1AA78"))
                 }
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { 
+                    Button("Cancel") {
                         if isNew {
                             // Only delete if it was already saved (e.g. scan flow saves before opening sheet)
                             if appState.documents.contains(where: { $0.id == doc.id }) {
@@ -1830,7 +1916,7 @@ struct EditDocumentSheet: View {
                             doc.notes = snap.notes
                             doc.expiresAt = snap.expiresAt
                         }
-                        dismiss() 
+                        dismiss()
                     }
                     .foregroundStyle(Color.white.opacity(0.5))
                     .disabled(isSaving || isUploading)
@@ -1838,24 +1924,21 @@ struct EditDocumentSheet: View {
 
                 ToolbarItem(placement: .confirmationAction) {
                     if !isViewer {
-                        Button(isSaving ? "Saving…" : "Save") {
-                            guard !isSaving else { return }
-                            let draft = doc
-                            isSaving = true
-                            Task { @MainActor in
-                                defer { isSaving = false }
-                                do {
-                                    try await vm.saveDocumentConfirmed(draft, appState: appState)
-                                    dismiss()
-                                } catch {
-                                    saveError = ResourceSaveFailure.message(for: error, resource: "document")
-                                    showSaveError = true
-                                }
+                        if phoneEditor {
+                            Button(action: saveDocument) {
+                                Text(isSaving ? "Saving…" : "Save")
+                                    .font(PhoneBentoStyle.rowTitle).foregroundStyle(.white)
+                                    .padding(.horizontal, 14).padding(.vertical, 8)
+                                    .background(isDirty ? Color.zifrBG : Color.white.opacity(0.10), in: Capsule())
                             }
+                            .buttonStyle(.plain)
+                            .disabled(!isDirty || isUploading || isSaving)
+                        } else {
+                            Button(isSaving ? "Saving…" : "Save", action: saveDocument)
+                                .font(.system(size: 15, weight: .black))
+                                .foregroundStyle(isDirty ? Color.green : .white)
+                                .disabled(isUploading || isSaving)
                         }
-                            .font(.system(size: 15, weight: .black))
-                            .foregroundStyle(isDirty ? Color.green : .white)
-                            .disabled(isUploading || isSaving)
                     }
                 }
             }

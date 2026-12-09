@@ -2070,6 +2070,7 @@ private struct VaultActionAppearance: ViewModifier {
 
 struct ActiveSessionsSheet: View {
     @Environment(AuthViewModel.self) private var authVM
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var sessionToRevoke: ActiveSession?
@@ -2086,6 +2087,114 @@ struct ActiveSessionsSheet: View {
     }
 
     var body: some View {
+        Group {
+            if layout.isStandardIPhone { phoneSheet } else { legacySheet }
+        }
+        .task {
+            await authVM.fetchActiveSessions()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, !authVM.activeSessions.isEmpty else { return }
+            Task { await authVM.fetchActiveSessions() }
+        }
+        .alert(item: $sessionToRevoke) { session in
+            let device = parseUserAgent(session.userAgent).name
+            return Alert(
+                title: Text("Revoke \(device)?"),
+                message: Text("This device will no longer be able to refresh its sign-in. Its current access may continue briefly until its security token expires."),
+                primaryButton: .destructive(Text("Revoke")) {
+                    Task { await authVM.revokeSession(id: session.id) }
+                },
+                secondaryButton: .cancel()
+            )
+        }
+        .alert("Sign Out Other Devices?", isPresented: $showingSignOutOtherSessionsConfirmation) {
+            Button("Cancel", role: .cancel) { }
+            Button("Sign Out Other Devices", role: .destructive) {
+                Task { await authVM.signOutOtherSessions() }
+            }
+        } message: {
+            Text("Your current device will stay signed in. Every other device will need to sign in again after its current security token expires.")
+        }
+        .presentationDetents([.fraction(0.86), .large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
+    }
+
+    private var phoneSheet: some View {
+        let sessions = authVM.activeSessions
+        let current = sessions.filter(\.isCurrent)
+        let others = sessions.filter { !$0.isCurrent }
+        return PhoneReviewSheet(title: "Active sessions",
+                                subtitle: "\(sessions.count) signed-in \(sessions.count == 1 ? "device" : "devices")") {
+            Button("Done") { dismiss() }.buttonStyle(PhoneReviewButtonStyle(compact: true))
+        } content: {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                HStack {
+                    Text(current.isEmpty ? "Signed-in devices" : "Current device").phoneSectionHeading()
+                    Spacer()
+                    refreshButton
+                }
+                if sessions.isEmpty {
+                    sessionsContent.background { PhoneReportSectionGlass() }
+                } else if !current.isEmpty {
+                    sessionRows(current).background { PhoneReportSectionGlass() }
+                }
+            }
+            if !others.isEmpty {
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                    Text("Other devices").phoneSectionHeading()
+                    sessionRows(others).background { PhoneReportSectionGlass() }
+                }
+                VStack(spacing: PhoneBentoSpacing.label) {
+                    Button(role: .destructive) {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        showingSignOutOtherSessionsConfirmation = true
+                    } label: {
+                        Text(authVM.isSigningOutOtherSessions ? "Signing out other devices…" : "Sign out other devices")
+                            .font(PhoneBentoStyle.rowTitle)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .foregroundStyle(.white)
+                            .background(PhoneBentoStyle.red, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(authVM.isSigningOutOtherSessions)
+                    .accessibilityHint("Only this iPhone stays signed in")
+                    Text("Only this iPhone stays signed in")
+                        .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+            }
+            if !sessions.isEmpty { sessionFeedback }
+            Text("Revoked devices lose access when their current security token expires.")
+                .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                .padding(.horizontal, PhoneBentoSpacing.panelInset)
+        }
+        .refreshable { await authVM.fetchActiveSessions() }
+    }
+
+    private var refreshButton: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            Task { await authVM.fetchActiveSessions() }
+        } label: {
+            if authVM.isLoadingActiveSessions && !authVM.activeSessions.isEmpty {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(Color.zifrGold)
+            } else {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.zifrGold)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(authVM.isLoadingActiveSessions)
+        .accessibilityLabel("Refresh active sessions")
+    }
+
+    private var legacySheet: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 20) {
@@ -2098,25 +2207,7 @@ struct ActiveSessionsSheet: View {
                         contentBottomPadding: 0,
                         contentSpacing: 0,
                         trailing: {
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                Task { await authVM.fetchActiveSessions() }
-                            } label: {
-                                if authVM.isLoadingActiveSessions && !authVM.activeSessions.isEmpty {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                        .tint(Color.zifrGold)
-                                } else {
-                                    Image(systemName: "arrow.clockwise")
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundStyle(Color.zifrGold)
-                                        .frame(width: 32, height: 32)
-                                        .contentShape(Rectangle())
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(authVM.isLoadingActiveSessions)
-                            .accessibilityLabel("Refresh active sessions")
+                            refreshButton
                         }
                     ) {
                         sessionsContent
@@ -2213,35 +2304,6 @@ struct ActiveSessionsSheet: View {
                 }
             }
         }
-        .task {
-            await authVM.fetchActiveSessions()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            guard phase == .active, !authVM.activeSessions.isEmpty else { return }
-            Task { await authVM.fetchActiveSessions() }
-        }
-        .alert(item: $sessionToRevoke) { session in
-            let device = parseUserAgent(session.userAgent).name
-            return Alert(
-                title: Text("Revoke \(device)?"),
-                message: Text("This device will no longer be able to refresh its sign-in. Its current access may continue briefly until its security token expires."),
-                primaryButton: .destructive(Text("Revoke")) {
-                    Task { await authVM.revokeSession(id: session.id) }
-                },
-                secondaryButton: .cancel()
-            )
-        }
-        .alert("Sign Out Other Devices?", isPresented: $showingSignOutOtherSessionsConfirmation) {
-            Button("Cancel", role: .cancel) { }
-            Button("Sign Out Other Devices", role: .destructive) {
-                Task { await authVM.signOutOtherSessions() }
-            }
-        } message: {
-            Text("Your current device will stay signed in. Every other device will need to sign in again after its current security token expires.")
-        }
-        .presentationDetents([.fraction(0.86), .large])
-        .presentationDragIndicator(.visible)
-        .presentationCornerRadius(24)
     }
 
     @ViewBuilder
@@ -2274,22 +2336,34 @@ struct ActiveSessionsSheet: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 20)
         } else {
-            ForEach(authVM.activeSessions) { session in
+            sessionRows(authVM.activeSessions)
+        }
+        sessionFeedback
+    }
+
+    private func sessionRows(_ sessions: [ActiveSession]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(sessions) { session in
                 SessionRow(
                     session: session,
+                    phoneStyle: layout.isStandardIPhone,
                     isRevoking: authVM.revokingSessionID == session.id,
                     onRevoke: {
                         sessionToRevoke = session
                     }
                 )
 
-                if session.id != authVM.activeSessions.last?.id {
+                if session.id != sessions.last?.id {
                     Divider()
                         .background(Color.white.opacity(0.1))
                         .padding(.leading, 56)
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var sessionFeedback: some View {
 
         if let notice = authVM.activeSessionsNotice {
             Divider().background(Color.white.opacity(0.1)).padding(.leading, 56)
@@ -2354,6 +2428,7 @@ private struct SessionFeedbackRow: View {
 
 struct SessionRow: View {
     let session: ActiveSession
+    var phoneStyle = false
     let isRevoking: Bool
     var onRevoke: (() -> Void)? = nil
 
@@ -2371,16 +2446,10 @@ struct SessionRow: View {
                 .accessibilityHidden(true)
             
             VStack(alignment: .leading, spacing: 4) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        sessionDeviceName
-                        currentDeviceBadge
-                    }
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        sessionDeviceName
-                        currentDeviceBadge
-                    }
+                if phoneStyle {
+                    Text(session.isCurrent ? "This iPhone" : deviceDetails.name).font(.headline)
+                } else {
+                    legacyDeviceHeading
                 }
 
                 Text(sessionLastActiveDescription(session.updatedAt))
@@ -2410,12 +2479,13 @@ struct SessionRow: View {
                             .frame(minWidth: 58)
                     } else {
                         Text("Revoke")
+                            .underline(phoneStyle)
                             .font(.subheadline.weight(.semibold))
                             .frame(minWidth: 58)
                     }
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.red)
+                .foregroundStyle(phoneStyle ? PhoneBentoStyle.secondaryInk : Color.red)
                 .frame(minHeight: 44)
                 .disabled(isRevoking)
                 .accessibilityLabel("Revoke \(deviceDetails.name) session")
@@ -2425,6 +2495,19 @@ struct SessionRow: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
         .background(Color.clear)
+    }
+
+    private var legacyDeviceHeading: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                sessionDeviceName
+                currentDeviceBadge
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                sessionDeviceName
+                currentDeviceBadge
+            }
+        }
     }
 
     private var sessionDeviceName: some View {
@@ -2506,6 +2589,7 @@ func parseUserAgent(_ userAgent: String?) -> (name: String, icon: String) {
 }
 
 struct LinkedAccountRow: View {
+    @Environment(MiloomDuoLayoutState.self) private var layout
     let inst: Institution
     let plaidItem: PlaidItemSummary
     @Bindable var vm: AppViewModel
@@ -2516,28 +2600,178 @@ struct LinkedAccountRow: View {
     @State private var isUnlinking = false
     @State private var unlinkError: String?
 
+    init(inst: Institution, plaidItem: PlaidItemSummary, vm: AppViewModel, appState: AppState,
+         initiallyExpanded: Bool = false, onUnlinked: @escaping (String) -> Void) {
+        self.inst = inst
+        self.plaidItem = plaidItem
+        self.vm = vm
+        self.appState = appState
+        self.onUnlinked = onUnlinked
+        _isExpanded = State(initialValue: initiallyExpanded)
+    }
+
     private var hasConnectionIssue: Bool {
         inst.isDisconnected || plaidItem.status != "active" || plaidItem.errorCode?.isEmpty == false
     }
     
     var body: some View {
+        Group {
+            if layout.isStandardIPhone { phoneSheet } else { legacySheet }
+        }
+        .alert("Unlink Connection?", isPresented: $showingUnlinkAlert) {
+            Button("Cancel", role: .cancel) {}
+            Button("Unlink", role: .destructive) {
+                isUnlinking = true
+                Task {
+                    do {
+                        try await vm.deleteInstitutionConfirmed(inst, appState: appState)
+                        await MainActor.run {
+                            isUnlinking = false
+                            UINotificationFeedbackGenerator().notificationOccurred(.success)
+                            onUnlinked(inst.name)
+                        }
+                    } catch {
+                        await MainActor.run {
+                            isUnlinking = false
+                            unlinkError = error.localizedDescription
+                        }
+                    }
+                }
+            }
+        } message: {
+            Text("This will permanently remove the Plaid connection for \(inst.name) and erase all linked card and bank account data.")
+        }
+        .alert("Could Not Unlink", isPresented: Binding(
+            get: { unlinkError != nil },
+            set: { if !$0 { unlinkError = nil } }
+        )) {
+            Button("OK", role: .cancel) { unlinkError = nil }
+        } message: {
+            Text(unlinkError ?? "The Plaid connection was not removed. Please try again.")
+        }
+    }
+
+    private var phoneSheet: some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.smooth) { isExpanded.toggle() }
+            } label: {
+                HStack(spacing: PhoneBentoSpacing.tileInset) {
+                    bankLogo
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                        Text(inst.name).font(.headline)
+                        Text(appState.companies.first { $0.id == inst.companyId }?.name ?? "Unknown Entity")
+                            .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        HStack(spacing: 6) {
+                            Circle().fill(hasConnectionIssue ? PhoneBentoStyle.red : Color.green)
+                                .frame(width: 7, height: 7)
+                            Text(hasConnectionIssue ? "Connection issue" : "Connected via Plaid")
+                                .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        }
+                    }
+                    Spacer()
+                    DisclosureStateChevron(isExpanded: isExpanded)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            if isExpanded {
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                    if inst.accounts.isEmpty {
+                        Text("No sub-accounts found").font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    }
+                    ForEach(inst.accounts) { account in
+                        if account.id != inst.accounts.first?.id { Divider() }
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(account.name).font(PhoneBentoStyle.rowTitle)
+                                Text([account.type, account.last4.isEmpty ? "" : "•••• \(account.last4)"]
+                                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                                    .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                            }
+                            Spacer()
+                            Text(formatCurrency(account.balance, code: account.currency))
+                                .font(PhoneBentoStyle.rowTitle).monospacedDigit()
+                        }
+                    }
+                }
+                .padding(PhoneBentoSpacing.tileInset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(PhoneBentoStyle.financialTile, in: RoundedRectangle(cornerRadius: 12))
+            }
+            if hasConnectionIssue {
+                Divider()
+                HStack(spacing: PhoneBentoSpacing.item) {
+                    reconnectMessage.frame(maxWidth: .infinity, alignment: .leading)
+                    reconnectButton.frame(maxWidth: 148)
+                }
+            }
+            if isExpanded {
+                Button(role: .destructive) {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    showingUnlinkAlert = true
+                } label: {
+                    Text(isUnlinking ? "Unlinking…" : "Unlink institution")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(PhoneBentoStyle.red)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isUnlinking)
+            }
+        }
+        .padding(PhoneBentoSpacing.panelInset)
+        .background { PhoneReportSectionGlass() }
+    }
+
+    private var reconnectMessage: some View {
+        Text("Reconnect to sync recent bank updates.")
+            .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+    }
+
+    @ViewBuilder
+    private var bankLogo: some View {
+        if let loginUrl = inst.loginUrl, !loginUrl.isEmpty {
+            FaviconImage(website: loginUrl, size: 36)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color(hex: "#1A7077"))
+                    .frame(width: 36, height: 36)
+                Image(systemName: "building.columns.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle(.white)
+            }
+        }
+
+    }
+
+    private var reconnectButton: some View {
+        PlaidLinkButton(
+            companyId: inst.companyId,
+            institutionId: inst.id,
+            buttonText: layout.isStandardIPhone ? "Reconnect" : "Fix",
+            isReconnect: true,
+            phoneRepairStyle: layout.isStandardIPhone,
+            onSuccess: { _, _, _ in
+                var updatedInst = inst
+                updatedInst.isDisconnected = false
+                vm.saveInstitution(updatedInst, appState: appState)
+            }
+        )
+    }
+
+    private var legacySheet: some View {
         VStack(spacing: 0) {
             // Top Header (Tappable to expand)
             HStack(spacing: 16) {
-                if let loginUrl = inst.loginUrl, !loginUrl.isEmpty {
-                    FaviconImage(website: loginUrl, size: 36)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                } else {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Color(hex: "#1A7077"))
-                            .frame(width: 36, height: 36)
-                        Image(systemName: "building.columns.fill")
-                            .font(.system(size: 16))
-                            .foregroundStyle(.white)
-                    }
-                }
-                
+                bankLogo
+
                 VStack(alignment: .leading, spacing: 4) {
                     Text(inst.name)
                         .font(.system(size: 16, weight: .bold))
@@ -2670,17 +2904,7 @@ struct LinkedAccountRow: View {
                     }
                     Spacer()
                     
-                    PlaidLinkButton(
-                        companyId: inst.companyId,
-                        institutionId: inst.id,
-                        buttonText: "Fix",
-                        isReconnect: true,
-                        onSuccess: { _, _, _ in
-                            var updatedInst = inst
-                            updatedInst.isDisconnected = false
-                            vm.saveInstitution(updatedInst, appState: appState)
-                        }
-                    )
+                    reconnectButton
                     .frame(width: 80, height: 32)
                 }
                 .padding(12)
@@ -2710,39 +2934,8 @@ struct LinkedAccountRow: View {
                     lineWidth: 1.5
                 )
         }
-        .alert("Unlink Connection?", isPresented: $showingUnlinkAlert) {
-            Button("Cancel", role: .cancel) {}
-            Button("Unlink", role: .destructive) {
-                isUnlinking = true
-                Task {
-                    do {
-                        try await vm.deleteInstitutionConfirmed(inst, appState: appState)
-                        await MainActor.run {
-                            isUnlinking = false
-                            UINotificationFeedbackGenerator().notificationOccurred(.success)
-                            onUnlinked(inst.name)
-                        }
-                    } catch {
-                        await MainActor.run {
-                            isUnlinking = false
-                            unlinkError = error.localizedDescription
-                        }
-                    }
-                }
-            }
-        } message: {
-            Text("This will permanently remove the Plaid connection for \(inst.name) and erase all linked card and bank account data.")
-        }
-        .alert("Could Not Unlink", isPresented: Binding(
-            get: { unlinkError != nil },
-            set: { if !$0 { unlinkError = nil } }
-        )) {
-            Button("OK", role: .cancel) { unlinkError = nil }
-        } message: {
-            Text(unlinkError ?? "The Plaid connection was not removed. Please try again.")
-        }
     }
-    
+
     private func formatCurrency(_ value: Double, code: String) -> String {
         let formatter = NumberFormatter()
         formatter.numberStyle = .currency
@@ -2755,6 +2948,7 @@ struct LinkedAccountRow: View {
 struct LinkedAccountsSheet: View {
     @Bindable var vm: AppViewModel
     let appState: AppState
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(\.dismiss) private var dismiss
     @State private var unlinkConfirmation: String?
     
@@ -2783,49 +2977,76 @@ struct LinkedAccountsSheet: View {
     }
     
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVStack(spacing: 12) {
-                    if let unlinkConfirmation {
-                        HStack(spacing: 10) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                            Text("\(unlinkConfirmation) was removed from Plaid and deleted from the server.")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.8))
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                        .background(Color.green.opacity(0.1))
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
+        Group {
+            if layout.isStandardIPhone { phoneSheet } else { legacySheet }
+        }
+        .presentationDetents([.fraction(0.86), .large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
+    }
 
-                    if activeInstitutions.isEmpty {
-                        ContentUnavailableView(
-                            "No Linked Accounts",
-                            systemImage: "building.columns",
-                            description: Text("Plaid-linked accounts will appear here.")
+    private var phoneSheet: some View {
+        let count = activeInstitutions.count
+        return PhoneReviewSheet(title: "Linked accounts",
+                                subtitle: "\(count) linked \(count == 1 ? "institution" : "institutions")") {
+            Button("Done") { dismiss() }.buttonStyle(PhoneReviewButtonStyle(compact: true))
+        } content: {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                Text("Institutions").phoneSectionHeading()
+                institutionsContent
+            }
+        }
+    }
+
+    private var institutionsContent: some View {
+        LazyVStack(spacing: 12) {
+            if let unlinkConfirmation {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text("\(unlinkConfirmation) was removed from Plaid and deleted from the server.")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.8))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .background(Color.green.opacity(0.1))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+
+            if activeInstitutions.isEmpty {
+                ContentUnavailableView(
+                    "No Linked Accounts",
+                    systemImage: "building.columns",
+                    description: Text("Plaid-linked accounts will appear here.")
+                )
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 48)
+            } else {
+                ForEach(activeInstitutions) { inst in
+                    if let item = plaidItem(for: inst) {
+                        LinkedAccountRow(
+                            inst: inst,
+                            plaidItem: item,
+                            vm: vm,
+                            appState: appState,
+                            initiallyExpanded: layout.isStandardIPhone && inst.id == activeInstitutions.first?.id,
+                            onUnlinked: { unlinkConfirmation = $0 }
                         )
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 48)
-                    } else {
-                        ForEach(activeInstitutions) { inst in
-                            if let item = plaidItem(for: inst) {
-                                LinkedAccountRow(
-                                    inst: inst,
-                                    plaidItem: item,
-                                    vm: vm,
-                                    appState: appState,
-                                    onUnlinked: { unlinkConfirmation = $0 }
-                                )
-                            }
-                        }
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 16)
-                .padding(.bottom, 40)
+            }
+        }
+    }
+
+    private var legacySheet: some View {
+        NavigationStack {
+            ScrollView {
+                institutionsContent
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
+                    .padding(.bottom, 40)
             }
             .background(Color(hex: "#1C1C1E"))
             .navigationTitle("Linked Accounts")
@@ -2847,9 +3068,6 @@ struct LinkedAccountsSheet: View {
                 }
             }
         }
-        .presentationDetents([.fraction(0.86), .large])
-        .presentationDragIndicator(.visible)
-        .presentationCornerRadius(24)
     }
 }
 

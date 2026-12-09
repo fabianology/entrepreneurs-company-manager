@@ -2,6 +2,7 @@ import SwiftUI
 import Supabase
 
 struct ResetPasswordSheet: View {
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Bindable var authViewModel: AuthViewModel
     
     @State private var newPassword = ""
@@ -11,6 +12,37 @@ struct ResetPasswordSheet: View {
     @State private var showSuccess = false
     
     var body: some View {
+        if layout.isStandardIPhone { phoneSheet } else { legacySheet }
+    }
+
+    private var phoneSheet: some View {
+        PhoneRecoverySheet(
+            icon: showSuccess ? "checkmark.shield" : "key.viewfinder",
+            title: showSuccess ? "Password updated" : "Set a new password",
+            message: showSuccess ? "Use your new password the next time you sign in." : "Choose a new password for your MILOOM account.",
+            cancel: { authViewModel.isRecoveringPassword = false }
+        ) {
+            if showSuccess {
+                Button("Continue to MILOOM") { authViewModel.isRecoveringPassword = false }
+                    .buttonStyle(PhoneAuthActionStyle(color: PhoneBentoStyle.activeReportTile))
+            } else {
+                PhoneReviewField {
+                    SecureField("New password", text: $newPassword).textContentType(.newPassword).frame(minHeight: 50)
+                }
+                PhoneReviewField {
+                    SecureField("Confirm password", text: $confirmPassword).textContentType(.newPassword).frame(minHeight: 50)
+                }
+                if let errorMessage { Text(errorMessage).font(.footnote) }
+                Button(action: updatePassword) {
+                    if isSubmitting { ProgressView().tint(.white) } else { Text("Save password") }
+                }
+                .buttonStyle(PhoneAuthActionStyle())
+                .disabled(newPassword.isEmpty || confirmPassword.isEmpty || isSubmitting)
+            }
+        }
+    }
+
+    private var legacySheet: some View {
         ZStack {
             // Premium blurred translucent background
             Color.black.opacity(0.4).ignoresSafeArea()
