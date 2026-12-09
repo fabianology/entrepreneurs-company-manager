@@ -502,7 +502,7 @@ struct FinancialView: View {
                 phoneInstitution?.accountID = account.id
             },
             onOpenDetails: { editingInst = institution },
-            cardStack: { phoneStandaloneCardStack(relatedCards, institutionID: institution.id) }
+            cardStack: { phoneStandaloneCardStack(relatedCards, institutionID: institution.id, showsBottomDivider: false) }
         )
         .id(institution.id)
     }
@@ -587,7 +587,7 @@ struct FinancialView: View {
                 if showsPhoneFinancePanels {
                     VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
                         Text("Cards").phoneSectionHeading(panelProvidesInset: true)
-                        phoneStandaloneCardStack(cards)
+                        phoneStandaloneCardStack(cards, showsBottomDivider: !activeLoans.isEmpty || !paidOffLoans.isEmpty)
                     }
                 } else {
                     standaloneSectionHeading("Standalone Cards", topPadding: 10)
@@ -609,7 +609,9 @@ struct FinancialView: View {
         }
     }
 
-    private func phoneStandaloneCardStack(_ cards: [FinancialCard], institutionID: UUID? = nil) -> some View {
+    private func phoneStandaloneCardStack(
+        _ cards: [FinancialCard], institutionID: UUID? = nil, showsBottomDivider: Bool = true
+    ) -> some View {
         let tuckedFront = institutionID != nil
         let frontHeight: CGFloat = 56
         let peek: CGFloat = 36
@@ -659,9 +661,11 @@ struct FinancialView: View {
         }
         .frame(height: stackHeight, alignment: .top)
         .clipped()
-        .padding(.horizontal, 14)
+        .padding(.horizontal, institutionID == nil ? 0 : PhoneBentoSpacing.panelInset)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(.black).frame(height: 1).allowsHitTesting(false)
+            if showsBottomDivider {
+                Rectangle().fill(.black).frame(height: 1).allowsHitTesting(false)
+            }
         }
     }
 
@@ -1094,7 +1098,7 @@ private struct PhoneFinanceSummary: View {
 
     var body: some View {
         let cash = AccountBalances(
-            FinancialReportInstitutionAccount.cash(in: institutions), selectedCurrency: selectedCashCurrency
+            FinancialReportInstitutionAccount.phoneCash(in: institutions), selectedCurrency: selectedCashCurrency
         )
         let investments = AccountBalances(
             FinancialReportInstitutionAccount.investments(in: institutions), selectedCurrency: selectedInvestmentCurrency

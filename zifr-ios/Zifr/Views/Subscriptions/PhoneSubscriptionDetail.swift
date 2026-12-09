@@ -15,6 +15,7 @@ struct PhoneSubscriptionDetail: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var openServiceID: String?
     @State private var openEmailID: String?
+    @State private var selectedCycle: SubService.BillingCycle? = .monthly
     @State private var revealsPassword = false
 
     private var name: String { sub.name.isEmpty ? "Unnamed service" : sub.name }
@@ -29,10 +30,10 @@ struct PhoneSubscriptionDetail: View {
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
                 header
                 billing
-                section("Credentials") { credentials }
-                if sub.showSubServicesTab {
-                    section("Supplemental services", hasRows: !sub.subServices.isEmpty) { supplementalServices }
+                if sub.showSubServicesTab && !sub.subServices.isEmpty {
+                    section("Supplemental services", hasRows: true) { supplementalServices }
                 }
+                section("Credentials") { credentials }
                 if sub.showLinkedEmailsTab {
                     section("Linked emails", hasRows: !sub.linkedEmails.isEmpty) { linkedEmails }
                 }
@@ -43,7 +44,8 @@ struct PhoneSubscriptionDetail: View {
             .padding(.bottom, 104)
         }
         .scrollIndicators(.hidden)
-        .background(PhoneBentoStyle.canvas)
+        .environment(\.phoneMetricFill, PhoneBentoStyle.financialTile)
+        .background { PhoneReportLightLeak().ignoresSafeArea() }
         .foregroundStyle(.white)
         .accessibilityAction(.escape) { dismiss() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { revealsPassword = false } }
@@ -62,26 +64,28 @@ struct PhoneSubscriptionDetail: View {
     }
 
     private var billing: some View {
-        let ledger = SubscriptionReceiptSummary(subscriptions: [sub], institutions: institutions, cards: cards)
-        let base = ledger.charges.filter { $0.addonID == nil }.reduce(0) { $0 + $1.annualAmount } / 12
-        let extra = ledger.charges.filter { $0.addonID != nil }.reduce(0) { $0 + $1.annualAmount } / 12
-        let yearly = ledger.total(.yearly, currency: currency)
-        let renewal = SubscriptionRenewalScheduler.normalized(sub).nextRenewalAt?.formatted(date: .abbreviated, time: .omitted)
-            ?? sub.nextRenewal.flatMap { $0.isEmpty ? nil : $0 } ?? "—"
-        return VStack(spacing: PhoneBentoSpacing.item) {
+        let normalized = SubscriptionRenewalScheduler.normalized(sub)
+        let ledger = SubscriptionReceiptSummary(subscriptions: [normalized], institutions: institutions, cards: cards)
+        let baseCycle = SubService.BillingCycle(rawValue: sub.billingCycle) ?? .monthly
+        let cycles = SubService.BillingCycle.allCases.filter { cycle in ledger.charges.contains { $0.cycle == cycle } }
+        let mixed = cycles.count > 1
+        let cycle = mixed ? selectedCycle : (cycles.first ?? baseCycle)
+        let visible = ledger.charges.filter { cycle == nil || $0.cycle == cycle }
+        let value = cycle.map { ledger.total($0, currency: currency) } ?? ledger.annualTotal(currency: currency) / 12
+        let title = cycle.map { $0 == .monthly ? "Monthly total" : "Yearly total" } ?? "Monthly equivalent"
+        return VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
-                Text("Monthly equivalent").font(PhoneBentoStyle.metricCaption).foregroundStyle(PhoneBentoStyle.secondaryInk)
-                Text(money(base + extra)).font(PhoneBentoStyle.primaryAmount).monospacedDigit()
+                Text(title).font(PhoneBentoStyle.metricCaption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                Text(money(value)).font(PhoneBentoStyle.primaryAmount).monospacedDigit()
                     .minimumScaleFactor(0.65).lineLimit(1).frame(maxWidth: .infinity)
-                Text("Base plan \(money(base)) · Supplemental \(money(extra))")
-                    .font(PhoneBentoStyle.rowSubtitle).foregroundStyle(PhoneBentoStyle.secondaryInk)
-                    .multilineTextAlignment(.center).frame(maxWidth: .infinity)
-                if yearly != 0 {
-                    let monthly = ledger.total(.monthly, currency: currency)
-                    let scheduled = monthly == 0 ? money(yearly) + "/yr" : money(monthly) + "/mo · " + money(yearly) + "/yr"
-                    Text("Scheduled charges · \(scheduled)")
-                        .font(PhoneBentoStyle.rowSubtitle).foregroundStyle(PhoneBentoStyle.secondaryInk)
-                        .multilineTextAlignment(.center).frame(maxWidth: .infinity)
+                if cycle == nil {
+                    billingNote("\(money(ledger.total(.monthly, currency: currency)))/mo + \(money(ledger.total(.yearly, currency: currency)))/yr")
+                } else if !sub.subServices.isEmpty, !visible.isEmpty {
+                    let base = visible.filter { $0.addonID == nil }
+                    let extras = visible.filter { $0.addonID != nil }
+                    let parts = [base.isEmpty ? nil : "Base plan \(money(base[0].amount))",
+                                 extras.isEmpty ? nil : "Supplemental \(money(extras.reduce(0) { $0 + $1.amount }))"]
+                    billingNote(parts.compactMap { $0 }.joined(separator: " · "))
                 }
                 if sub.status != "Active" || sub.isFree {
                     Text([sub.status != "Active" ? sub.status : "", sub.isFree ? "Free plan" : ""].filter { !$0.isEmpty }.joined(separator: " · "))
@@ -89,40 +93,89 @@ struct PhoneSubscriptionDetail: View {
                 }
             }
             .padding(PhoneBentoSpacing.tileInset)
-            .overlay {
-                RoundedRectangle(cornerRadius: 13).strokeBorder(
-                    LinearGradient(colors: [.white.opacity(0.12), Color.miloomGold.opacity(0.7)], startPoint: .top, endPoint: .bottom),
-                    lineWidth: 0.75)
-            }
+            .modifier(PhoneReportTileSurface(selected: nil, cornerRadius: 13))
             .accessibilityElement(children: .combine)
-            columns {
-                PhoneFinanceMetricTile("Renews on", value: renewal)
-                PhoneFinanceMetricTile("Billing cycle", value: sub.billingCycle)
+            if mixed {
+                Text("Billing cycle").font(PhoneBentoStyle.metricCaption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                PhoneReportPillPicker(options: [nil, .monthly, .yearly], selection: $selectedCycle) { option in
+                    Text(option?.rawValue ?? "All")
+                }
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                    Text("Renews on").font(PhoneBentoStyle.metricCaption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    ForEach(cycles.filter { cycle == nil || cycle == $0 }, id: \.self) { period in
+                        let date = renewalText(visible.filter { $0.cycle == period }, base: normalized)
+                        if cycle == nil { LabeledContent(period.rawValue, value: date) }
+                        else { Text(date) }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(PhoneBentoSpacing.tileInset)
+                .modifier(PhoneReportTileSurface(selected: nil, cornerRadius: 13))
+            } else {
+                columns {
+                    PhoneFinanceMetricTile("Renews on", value: renewalText(visible, base: normalized))
+                    PhoneFinanceMetricTile("Billing cycle", value: (cycle ?? baseCycle).rawValue)
+                }
             }
-            paidFrom
+            let sources = paymentRows(visible, showCycle: cycle == nil)
+            ForEach(sources, id: \.self) { row in paidFrom(row) }
         }
         .padding(PhoneBentoSpacing.panelInset)
-        .background(PhoneBentoStyle.panel, in: RoundedRectangle(cornerRadius: PhoneBentoStyle.panelRadius))
+        .background { PhoneReportSectionGlass() }
     }
 
-    @ViewBuilder private var paidFrom: some View {
-        let source = PaymentSourceResolver.display(paymentMethod: sub.paymentMethod, paymentMethodId: sub.paymentMethodId,
-                                                   plaidAccountId: sub.plaidAccountId, institutions: institutions, cards: cards)
-        let label = source.map { $0.bank == "Paid From" ? $0.account : "\($0.bank) · \($0.account)" } ?? "—"
+    private func billingNote(_ text: String) -> some View {
+        Text(text).font(PhoneBentoStyle.rowSubtitle).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            .multilineTextAlignment(.center).frame(maxWidth: .infinity)
+    }
+
+    private func renewalText(_ charges: [SubscriptionReceiptSummary.Charge], base: Subscription) -> String {
+        let baseDate = base.nextRenewalAt?.formatted(date: .abbreviated, time: .omitted) ?? base.nextRenewal
+        if charges.isEmpty { return baseDate.flatMap { $0.isEmpty ? nil : $0 } ?? "—" }
+        var seen = Set<String>()
+        return charges.map { charge in
+            charge.renewal?.formatted(date: .abbreviated, time: .omitted) ?? (charge.addonID == nil ? baseDate : nil) ?? "—"
+        }.filter { seen.insert($0).inserted }.joined(separator: " · ")
+    }
+
+    private struct PaymentRow: Hashable {
+        let cycle: SubService.BillingCycle?
+        let label: String
+        let destination: UUID?
+        let autopay: Bool
+    }
+
+    private func paymentRows(_ charges: [SubscriptionReceiptSummary.Charge], showCycle: Bool) -> [PaymentRow] {
+        func row(_ addon: SubService?, cycle: SubService.BillingCycle?) -> PaymentRow {
+            let source = PaymentSourceResolver.display(paymentMethod: addon.map(\.paymentMethod) ?? sub.paymentMethod,
+                paymentMethodId: addon == nil ? sub.paymentMethodId : addon?.paymentMethodId,
+                plaidAccountId: addon == nil ? sub.plaidAccountId : nil, institutions: institutions, cards: cards)
+            let label = source.map { $0.bank == "Paid From" ? $0.account : "\($0.bank) · \($0.account)" } ?? "—"
+            return PaymentRow(cycle: showCycle ? cycle : nil, label: label, destination: source?.modelId,
+                              autopay: addon.map { $0.autoPay == .auto } ?? sub.isAutoRenew)
+        }
+        if charges.isEmpty { return [row(nil, cycle: nil)] }
+        var seen = Set<PaymentRow>()
+        return charges.map { charge in
+            row(charge.addonID.flatMap { id in sub.subServices.first { $0.id == id } }, cycle: charge.cycle)
+        }.filter { seen.insert($0).inserted }
+    }
+
+    @ViewBuilder private func paidFrom(_ row: PaymentRow) -> some View {
         let content = columns {
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
-                Text("Paid from").font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
-                Text(label).font(.subheadline)
+                Text(row.cycle.map { "Paid from · \($0.rawValue)" } ?? "Paid from").font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                Text(row.label).font(.subheadline)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: PhoneBentoSpacing.label) {
-                Text(sub.isAutoRenew ? "Autopay on" : "Autopay off").font(.caption)
-                if source?.modelId != nil { Image(systemName: "chevron.forward").font(.caption).accessibilityHidden(true) }
+                Text(row.autopay ? "Autopay on" : "Autopay off").font(.caption)
+                if row.destination != nil { Image(systemName: "chevron.forward").font(.caption).accessibilityHidden(true) }
             }
             .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-        if let id = source?.modelId {
+        if let id = row.destination {
             Button { onOpenSource(id) } label: { content }.buttonStyle(.plain).accessibilityIdentifier("services.detail.source")
         } else { content }
     }
@@ -161,7 +214,7 @@ struct PhoneSubscriptionDetail: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, PhoneBentoSpacing.panelInset)
                 .padding(.vertical, hasRows ? 0 : PhoneBentoSpacing.panelInset)
-                .background(PhoneBentoStyle.panel, in: RoundedRectangle(cornerRadius: PhoneBentoStyle.panelRadius))
+                .background { PhoneReportSectionGlass() }
         }
     }
 
@@ -221,7 +274,7 @@ struct PhoneSubscriptionDetail: View {
                 }
                 DisclosureStateChevron(isExpanded: expanded).font(.caption).foregroundStyle(.secondary)
             }
-            .font(PhoneBentoStyle.rowTitle).frame(minHeight: 50).contentShape(Rectangle())
+            .font(PhoneBentoStyle.rowTitle).frame(minHeight: 52).contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityValue(expanded ? "Expanded" : "Collapsed")
     }
@@ -251,6 +304,7 @@ private struct PhoneServiceChargeHistory: View {
             if let records {
                 if records.isEmpty { Text("No posted charges").foregroundStyle(.secondary) }
                 ForEach(showsAll ? records[...] : records.prefix(4)) { record in
+                    if record.id != records.first?.id { Divider() }
                     HStack {
                         VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
                             Text(record.title).font(PhoneBentoStyle.rowTitle)
@@ -261,6 +315,7 @@ private struct PhoneServiceChargeHistory: View {
                         Spacer()
                         Text(SearchText.money(record.amount ?? 0, currency: record.currency)).font(PhoneBentoStyle.rowTitle).monospacedDigit()
                     }
+                    .frame(minHeight: 44)
                 }
                 if records.count > 4 {
                     Button(showsAll ? "View less" : "View all") { showsAll.toggle() }.frame(maxWidth: .infinity, minHeight: 44)

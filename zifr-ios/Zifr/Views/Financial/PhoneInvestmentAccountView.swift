@@ -81,21 +81,14 @@ struct PhoneInvestmentAccountView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
-                VStack(spacing: PhoneBentoSpacing.label) {
-                    HStack {
-                        headerButton(backLabel, symbol: "arrow.backward", action: onBack)
-                        Spacer()
-                        FaviconImage(website: institution.loginUrl ?? "", size: 20,
-                                     fallbackInitial: String(institution.name.prefix(1)))
-                            .accessibilityHidden(true)
-                        Text(institution.name).font(PhoneBentoStyle.detailTitle)
-                        Spacer()
-                        headerButton("Institution details", symbol: "ellipsis", action: onOpenDetails)
-                    }
-                    Text(account.name.cleanAccountName)
-                        .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                PhoneDetailHeader(backLabel: LocalizedStringKey(backLabel), editLabel: "Institution details",
+                                  onBack: onBack, onEdit: onOpenDetails, logoWebsite: institution.loginUrl ?? "",
+                                  logoInitial: String(institution.name.prefix(1))) {
+                    Text(account.name.cleanAccountName.isEmpty ? account.type : account.name.cleanAccountName)
                         .multilineTextAlignment(.center)
-                        .accessibilityAddTraits(.isHeader)
+                } subtitle: {
+                    let company = appState.companies.first { $0.id == institution.companyId }
+                    Text([institution.name, company?.name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                 }
 
                 VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
@@ -109,7 +102,7 @@ struct PhoneInvestmentAccountView: View {
                 }
                 .padding(.horizontal, PhoneBentoSpacing.panelInset)
                 .padding(.vertical, PhoneBentoSpacing.tileInset)
-                .background(PhoneBentoStyle.panel, in: RoundedRectangle(cornerRadius: PhoneBentoStyle.panelRadius))
+                .background { PhoneReportSectionGlass() }
 
                 VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
                     Text("Holdings").phoneSectionHeading()
@@ -125,15 +118,7 @@ struct PhoneInvestmentAccountView: View {
         }
         .scrollIndicators(.hidden)
         .foregroundStyle(.white)
-        .background(PhoneBentoStyle.canvas)
-    }
-
-    private func headerButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).accessibilityLabel(title)
+        .preference(key: PhoneAccountDetailBackdropKey.self, value: true)
     }
 
     private func serifHeading(_ title: String) -> some View {
@@ -164,7 +149,7 @@ struct PhoneInvestmentAccountView: View {
         }
         .padding(.horizontal, PhoneBentoSpacing.panelInset)
         .padding(.top, PhoneBentoSpacing.tileInset)
-        .background(PhoneBentoStyle.panel, in: RoundedRectangle(cornerRadius: PhoneBentoStyle.panelRadius))
+        .background { PhoneReportSectionGlass() }
     }
 
     private var activitySection: some View {
@@ -183,7 +168,7 @@ struct PhoneInvestmentAccountView: View {
                         .accessibilityAddTraits(.isHeader)
                         .padding(.horizontal, PhoneBentoSpacing.panelInset)
                         .padding(.vertical, PhoneBentoSpacing.item)
-                        .frame(maxWidth: .infinity, alignment: .leading).background(PhoneBentoStyle.tile)
+                        .frame(maxWidth: .infinity, alignment: .leading).background(PhoneBentoStyle.financialTile)
                         .padding(.top, day == days.first ? 0 : PhoneBentoSpacing.item)
                     let entries = groups[day] ?? []
                     ForEach(entries) { entry in
@@ -196,7 +181,7 @@ struct PhoneInvestmentAccountView: View {
                     disclosure(allActivity ? "View less" : "View all") { allActivity.toggle() }
                 }
             }
-            .background(PhoneBentoStyle.panel)
+            .background { PhoneReportSectionGlass() }
             .clipShape(RoundedRectangle(cornerRadius: PhoneBentoStyle.panelRadius))
         }
     }

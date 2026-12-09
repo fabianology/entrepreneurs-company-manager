@@ -668,6 +668,7 @@ struct CompanyDetailView: View {
         return filtered.filter { $0.name.lowercased().contains(q) }
     }
 
+    @State private var showsAccountDetailBackdrop = false
     @State private var showEditCompany = false
     @State private var sharingScope: EntitySharingScope?
     @State private var swipeHandled = false
@@ -1278,7 +1279,11 @@ struct CompanyDetailView: View {
     private func companySurface(duoContentWidth: CGFloat? = nil) -> some View {
         GeometryReader { geometry in
         ZStack(alignment: .top) {
-            (usesPhoneReportSurface ? PhoneBentoStyle.canvas : Color.zifrBG).ignoresSafeArea()
+            if usesPhoneFinanceChrome && showsAccountDetailBackdrop {
+                PhoneReportLightLeak().ignoresSafeArea()
+            } else {
+                (usesPhoneReportSurface ? PhoneBentoStyle.canvas : Color.zifrBG).ignoresSafeArea()
+            }
 
             if !usesPhoneReportSurface {
                 AnimatedHeaderBackground()
@@ -1287,6 +1292,7 @@ struct CompanyDetailView: View {
 
             entityPages(duoContentWidth: duoContentWidth)
         }
+        .onPreferenceChange(PhoneAccountDetailBackdropKey.self) { showsAccountDetailBackdrop = $0 }
         .coordinateSpace(name: "commandCenter")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showEditCompany) {

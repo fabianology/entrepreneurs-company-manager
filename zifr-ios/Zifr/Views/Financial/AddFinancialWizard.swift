@@ -544,6 +544,7 @@ struct AddFinancialWizard: View {
         result.id = imported.id
         if !imported.name.isEmpty { result.name = imported.name }
         if !imported.type.isEmpty { result.type = imported.type }
+        result.plaidAccountType = imported.plaidAccountType ?? existing.plaidAccountType
         if !imported.last4.isEmpty { result.last4 = imported.last4 }
         result.accountNumber = imported.accountNumber ?? result.accountNumber
         result.routingNumber = imported.routingNumber ?? result.routingNumber
@@ -939,6 +940,7 @@ struct AddFinancialWizard: View {
                 } else {
                     let newAcc = InstitutionAccount(
                         id: pa.account_id,
+                        plaidAccountType: layout.isStandardIPhone ? pa.type : nil,
                         name: pa.official_name ?? pa.name,
                         type: (pa.subtype ?? pa.type).capitalized,
                         last4: pa.mask ?? String(pa.account_id.suffix(4)),

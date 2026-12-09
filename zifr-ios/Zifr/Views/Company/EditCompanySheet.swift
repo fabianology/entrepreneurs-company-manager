@@ -1156,6 +1156,7 @@ struct NewEntitySheet: View {
         InstitutionAccount(
             id: account.account_id,
             plaidAccountId: account.account_id,
+            plaidAccountType: layout.isStandardIPhone ? account.type : nil,
             name: account.official_name ?? account.name,
             type: (account.subtype ?? account.type).capitalized,
             last4: account.mask ?? String(account.account_id.suffix(4)),

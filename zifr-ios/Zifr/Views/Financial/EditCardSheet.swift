@@ -125,8 +125,13 @@ struct EditCardSheet: View {
         layout.isStandardIPhone && offersCardPlacement && isNew && !isInstitutionContext
     }
 
+    private var requiresCardName: Bool {
+        if showsCardPlacement { return !groupUnderBank }
+        return layout.isStandardIPhone && allowsEmptyInstitution && institutionName.isEmpty
+    }
+
     private var canSave: Bool {
-        if showsCardPlacement { return !groupUnderBank || !institutionName.isEmpty }
+        if requiresCardName { return !card.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         return allowsEmptyInstitution || !institutionName.isEmpty
     }
 
@@ -1023,7 +1028,8 @@ struct EditCardSheet: View {
                         phoneValue("Balance", value: $card.balance, unit: "$")
                         if card.type == "Credit" { phoneValue("Credit limit", value: $card.limit, unit: "$") }
                     }
-                    phoneValue("Monthly payment", value: $card.moPayment, unit: "$")
+                    phoneValue(card.type.caseInsensitiveCompare("Credit") == .orderedSame ? "Minimum payment" : "Monthly payment",
+                               value: $card.moPayment, unit: "$")
                     if card.type == "Credit" {
                         phonePair {
                             phoneValue("APR", value: $card.apr, unit: "%")
@@ -1190,7 +1196,7 @@ struct EditCardSheet: View {
     private var phoneCardDetails: some View {
         PhoneReviewPanel(title: Text("Card details")) {
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.tileInset) {
-                PhoneReviewField("Card nickname") {
+                PhoneReviewField(requiresCardName ? "Card nickname (required)" : "Card nickname") {
                     TextField("e.g. Sapphire", text: $card.name).accessibilityLabel("Card nickname")
                 }
                 PhoneReviewField("Name on card") {

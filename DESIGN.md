@@ -42,7 +42,7 @@ On Financials, Services, and Vault, place the smooth light-leak artwork behind t
 | Monthly / Yearly and other pill pickers | `#171717` track. Inset the selected capsule evenly by 4 pt on every side. |
 | Valid Save or Add | Green `#166A4E`. In an edit sheet, Save is subdued until a valid change exists. Restoring the original values returns it to the subdued state. |
 | Entity identity and Assistant | Gold `#C1AA78` for entity accents and the Gemini glyph. Use SF Symbols for interface actions; use the original logos for institutions and services. |
-| Destructive action or Inbox badge | Inbox red `#A63830`. The existing swipe-to-delete surface uses its own muted red `#7A2E2E`. |
+| Red accents, destructive actions, and Inbox unread badges | Use MILOOM red `#A63830` wherever a new or revised v3 design calls for red. Use white text on filled red buttons. |
 | Editable field | `#161D20` fill, 1 pt `#394950` border, 10 pt corners, 12 pt horizontal padding, at least 44 pt high. |
 
 Financials uses slate-blue action buttons for Transactions, Spending by Category, and Tax Opportunities. Group the first two with Cash Flow and place Tax Opportunities below. Use a black-tinted glass date picker. [Color specimens](https://www.figma.com/design/H24OAtzCyo3eCYWlacU4Wm?node-id=3-52)

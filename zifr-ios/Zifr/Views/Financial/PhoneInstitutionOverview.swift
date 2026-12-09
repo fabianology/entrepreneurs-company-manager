@@ -26,7 +26,7 @@ struct PhoneInstitutionOverview<CardStack: View>: View {
     }
 
     private var cash: [FinancialReportInstitutionAccount] {
-        FinancialReportInstitutionAccount.cash(in: [institution])
+        FinancialReportInstitutionAccount.phoneCash(in: [institution])
     }
 
     private var investments: [FinancialReportInstitutionAccount] {
@@ -103,7 +103,7 @@ struct PhoneInstitutionOverview<CardStack: View>: View {
             .frame(maxWidth: .infinity)
         }
         .scrollIndicators(.hidden)
-        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .preference(key: PhoneAccountDetailBackdropKey.self, value: true)
         .foregroundStyle(.white)
         .accessibilityIdentifier("finance.institution.overview")
     }
@@ -278,10 +278,9 @@ struct PhoneInstitutionOverview<CardStack: View>: View {
         VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
             Text("Cards").phoneSectionHeading()
             cardStack()
-                .padding(.top, PhoneBentoSpacing.panelInset)
+                .padding(.top, 16)
+                .padding(.bottom, PhoneBentoSpacing.panelInset)
                 .background { PhoneReportSectionGlass() }
-                .clipShape(UnevenRoundedRectangle(topLeadingRadius: PhoneBentoStyle.panelRadius,
-                                                  topTrailingRadius: PhoneBentoStyle.panelRadius))
         }
         .accessibilityIdentifier("finance.institution.cards")
     }

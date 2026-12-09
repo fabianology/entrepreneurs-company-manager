@@ -3,7 +3,28 @@ import SwiftUI
 extension InstitutionAccount {
     // The institution can also show closed accounts excluded from the cash-on-hand totals.
     var hasPhoneCashDetail: Bool {
-        ["checking", "savings"].contains(type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        ["checking", "savings"].contains(type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) && !isPhoneReportInvestment
+    }
+}
+
+struct PhoneAccountDetailBackdropKey: PreferenceKey {
+    static let defaultValue = false
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = nextValue() || value
+    }
+}
+
+enum CashAccountNumber {
+    static func copyable(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !SecurityService.isLockedValue(value),
+              value.filter({ $0.isLetter || $0.isNumber }).count > 4,
+              value.contains(where: \.isNumber),
+              value.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == " " || $0 == "-") }),
+              !value.lowercased().contains("xx") else { return nil }
+        return value
     }
 }
 
@@ -31,6 +52,17 @@ struct PhoneCashAccountPage<CardSection: View>: View {
         guard legacyCredentials else { return "Unavailable" }
         if SecurityService.isLockedValue(account.routingNumber) { return SecurityService.lockedValueLabel }
         return account.routingNumber.flatMap { $0.isEmpty ? nil : $0 } ?? "Not on file"
+    }
+
+    private var numbersAvailable: Bool {
+        canReadCredentials && scenePhase == .active && legacyCredentials
+    }
+
+    private var maskedAccountNumber: String {
+        let suffix = account.last4.isEmpty && numbersAvailable
+            ? CashAccountNumber.copyable(account.accountNumber).map { String($0.suffix(4)) } ?? ""
+            : String(account.last4.suffix(4))
+        return suffix.isEmpty ? "Not on file" : "•••• " + suffix
     }
 
     private var activity: [Transaction] {
@@ -68,9 +100,9 @@ struct PhoneCashAccountPage<CardSection: View>: View {
                 panel("Account details") {
                     detailRow("Account type", account.type)
                     Divider()
-                    detailRow("Account number", account.last4.isEmpty ? "Not on file" : "•••• " + account.last4.suffix(4))
+                    numberRow("Account number", display: maskedAccountNumber, raw: account.accountNumber)
                     Divider()
-                    detailRow("Routing number", routing).privacySensitive()
+                    numberRow("Routing number", display: routing, raw: account.routingNumber)
                     if let apy = account.apy, apy.isFinite {
                         Divider()
                         detailRow("Annual percentage yield", (apy / 100).formatted(.percent.precision(.fractionLength(0...3))))
@@ -85,7 +117,7 @@ struct PhoneCashAccountPage<CardSection: View>: View {
         }
         .scrollIndicators(.hidden)
         .foregroundStyle(.white)
-        .background(PhoneBentoStyle.canvas)
+        .preference(key: PhoneAccountDetailBackdropKey.self, value: true)
         .accessibilityAction(.escape, onBack)
         .task(id: canReadCredentials && scenePhase == .active) {
             legacyCredentials = false
@@ -109,8 +141,32 @@ struct PhoneCashAccountPage<CardSection: View>: View {
         }
     }
 
-    private func detailRow(_ title: LocalizedStringKey, _ value: String) -> some View {
-        let label = Text(title).font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+    @ViewBuilder
+    private func numberRow(_ title: String, display: String, raw: String?) -> some View {
+        if numbersAvailable, CashAccountNumber.copyable(raw) != nil {
+            CashAccountCopyButton(title: title) {
+                guard numbersAvailable, let value = CashAccountNumber.copyable(raw) else { return false }
+                SearchCredentialAccess.copy(value)
+                return true
+            } content: { copied in
+                detailRow(LocalizedStringKey(title), display, copied: copied)
+            }
+            .privacySensitive()
+        } else {
+            detailRow(LocalizedStringKey(title), display).privacySensitive()
+        }
+    }
+
+    private func detailRow(_ title: LocalizedStringKey, _ value: String, copied: Bool? = nil) -> some View {
+        let label = HStack(spacing: 7) {
+            Text(title).font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            if let copied {
+                Image(systemName: copied ? "checkmark.circle.fill" : "doc.on.doc")
+                    .font(.caption)
+                    .foregroundStyle(copied ? Color.green : PhoneBentoStyle.secondaryInk)
+                    .contentTransition(.symbolEffect(.replace))
+            }
+        }
         let detail = Text(value).font(PhoneBentoStyle.rowTitle).monospacedDigit()
         return ViewThatFits(in: .horizontal) {
             HStack {
@@ -125,6 +181,36 @@ struct PhoneCashAccountPage<CardSection: View>: View {
         .accessibilityElement(children: .combine)
     }
 
+}
+
+private struct CashAccountCopyButton<Content: View>: View {
+    let title: String
+    let copy: () -> Bool
+    @ViewBuilder let content: (Bool) -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var confirmation: UUID?
+
+    var body: some View {
+        Button {
+            guard copy() else { return }
+            confirmation = UUID()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            UIAccessibility.post(notification: .announcement, argument: title + " copied")
+        } label: {
+            content(confirmation != nil)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Copy " + title)
+        .accessibilityValue(confirmation == nil ? "" : "Copied")
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: confirmation != nil)
+        .task(id: confirmation) {
+            guard confirmation != nil else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { confirmation = nil }
+        }
+    }
 }
 
 struct PhoneAccountActivityRows: View {
@@ -170,6 +256,6 @@ private struct CashAccountPanelSurface: ViewModifier {
         content
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(PhoneBentoSpacing.panelInset)
-            .background(PhoneBentoStyle.panel, in: RoundedRectangle(cornerRadius: PhoneBentoStyle.panelRadius))
+            .background { PhoneReportSectionGlass() }
     }
 }

@@ -74,8 +74,12 @@ struct FinancialReportInstitutionAccount: Identifiable {
         }
     }
 
+    static func phoneCash(in banks: [Institution]) -> [Self] {
+        activeAccounts(in: banks) { $0.hasPhoneCashDetail }
+    }
+
     static func investments(in banks: [Institution]) -> [Self] {
-        activeAccounts(in: banks) { $0.isInvestment }
+        activeAccounts(in: banks) { $0.isPhoneReportInvestment }
     }
 
     private static func activeAccounts(
