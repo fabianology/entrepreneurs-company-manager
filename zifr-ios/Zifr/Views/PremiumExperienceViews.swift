@@ -1443,6 +1443,8 @@ struct ResourceConnectionsSection: View {
     @Environment(AccessController.self) private var accessController
 
     let reference: ResourceReference
+    var phoneLoanStyle = false
+    var phoneDisclosure = false
     var onOpen: ((ResourceReference) -> Void)? = nil
 
     @State private var showingUpgrade = false
@@ -1461,12 +1463,39 @@ struct ResourceConnectionsSection: View {
     }
 
     var body: some View {
+        Group {
+            if phoneDisclosure {
+                DisclosureGroup("Relationships") { connectionsContent }
+                    .font(PhoneBentoStyle.rowTitle).tint(.white)
+                    .padding(PhoneBentoSpacing.panelInset)
+                    .background { PhoneReportSectionGlass() }
+            } else if phoneLoanStyle {
+                PhoneReviewPanel(title: Text("Relationships")) { connectionsContent }
+            } else {
+                connectionsContent
+                    .padding(16)
+                    .background(Color.white.opacity(0.045))
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.07)))
+            }
+        }
+        .sheet(isPresented: $showingUpgrade) {
+            PremiumUpgradeView(gate: accessController.pendingGate)
+        }
+        .sheet(isPresented: $showingManualConnection) {
+            ManualConnectionSheet(source: reference)
+        }
+    }
+
+    private var connectionsContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("RELATIONSHIPS", systemImage: "link")
-                    .font(.system(size: 11, weight: .black))
-                    .tracking(1.2)
-                    .foregroundStyle(Color.white.opacity(0.55))
+                if !phoneLoanStyle && !phoneDisclosure {
+                    Label("RELATIONSHIPS", systemImage: "link")
+                        .font(.system(size: 11, weight: .black))
+                        .tracking(1.2)
+                        .foregroundStyle(Color.white.opacity(0.55))
+                }
                 Spacer()
                 if !accessController.isPro {
                     Text("PRO").font(.system(size: 9, weight: .black)).foregroundStyle(Color.zifrGold)
@@ -1512,16 +1541,6 @@ struct ResourceConnectionsSection: View {
                 }
                 .buttonStyle(.plain)
             }
-        }
-        .padding(16)
-        .background(Color.white.opacity(0.045))
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.07)))
-        .sheet(isPresented: $showingUpgrade) {
-            PremiumUpgradeView(gate: accessController.pendingGate)
-        }
-        .sheet(isPresented: $showingManualConnection) {
-            ManualConnectionSheet(source: reference)
         }
     }
 

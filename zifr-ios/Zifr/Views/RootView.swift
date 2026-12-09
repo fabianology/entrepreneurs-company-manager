@@ -265,6 +265,7 @@ private struct DuoSplitPaneReader: UIViewRepresentable {
     import UIKit
 
     enum MiloomLayoutPreviewData {
+        static let studioCreditID = UUID(uuidString: "00000000-0000-0000-0000-000000004242")!
         static let ownerID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
 
         /// Local, visibly fictional files let the vault preview open a document
@@ -315,9 +316,10 @@ private struct DuoSplitPaneReader: UIViewRepresentable {
             // Fixture identity only: no Auth session or production permission bypass.
             state.portfolioUserID = owner
             state.companies = [studio, home]
-            let studioCard = FinancialCard(userId: owner, companyId: studio.id,
+            let phoneFixture = MiloomDuoLayoutState().isStandardIPhone
+            let studioCard = FinancialCard(id: phoneFixture ? MiloomLayoutPreviewData.studioCreditID : UUID(), userId: owner, companyId: studio.id,
                 name: "Studio Rewards", institutionName: "Northstar Bank", cardHolder: "Northstar Studio",
-                last4: "4242", expiry: "08/29", limit: 12000, balance: 2400, moPayment: 120,
+                cardNumber: phoneFixture ? "4242424242424242" : nil, last4: "4242", expiry: "08/29", limit: 12000, balance: 2400, moPayment: 120,
                 notes: "Fictional preview card")
             let travelCard = FinancialCard(userId: owner, companyId: studio.id,
                 name: "Business Travel", institutionName: "Harbor Credit Union", cardHolder: "Northstar Studio",
@@ -430,11 +432,17 @@ private struct DuoSplitPaneReader: UIViewRepresentable {
                 transaction.date = sampleDate
                 return transaction
             }
+            let isPhonePreview = MiloomDuoLayoutState().isStandardIPhone
             state.transactions = [
-                sampleTransaction(companyID: studio.id, name: "Sample Studio Income", amount: -2000),
+                sampleTransaction(companyID: studio.id, name: "Sample Studio Income", amount: isPhonePreview ? -1600 : -2000),
                 sampleTransaction(companyID: studio.id, name: "Sample Office Supplies", amount: 80),
                 sampleTransaction(companyID: home.id, name: "Sample Personal Purchase", amount: 25)
             ]
+            if isPhonePreview {
+                state.institutions[0].accountsData.append(InstitutionAccount(id: "sample-studio-investment",
+                    name: "Self-directed Roth IRA", type: "Roth IRA", balance: 225767.90))
+                state.transactions.insert(sampleTransaction(companyID: studio.id, name: "Sample Project Income", amount: -400), at: 1)
+            }
             state.hasLoadedCompanies = true
             state.hasLoadedCompanyContent = true
             state.hasLoadedPortfolio = true

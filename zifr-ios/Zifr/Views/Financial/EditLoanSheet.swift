@@ -9,6 +9,7 @@ struct EditLoanSheet: View {
     let institutions: [Institution]
     let cards: [FinancialCard]
     var isInstitutionContext: Bool = false
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @State private var showDeleteConfirm = false
@@ -16,6 +17,11 @@ struct EditLoanSheet: View {
     @State private var isSaving = false
     @State private var saveError: String?
     
+    @State private var showPhoneTerms = false
+    @State private var showPhoneBreakdown = false
+    @State private var borrowerText = ""
+    private var usesPhoneEditor: Bool { layout.isStandardIPhone }
+
     private var isViewer: Bool {
         !AppViewModel.resourceAllowsEdit(
             appState.resourceShares, actorID: appState.portfolioUserID,
@@ -43,14 +49,18 @@ struct EditLoanSheet: View {
         var termYears, termMonths: Int
         var startDate: Date
         var maturityDate, paidOffDate: Date?
+        var payments: [LoanPayment]?
     }
     @State private var snapshot: Snapshot?
     @State private var showAmortizationTable = false
     @State private var isAutoUpdating = false
     @State private var showTermPicker = false
-    @State private var showPaymentHUD = false
-    @State private var paymentDraft = LoanPayment(id: UUID(), userId: UUID(), loanId: UUID(), date: Date(), amount: 0.0)
-    @State private var editingPaymentId: String? = nil
+    private struct PaymentEditor: Identifiable {
+        let payment: LoanPayment
+        let isNew: Bool
+        var id: UUID { payment.id }
+    }
+    @State private var paymentEditor: PaymentEditor?
 
     private var currentSnapshot: Snapshot {
         Snapshot(
@@ -71,7 +81,8 @@ struct EditLoanSheet: View {
             termMonths: loan.termMonths,
             startDate: loan.startDate,
             maturityDate: loan.maturityDate,
-            paidOffDate: loan.paidOffDate
+            paidOffDate: loan.paidOffDate,
+            payments: usesPhoneEditor ? loan.payments : nil
         )
     }
 
@@ -82,118 +93,12 @@ struct EditLoanSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 20) {
-                    SharedItemOverrideBanner(resourceId: loan.id, defaultCompanyId: loan.companyId)
-
-                    if !isNew {
-                        ResourceConnectionsSection(
-                            reference: ResourceReference(kind: .loan, resourceId: loan.id)
-                        )
-                    }
-                    
-                    Group {
-                        loanSummarySection()
-                        
-                        // ── Green Add Payment Button (Standalone Loans Only) ──
-                        if !isConnectedToInstitution {
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                editingPaymentId = nil
-                                paymentDraft = LoanPayment(id: UUID(), userId: loan.userId, loanId: loan.id, date: Date(), amount: 0, source: "")
-                                showPaymentHUD = true
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "plus")
-                                    Text("Add Payment")
-                                }
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(Color(hex: "#166A4E"))
-                                .clipShape(RoundedRectangle(cornerRadius: 14))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 14)
-                                        .stroke(Color.white.opacity(0.15), lineWidth: 1)
-                                )
-                            }
-                            .buttonStyle(PremiumButtonStyle())
-                        }
-                        
-                        loanPrincipalSection()
-                        
-                        LoanPaymentsLedgerView(
-                            loan: $loan,
-                            editingPaymentId: $editingPaymentId,
-                            paymentDraft: $paymentDraft,
-                            showPaymentHUD: $showPaymentHUD
-                        )
-
-                        // MARK: - Actions Card
-                        if !isNew {
-                            if canManageSharing {
-                                ZifrSheetCard(title: "ACTIONS", icon: "slider.horizontal.3") {
-                                    VStack(spacing: 12) {
-                                        // Share Loan
-                                        Button {
-                                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                            showShareSheet = true
-                                        } label: {
-                                            VStack(spacing: 4) {
-                                                HStack(spacing: 6) {
-                                                    Image(systemName: "person.crop.circle.badge.plus")
-                                                    Text("Share Loan")
-                                                }
-                                                .font(.system(size: 13, weight: .semibold))
-                                                Text("Generate a share link for collaborators")
-                                                    .font(.system(size: 10, weight: .regular))
-                                                    .foregroundStyle(Color.white.opacity(0.6))
-                                            }
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 10)
-                                        }
-                                        .buttonStyle(MiloomSecondaryButtonStyle())
-                                    }
-                                }
-
-                            }
-                            // ── Unencapsulated Bottom Delete Button ─────
-                            Button(role: .destructive) {
-                                UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-                                showDeleteConfirm = true
-                            } label: {
-                                HStack {
-                                    Spacer()
-                                    Image(systemName: "trash")
-                                    Text("Delete \((loan.name ?? "").isEmpty ? "Loan" : loan.name)")
-                                    Spacer()
-                                }
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.red)
-                                .padding(.vertical, 14)
-                                .background(Color.white.opacity(0.05))
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                            }
-                            .buttonStyle(.plain)
-                            .confirmationDialog("Delete Loan?", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
-                                Button("Delete Loan", role: .destructive) {
-                                    vm.deleteLoan(loan, appState: appState)
-                                    dismiss()
-                                }
-                                Button("Cancel", role: .cancel) {}
-                            }
-                        }
-                    } // Close Group
-                    .disabled(isViewer || isSaving)
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 16)
-                .padding(.bottom, 40)
+            Group {
+                if usesPhoneEditor { phoneEditor } else { legacyEditor }
             }
-            .scrollDismissesKeyboard(.interactively)
-            .background(Color(hex: "#1C1C1E"))
             .onAppear {
+                if usesPhoneEditor && snapshot != nil { return }
+                borrowerText = loan.borrower ?? ""
                 if loan.role.isEmpty || loan.role == "Bank Loan" || loan.role == "I'm Lending" || loan.role == "Lender" {
                     loan.role = "Borrower"
                 }
@@ -201,61 +106,6 @@ struct EditLoanSheet: View {
                     loan.recalculateBalance()
                 }
                 snapshot = currentSnapshot
-            }
-            .navigationTitle(isNew ? "New Loan" : loan.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Text(isNew ? "New Loan" : loan.name)
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(Color(hex: "#C1AA78"))
-                }
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        if isNew { 
-                            vm.deleteLoan(loan, appState: appState) 
-                        } else if let snap = snapshot {
-                            loan.name = snap.name
-                            loan.lender = snap.lender
-                            loan.borrower = snap.borrower
-                            loan.role = snap.role
-                            loan.status = snap.status
-                            loan.interestType = snap.interestType
-                            loan.scheduleFrequency = snap.scheduleFrequency
-                            loan.principalAmount = snap.principalAmount
-                            loan.remainingBalance = snap.remainingBalance
-                            loan.monthlyPayment = snap.monthlyPayment
-                            loan.interestRate = snap.interestRate
-                            loan.termYears = snap.termYears
-                            loan.termMonths = snap.termMonths
-                            loan.startDate = snap.startDate
-                            loan.maturityDate = snap.maturityDate
-                            loan.paidOffDate = snap.paidOffDate
-                            loan.notes = snap.notes
-                        }
-                        dismiss()
-                    }
-                    .disabled(isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if !isViewer {
-                        Button("Save") {
-                            isSaving = true
-                            Task { @MainActor in
-                                defer { isSaving = false }
-                                do {
-                                    loan = try await vm.saveLoanConfirmed(loan, appState: appState)
-                                    dismiss()
-                                } catch {
-                                    saveError = ResourceSaveFailure.message(for: error, resource: "loan")
-                                }
-                            }
-                        }
-                        .disabled(isSaving)
-                        .fontWeight(.semibold)
-                        .tint(isDirty ? .green : nil)
-                    }
-                }
             }
             .interactiveDismissDisabled(isNew || isSaving)
             .alert("Loan Not Saved", isPresented: Binding(
@@ -302,31 +152,27 @@ struct EditLoanSheet: View {
                 .presentationDetents([.height(260)])
                 .presentationDragIndicator(.visible)
             }
-            .sheet(isPresented: $showPaymentHUD) {
+            .sheet(item: $paymentEditor) { editor in
                 LoanPaymentHUD(
-                    draft: $paymentDraft,
-                    isNew: editingPaymentId == nil,
+                    draft: editor.payment,
+                    isNew: editor.isNew,
+                    loanName: loan.name,
                     institutions: institutions,
                     cards: cards,
-                    onSave: {
-                        var idToFind: UUID? = nil
-                        if let eId = editingPaymentId { idToFind = UUID(uuidString: eId) }
-                        if let pId = idToFind, let idx = loan.payments?.firstIndex(where: { $0.id == pId }) {
-                            loan.payments?[idx].date = paymentDraft.date
-                            loan.payments?[idx].amount = paymentDraft.amount
-                            loan.payments?[idx].source = paymentDraft.source
-                        } else {
+                    onSave: { payment in
+                        let index = loan.payments?.firstIndex { $0.id == editor.id }
+                        if editor.isNew {
+                            guard index == nil else { throw LoanSaveError.changed }
                             if loan.payments == nil { loan.payments = [] }
-                            loan.payments?.append(paymentDraft)
+                            loan.payments?.append(payment)
+                        } else {
+                            guard let index else { throw LoanSaveError.changed }
+                            loan.payments?[index] = payment
                         }
                         loan.recalculateBalance()
-                        showPaymentHUD = false
-                        editingPaymentId = nil
+                        paymentEditor = nil
                     },
-                    onCancel: {
-                        showPaymentHUD = false
-                        editingPaymentId = nil
-                    }
+                    onCancel: { paymentEditor = nil }
                 )
                 .presentationDetents([.fraction(0.70), .large])
                 .presentationDragIndicator(.visible)
@@ -340,6 +186,404 @@ struct EditLoanSheet: View {
             }
             .onChange(of: loan.interestType) { _, _ in
                 loan.recalculateBalance()
+            }
+        }
+    }
+
+    private func cancel() {
+        if isNew {
+            vm.deleteLoan(loan, appState: appState)
+        } else if let snap = snapshot {
+            loan.name = snap.name
+            loan.lender = snap.lender
+            loan.borrower = snap.borrower
+            loan.role = snap.role
+            loan.status = snap.status
+            loan.interestType = snap.interestType
+            loan.scheduleFrequency = snap.scheduleFrequency
+            loan.principalAmount = snap.principalAmount
+            loan.remainingBalance = snap.remainingBalance
+            loan.monthlyPayment = snap.monthlyPayment
+            loan.interestRate = snap.interestRate
+            loan.termYears = snap.termYears
+            loan.termMonths = snap.termMonths
+            loan.startDate = snap.startDate
+            loan.maturityDate = snap.maturityDate
+            loan.paidOffDate = snap.paidOffDate
+            loan.notes = snap.notes
+            if usesPhoneEditor { loan.payments = snap.payments }
+        }
+        dismiss()
+    }
+
+    private func save() {
+        guard !isSaving, !isViewer else { return }
+        isSaving = true
+        Task { @MainActor in
+            defer { isSaving = false }
+            do {
+                loan = try await vm.saveLoanConfirmed(loan, appState: appState)
+                dismiss()
+            } catch {
+                saveError = ResourceSaveFailure.message(for: error, resource: "loan")
+            }
+        }
+    }
+
+    private func addPayment() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let payment = LoanPayment(userId: loan.userId, loanId: loan.id, source: "")
+        paymentEditor = PaymentEditor(payment: payment, isNew: true)
+    }
+
+    private func editPayment(_ payment: LoanPayment) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        paymentEditor = PaymentEditor(payment: payment, isNew: false)
+    }
+
+    @ViewBuilder private var deleteActions: some View {
+        Button("Delete Loan", role: .destructive) {
+            vm.deleteLoan(loan, appState: appState)
+            dismiss()
+        }
+        Button("Cancel", role: .cancel) {}
+    }
+
+    private var notesBinding: Binding<String> {
+        Binding(
+            get: {
+                (loan.notes ?? "").replacingOccurrences(of: "\\[Borrower: [^\\]]+\\]\\n?", with: "", options: .regularExpression)
+            },
+            set: { newNotes in
+                let bTag = loan.borrower.map { "[Borrower: \($0)]\n" } ?? ""
+                loan.notes = bTag + newNotes
+            }
+        )
+    }
+
+    private var phoneEditor: some View {
+        let subtitle = isNew
+            ? appState.companies.first(where: { $0.id == loan.companyId })?.name
+            : (loan.name.isEmpty ? "Loan" : loan.name)
+        return PhoneReviewSheet(title: isNew ? "New Loan" : "Edit Loan", subtitle: subtitle) {
+            HStack(spacing: 6) {
+                Button("Cancel", action: cancel)
+                    .buttonStyle(PhoneReviewButtonStyle(compact: true))
+                if !isViewer {
+                    Button(action: save) {
+                        Text(isSaving ? "Saving…" : "Save")
+                            .font(PhoneBentoStyle.rowTitle)
+                            .padding(.horizontal, 14).frame(minHeight: 34)
+                            .background(isDirty ? Color.zifrBG : Color.white.opacity(0.10), in: Capsule())
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(isDirty ? "Unsaved changes" : "No changes")
+                }
+            }
+            .disabled(isSaving)
+        } content: {
+            SharedItemOverrideBanner(resourceId: loan.id, defaultCompanyId: loan.companyId)
+            Group {
+                PhoneReviewPanel(title: Text("Loan details")) {
+                    PhoneReviewField("Loan name") {
+                        TextField(isNew ? "e.g. Bridge Loan" : "Loan name", text: $loan.name)
+                            .accessibilityLabel("Loan name")
+                    }
+                    PhoneReviewField("Loan amount") {
+                        HStack {
+                            Text("$").foregroundStyle(.secondary)
+                            DoubleField(placeholder: "0.00", value: $loan.principalAmount)
+                                .accessibilityLabel("Loan amount")
+                        }
+                    }
+                    PhoneReviewField("Lender") {
+                        TextField("e.g. Chase", text: Binding(get: { loan.lender ?? "" }, set: { loan.lender = $0 }))
+                            .accessibilityLabel("Lender")
+                    }
+                    PhoneReviewField("Borrower") {
+                        TextField("e.g. Acme Corp", text: $borrowerText)
+                            .onChange(of: borrowerText) { _, name in
+                                if (loan.borrower ?? "") != name.trimmingCharacters(in: .whitespacesAndNewlines) {
+                                    loan.borrower = name
+                                }
+                            }
+                            .accessibilityLabel("Borrower")
+                    }
+                }
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                    DisclosureGroup("Loan terms & notes", isExpanded: $showPhoneTerms) {
+                        phoneTerms
+                    }
+                    .font(PhoneBentoStyle.rowTitle).tint(.white)
+                }
+                .padding(PhoneBentoSpacing.panelInset)
+                .background { PhoneReportSectionGlass() }
+                phoneSummary
+                if isNew, loan.payments?.isEmpty == false {
+                    phonePaymentLedger
+                }
+                if isNew || !isConnectedToInstitution {
+                    Button(action: addPayment) {
+                        Label("Add Payment", systemImage: "plus")
+                            .font(PhoneBentoStyle.rowTitle)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(Color.zifrBG, in: RoundedRectangle(cornerRadius: 14))
+                    }.buttonStyle(.plain)
+                }
+                if !isNew {
+                    phonePaymentLedger
+                }
+            }
+            .disabled(isSaving || isViewer)
+            if !isNew {
+                ResourceConnectionsSection(reference: ResourceReference(kind: .loan, resourceId: loan.id), phoneLoanStyle: true)
+                Group {
+                    if canManageSharing {
+                        PhoneReviewPanel(title: Text("Actions")) {
+                            Button { showShareSheet = true } label: {
+                                HStack {
+                                    Text("Share loan")
+                                    Spacer()
+                                    Image(systemName: "chevron.forward").foregroundStyle(.secondary)
+                                }.frame(minHeight: 44).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                    Button(role: .destructive) { showDeleteConfirm = true } label: {
+                        Label("Delete \(loan.name.isEmpty ? "Loan" : loan.name)", systemImage: "trash")
+                            .font(PhoneBentoStyle.rowTitle).foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(PhoneBentoStyle.red, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(.plain)
+                    .confirmationDialog("Delete Loan?", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+                        deleteActions
+                    }
+                }
+                .disabled(isSaving || isViewer)
+            }
+        }
+    }
+
+    private var phonePaymentLedger: some View {
+        LoanPaymentsLedgerView(loan: $loan, onAdd: addPayment, onEdit: editPayment,
+            phoneStyle: true, showsAddPayment: !isNew)
+    }
+
+    private var phoneTerms: some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.tileInset) {
+            PhoneReviewField("Interest type") {
+                Picker("Interest type", selection: $loan.interestType) {
+                    ForEach(Loan.interestTypes, id: \.self) { Text($0).tag($0) }
+                }.pickerStyle(.menu)
+            }
+            PhoneReviewField(loan.interestType == "Fixed" ? "Fixed fee ($)" : "Annual rate (%)") {
+                DoubleField(placeholder: "0.00", value: $loan.interestRate)
+                    .accessibilityLabel(loan.interestType == "Fixed" ? "Fixed fee" : "Annual rate")
+            }
+            HStack(alignment: .top, spacing: PhoneBentoSpacing.item) {
+                PhoneReviewField("Term in years") {
+                    Picker("Term in years", selection: $loan.termYears) {
+                        ForEach(0...30, id: \.self) { Text(String($0)).tag($0) }
+                    }.pickerStyle(.menu)
+                }
+                PhoneReviewField("Extra months") {
+                    Picker("Extra months", selection: $loan.termMonths) {
+                        ForEach(0...11, id: \.self) { Text(String($0)).tag($0) }
+                    }.pickerStyle(.menu)
+                }
+            }
+            PhoneReviewField("Payment frequency") {
+                Picker("Payment frequency", selection: $loan.scheduleFrequency) {
+                    ForEach(Loan.frequencies, id: \.self) { Text($0).tag($0) }
+                }.pickerStyle(.menu)
+            }
+            PhoneReviewField("Start date") {
+                DatePicker("Start date", selection: $loan.startDate, displayedComponents: .date)
+                    .labelsHidden()
+            }
+            PhoneReviewField("Maturity date") {
+                if let maturity = Binding($loan.maturityDate) {
+                    DatePicker("Maturity date", selection: maturity, displayedComponents: .date)
+                        .labelsHidden()
+                } else {
+                    Button("Set date") { loan.maturityDate = .now }
+                }
+            }
+            PhoneReviewField("Loan notes") {
+                TextField("Add notes…", text: notesBinding, axis: .vertical)
+                    .lineLimit(3...6).accessibilityLabel("Loan notes")
+                    .padding(.vertical, PhoneBentoSpacing.item)
+            }
+        }
+        .padding(.top, PhoneBentoSpacing.item)
+        .onChange(of: loan.termYears) { _, _ in updateMaturityDate() }
+        .onChange(of: loan.termMonths) { _, _ in updateMaturityDate() }
+        .onChange(of: loan.startDate) { _, _ in updateMaturityDate() }
+        .onChange(of: loan.maturityDate) { _, _ in updateTerm() }
+    }
+
+    private var phoneSummary: some View {
+        PhoneReviewPanel(title: Text("Loan summary")) {
+            Text("Remaining balance").font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            Text(loan.remainingBalance.currencyString).font(.largeTitle.weight(.semibold)).monospacedDigit()
+            ProgressView(value: loan.progressPercent).tint(.miloomGold)
+            HStack {
+                Text("\(loan.progressPercent.formatted(.percent.precision(.fractionLength(0)))) paid off")
+                    .foregroundStyle(Color.miloomGold)
+                Spacer()
+                Text("Original loan  \(loan.principalAmount.currencyString)")
+            }.font(PhoneBentoStyle.rowSubtitle)
+            Divider()
+            DisclosureGroup("Repayment breakdown", isExpanded: $showPhoneBreakdown) {
+                let amort = loan.amortization
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                    LabeledContent(loan.interestType == "Fixed" ? "Fixed fee" : "Annual rate",
+                        value: loan.interestType == "Fixed" ? loan.interestRate.currencyString : "\(loan.interestRate.formatted())%")
+                    LabeledContent(loan.scheduleFrequency == "N/A" ? "Payment" : "\(loan.scheduleFrequency) payment",
+                        value: loan.scheduleFrequency == "N/A" ? "N/A" : amort.monthlyPayment.currencyString)
+                    LabeledContent("Total interest", value: amort.totalInterest.currencyString)
+                    LabeledContent("Total cost", value: amort.totalCost.currencyString)
+                    LabeledContent("Start date", value: loan.startDate.numericDisplay)
+                    LabeledContent("Maturity", value: loan.maturityDate?.numericDisplay ?? "—")
+                    if !amort.schedule.isEmpty {
+                        DisclosureGroup("Amortization schedule", isExpanded: $showAmortizationTable) {
+                            PhoneLoanSchedule(rows: amort.schedule, frequency: loan.scheduleFrequency)
+                        }
+                    }
+                }.font(.subheadline).padding(.top, PhoneBentoSpacing.item)
+            }.tint(.white)
+        }
+    }
+
+    private var legacyEditor: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                SharedItemOverrideBanner(resourceId: loan.id, defaultCompanyId: loan.companyId)
+
+                if !isNew {
+                    ResourceConnectionsSection(
+                        reference: ResourceReference(kind: .loan, resourceId: loan.id)
+                    )
+                }
+
+                Group {
+                    loanSummarySection()
+
+                    // ── Green Add Payment Button (Standalone Loans Only) ──
+                    if !isConnectedToInstitution {
+                        Button {
+                            addPayment()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "plus")
+                                Text("Add Payment")
+                            }
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Color(hex: "#166A4E"))
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14)
+                                    .stroke(Color.white.opacity(0.15), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(PremiumButtonStyle())
+                    }
+
+                    loanPrincipalSection()
+
+                    LoanPaymentsLedgerView(
+                        loan: $loan,
+                        onAdd: addPayment,
+                        onEdit: editPayment
+                    )
+
+                    // MARK: - Actions Card
+                    if !isNew {
+                        if canManageSharing {
+                            ZifrSheetCard(title: "ACTIONS", icon: "slider.horizontal.3") {
+                                VStack(spacing: 12) {
+                                    // Share Loan
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        showShareSheet = true
+                                    } label: {
+                                        VStack(spacing: 4) {
+                                            HStack(spacing: 6) {
+                                                Image(systemName: "person.crop.circle.badge.plus")
+                                                Text("Share Loan")
+                                            }
+                                            .font(.system(size: 13, weight: .semibold))
+                                            Text("Generate a share link for collaborators")
+                                                .font(.system(size: 10, weight: .regular))
+                                                .foregroundStyle(Color.white.opacity(0.6))
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                    }
+                                    .buttonStyle(MiloomSecondaryButtonStyle())
+                                }
+                            }
+
+                        }
+                        // ── Unencapsulated Bottom Delete Button ─────
+                        Button(role: .destructive) {
+                            UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                            showDeleteConfirm = true
+                        } label: {
+                            HStack {
+                                Spacer()
+                                Image(systemName: "trash")
+                                Text("Delete \((loan.name ?? "").isEmpty ? "Loan" : loan.name)")
+                                Spacer()
+                            }
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.red)
+                            .padding(.vertical, 14)
+                            .background(Color.white.opacity(0.05))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
+                        .confirmationDialog("Delete Loan?", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+                            deleteActions
+                        }
+                    }
+                } // Close Group
+                .disabled(isViewer || isSaving)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 40)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Color(hex: "#1C1C1E"))
+        .navigationTitle(isNew ? "New Loan" : loan.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text(isNew ? "New Loan" : loan.name)
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(Color(hex: "#C1AA78"))
+            }
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") {
+                    cancel()
+                }
+                .disabled(isSaving)
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                if !isViewer {
+                    Button("Save") {
+                        save()
+                    }
+                    .disabled(isSaving)
+                    .fontWeight(.semibold)
+                    .tint(isDirty ? .green : nil)
+                }
             }
         }
     }
@@ -794,15 +1038,7 @@ struct EditLoanSheet: View {
                         .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(Color.white.opacity(0.45))
                     
-                    TextField("Add notes...", text: Binding(
-                        get: {
-                            (loan.notes ?? "").replacingOccurrences(of: "\\[Borrower: [^\\]]+\\]\\n?", with: "", options: .regularExpression)
-                        },
-                        set: { newNotes in
-                            let bTag = loan.borrower.map { "[Borrower: \($0)]\n" } ?? ""
-                            loan.notes = bTag + newNotes
-                        }
-                    ), axis: .vertical)
+                    TextField("Add notes...", text: notesBinding, axis: .vertical)
                         .lineLimit(3...6)
                         .font(.system(size: 14))
                         .foregroundStyle(.white)

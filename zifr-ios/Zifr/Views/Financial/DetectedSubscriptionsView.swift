@@ -263,6 +263,7 @@ struct DetectedSubscriptionsBanner: View {
     let cardId: UUID?
     let cardName: String?
     var companyId: UUID? = nil
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Bindable var vm: AppViewModel
     @Environment(AppState.self) private var appState
     
@@ -272,43 +273,11 @@ struct DetectedSubscriptionsBanner: View {
     var body: some View {
         if !dismissed && !detected.isEmpty {
             Button { showSheet = true } label: {
-                HStack(spacing: 12) {
-                    ZStack {
-                        Circle()
-                            .fill(Color(hex: "#C1AA78").opacity(0.2))
-                            .frame(width: 40, height: 40)
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(Color(hex: "#C1AA78"))
-                    }
-                    
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(detected.count) subscription\(detected.count == 1 ? "" : "s") detected")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(.white)
-                        Text("Tap to review & import automatically")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Color.white.opacity(0.6))
-                    }
-                    
-                    Spacer()
-                    
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color(hex: "#C1AA78"))
+                if layout.isStandardIPhone {
+                    phoneTile
+                } else {
+                    bannerLabel
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .background(
-                    RoundedRectangle(cornerRadius: 14)
-                        .fill(Color(hex: "#C1AA78").opacity(0.1))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14)
-                                .stroke(Color(hex: "#C1AA78").opacity(0.3), lineWidth: 1)
-                        )
-                )
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
             }
             .sheet(isPresented: $showSheet) {
                 DetectedSubscriptionsSheet(
@@ -323,6 +292,73 @@ struct DetectedSubscriptionsBanner: View {
             }
         }
     }
+
+    private var phoneTile: some View {
+        let shape = RoundedRectangle(cornerRadius: 14)
+        return HStack(spacing: PhoneBentoSpacing.tileInset) {
+            Image(systemName: "sparkles")
+                .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                Text("\(detected.count) subscription\(detected.count == 1 ? "" : "s") detected")
+                    .font(PhoneBentoStyle.rowTitle)
+                Text("Review recurring charges")
+                    .font(PhoneBentoStyle.rowSubtitle)
+                    .foregroundStyle(PhoneBentoStyle.secondaryInk)
+            }
+            Spacer(minLength: PhoneBentoSpacing.item)
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                .accessibilityHidden(true)
+        }
+        .foregroundStyle(.white)
+        .padding(PhoneBentoSpacing.tileInset)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .background(PhoneBentoStyle.activeReportTile, in: shape)
+        .overlay { shape.strokeBorder(PhoneBentoStyle.selectedReportOutline, lineWidth: 1) }
+        .contentShape(shape)
+    }
+
+    private var bannerLabel: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(Color(hex: "#C1AA78").opacity(0.2))
+                    .frame(width: 40, height: 40)
+                Image(systemName: "sparkles")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(Color(hex: "#C1AA78"))
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(detected.count) subscription\(detected.count == 1 ? "" : "s") detected")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                Text("Tap to review & import automatically")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.white.opacity(0.6))
+            }
+
+            Spacer()
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color(hex: "#C1AA78"))
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 14)
+                .fill(Color(hex: "#C1AA78").opacity(0.1))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(Color(hex: "#C1AA78").opacity(0.3), lineWidth: 1)
+                )
+        )
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
 }
 
 // MARK: - Detected Subscriptions Sheet
@@ -334,6 +370,7 @@ struct DetectedSubscriptionsSheet: View {
     @Bindable var vm: AppViewModel
     let onDismissAll: () -> Void
     
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     
@@ -356,124 +393,11 @@ struct DetectedSubscriptionsSheet: View {
     
     var body: some View {
         NavigationStack {
-            ZStack {
-                Color(hex: "#141414").ignoresSafeArea()
-                
-                if remaining.isEmpty {
-                    VStack(spacing: 16) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 56))
-                            .foregroundStyle(Color.zifrGreen)
-                        Text("All Done!")
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundStyle(.white)
-                        Text(added.isEmpty ? "No subscriptions were added." : "\(added.count) subscription\(added.count == 1 ? "" : "s") added successfully.")
-                            .font(.system(size: 15))
-                            .foregroundStyle(Color.white.opacity(0.6))
-                            .multilineTextAlignment(.center)
-                        
-                        Button("Done") {
-                            onDismissAll()
-                            dismiss()
-                        }
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 36)
-                        .padding(.vertical, 14)
-                        .background(Color(hex: "#C1AA78"))
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                        .padding(.top, 8)
-                    }
-                    .padding(32)
-                } else {
-                    ScrollView(.vertical, showsIndicators: false) {
-                        VStack(spacing: 0) {
-                            // Summary header
-                            VStack(spacing: 6) {
-                                Text("Detected Subscriptions")
-                                    .font(.system(size: 18, weight: .bold))
-                                    .foregroundStyle(.white)
-                                Text("Found \(detected.count) recurring charge\(detected.count == 1 ? "" : "s") on \(cardName ?? "your card"). Add them to track automatically.")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(Color.white.opacity(0.55))
-                                    .multilineTextAlignment(.center)
-                                    .padding(.horizontal, 24)
-                            }
-                            .padding(.top, 20)
-                            .padding(.bottom, 16)
-                            
-                            // Add All button
-                            if unaddedCount > 0 {
-                                Button {
-                                    Task {
-                                        for det in remaining where !added.contains(det.id) {
-                                            await addSubscription(det)
-                                        }
-                                    }
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: "plus.circle.fill")
-                                        Text(added.isEmpty ? "Add All \(unaddedCount)" : "Add Remaining \(unaddedCount)")
-                                            .font(.system(size: 15, weight: .semibold))
-                                    }
-                                    .foregroundStyle(.white)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 13)
-                                    .background(Color(hex: "#C1AA78"))
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                                    .padding(.horizontal, 20)
-                                }
-                                .padding(.bottom, 12)
-                            } else {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "checkmark.circle.fill")
-                                    Text("All \(added.count) Added")
-                                        .font(.system(size: 15, weight: .semibold))
-                                }
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
-                                .background(Color.zifrGreen)
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                                .padding(.horizontal, 20)
-                                .padding(.bottom, 12)
-                            }
-                            
-                            Divider().background(Color.white.opacity(0.08)).padding(.horizontal, 20)
-                            
-                            // Individual cards
-                            LazyVStack(spacing: 12) {
-                                ForEach(remaining) { det in
-                                    DetectedSubscriptionCard(
-                                        det: det,
-                                        isAdding: isAdding == det.id,
-                                        isAdded: added.contains(det.id),
-                                        onAdd: { Task<Void, Never> { await addSubscription(det) } },
-                                        onSkip: {
-                                            RecurringSuggestionDismissalStore.dismiss(det)
-                                            withAnimation(.spring(response: 0.35)) {
-                                                _ = skipped.insert(det.id)
-                                            }
-                                        }
-                                    )
-                                }
-                            }
-                            .padding(.top, 12)
-                            .padding(.horizontal, 20)
-                            .padding(.bottom, 32)
-                        }
-                    }
-                }
+            if layout.isStandardIPhone {
+                phoneSheet
+            } else {
+                standardSheet
             }
-            .navigationBarTitleDisplayMode(.inline)
-            .navigationBarItems(trailing:
-                Button("Done") {
-                    onDismissAll()
-                    dismiss()
-                }
-                .font(.system(size: 15, weight: .medium))
-                .foregroundColor(Color(hex: "#C1AA78"))
-            )
         }
         .onAppear {
             for det in detected {
@@ -494,7 +418,198 @@ struct DetectedSubscriptionsSheet: View {
         .presentationDetents([.fraction(0.85), .large])
         .presentationDragIndicator(.visible)
     }
-    
+
+
+    private var standardSheet: some View {
+        ZStack {
+            Color(hex: "#141414").ignoresSafeArea()
+
+            if remaining.isEmpty {
+                VStack(spacing: 16) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 56))
+                        .foregroundStyle(Color.zifrGreen)
+                    Text("All Done!")
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundStyle(.white)
+                    Text(added.isEmpty ? "No subscriptions were added." : "\(added.count) subscription\(added.count == 1 ? "" : "s") added successfully.")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Color.white.opacity(0.6))
+                        .multilineTextAlignment(.center)
+
+                    Button("Done") {
+                        onDismissAll()
+                        dismiss()
+                    }
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 36)
+                    .padding(.vertical, 14)
+                    .background(Color(hex: "#C1AA78"))
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .padding(.top, 8)
+                }
+                .padding(32)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        // Summary header
+                        VStack(spacing: 6) {
+                            Text("Detected Subscriptions")
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundStyle(.white)
+                            Text("Found \(detected.count) recurring charge\(detected.count == 1 ? "" : "s") on \(cardName ?? "your card"). Add them to track automatically.")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Color.white.opacity(0.55))
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 24)
+                        }
+                        .padding(.top, 20)
+                        .padding(.bottom, 16)
+
+                        // Add All button
+                        if unaddedCount > 0 {
+                            Button {
+                                addRemaining()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "plus.circle.fill")
+                                    Text(added.isEmpty ? "Add All \(unaddedCount)" : "Add Remaining \(unaddedCount)")
+                                        .font(.system(size: 15, weight: .semibold))
+                                }
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 13)
+                                .background(Color(hex: "#C1AA78"))
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .padding(.horizontal, 20)
+                            }
+                            .padding(.bottom, 12)
+                        } else {
+                            HStack(spacing: 8) {
+                                Image(systemName: "checkmark.circle.fill")
+                                Text("All \(added.count) Added")
+                                    .font(.system(size: 15, weight: .semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(Color.zifrGreen)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, 12)
+                        }
+
+                        Divider().background(Color.white.opacity(0.08)).padding(.horizontal, 20)
+
+                        // Individual cards
+                        LazyVStack(spacing: 12) {
+                            ForEach(remaining) { det in
+                                DetectedSubscriptionCard(
+                                    det: det,
+                                    isAdding: isAdding == det.id,
+                                    isAdded: added.contains(det.id),
+                                    onAdd: { Task<Void, Never> { await addSubscription(det) } },
+                                    onSkip: { skip(det) }
+                                )
+                            }
+                        }
+                        .padding(.top, 12)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 32)
+                    }
+                }
+            }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarItems(trailing:
+            Button("Done") {
+                onDismissAll()
+                dismiss()
+            }
+            .font(.system(size: 15, weight: .medium))
+            .foregroundColor(Color(hex: "#C1AA78"))
+        )
+    }
+
+    private var scopeName: String? {
+        let ids = Set(displayItems.compactMap { $0.companyId ?? companyId })
+        if ids.count == 1, let id = ids.first,
+           let name = appState.companies.first(where: { $0.id == id })?.name { return name }
+        return cardId == nil ? nil : cardName
+    }
+
+    private var phoneSheet: some View {
+        PhoneReviewSheet(title: "Detected Subscriptions", subtitle: scopeName) {
+            Button("Done") { onDismissAll(); dismiss() }.buttonStyle(PhoneReviewButtonStyle(compact: true))
+        } content: {
+            if remaining.isEmpty {
+                PhoneReviewPanel(title: Text("Review complete")) {
+                    Text(added.isEmpty ? "No subscriptions were added." : "\(added.count) subscriptions added.")
+                }
+            } else {
+                PhoneReviewPanel(title: Text("Recurring charges")) {
+                    LabeledContent {
+                        Text(displayItems.count, format: .number).font(.title2.weight(.semibold)).monospacedDigit()
+                    } label: {
+                        if cardId != nil, let cardName { Text("Found on \(cardName)") }
+                        else { Text("Found in your accounts") }
+                    }
+                    if unaddedCount > 0 {
+                        Button(added.isEmpty ? "Add all (\(unaddedCount))" : "Add remaining (\(unaddedCount))", action: addRemaining)
+                            .buttonStyle(PhoneReviewButtonStyle(primary: true))
+                            .disabled(isAdding != nil)
+                    } else {
+                        Label("All \(added.count) added", systemImage: "checkmark.circle")
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                    Text(remaining.count == 1 ? "Subscription to review" : "Subscriptions to review").phoneSectionHeading()
+                    ForEach(remaining) { det in
+                        VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                            LabeledContent {
+                                (Text(det.amount, format: .currency(code: det.currency)) +
+                                    Text(det.frequency == "Yearly" ? " / yr" : " / mo").font(.caption).foregroundColor(PhoneBentoStyle.secondaryInk))
+                                    .monospacedDigit()
+                            } label: { Text(det.name) }
+                            .font(PhoneBentoStyle.rowTitle)
+                            Text("\(det.frequency) · \(det.occurrences) matching charges")
+                                .font(PhoneBentoStyle.rowSubtitle).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                            HStack(spacing: PhoneBentoSpacing.item) {
+                                Button("Skip") { skip(det) }.buttonStyle(PhoneReviewButtonStyle())
+                                Button {
+                                    Task { await addSubscription(det) }
+                                } label: {
+                                    if isAdding == det.id { ProgressView().accessibilityLabel("Adding subscription") }
+                                    else { Text(added.contains(det.id) ? "Added" : "Add") }
+                                }
+                                .buttonStyle(PhoneReviewButtonStyle(primary: true))
+                                .disabled(added.contains(det.id))
+                            }
+                            .disabled(isAdding != nil)
+                        }
+                        .padding(PhoneBentoSpacing.panelInset)
+                        .background { PhoneReportSectionGlass() }
+                    }
+                }
+            }
+        }
+    }
+
+    private func addRemaining() {
+        Task {
+            for det in remaining where !added.contains(det.id) {
+                await addSubscription(det)
+            }
+        }
+    }
+
+    private func skip(_ det: DetectedSubscription) {
+        RecurringSuggestionDismissalStore.dismiss(det)
+        withAnimation(.spring(response: 0.35)) { _ = skipped.insert(det.id) }
+    }
+
     @MainActor
     private func addSubscription(_ det: DetectedSubscription) async {
         isAdding = det.id

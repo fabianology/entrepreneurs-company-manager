@@ -607,6 +607,7 @@ struct EditSubscriptionSheet: View {
                     companyId: sub.companyId,
                     institutions: institutions,
                     cards: cards,
+                    sourceName: sub.name,
                     onSelect: { id, name in
                         sub.paymentMethodId = id
                         sub.paymentMethod = name
@@ -1134,6 +1135,7 @@ struct SubServiceHUD: View {
                     companyId: companyId,
                     institutions: institutions,
                     cards: cards,
+                    sourceName: draft.name,
                     onSelect: { id, name in
                         draft.paymentMethodId = id
                         draft.paymentMethod = name
@@ -1605,6 +1607,8 @@ struct PaymentMethodPickerView: View {
     let companyId: UUID
     let institutions: [Institution]
     let cards: [FinancialCard]
+    let sourceName: String
+    @Environment(MiloomDuoLayoutState.self) private var layout
     let onSelect: (UUID?, String) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var appState
@@ -1624,7 +1628,8 @@ struct PaymentMethodPickerView: View {
     @State private var selectedScope: String = "current"
 
     struct AccountDisplay: Identifiable {
-        let id = UUID()
+        var id: String { institutionId.uuidString + "/" + account.id }
+        var name: String { account.name.isEmpty ? account.type : account.name }
         let institutionId: UUID
         let instName: String
         let companyId: UUID
@@ -1736,6 +1741,158 @@ struct PaymentMethodPickerView: View {
     }
 
     var body: some View {
+        Group {
+            if layout.isStandardIPhone { phonePicker } else { legacyPicker }
+        }
+        .alert("Edit Custom Entry", isPresented: $showEditAlert) {
+            TextField("Entry Name", text: $editedItemName)
+            Button("Cancel", role: .cancel) {
+                itemToEdit = nil
+            }
+            Button("Save") {
+                if let oldName = itemToEdit {
+                    updateCustom(oldName: oldName, newName: editedItemName)
+                }
+                itemToEdit = nil
+            }
+        }
+    }
+
+    private var phonePicker: some View {
+        VStack(spacing: PhoneBentoSpacing.panelInset) {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.panelInset) {
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                    Text("Paid from").textCase(.uppercase).font(.callout.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Text(sourceName.isEmpty ? currentCompanyName : sourceName)
+                        .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+                PhoneReviewField {
+                    HStack {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("Search or enter a custom name", text: $searchText)
+                            .autocorrectionDisabled()
+                        if !searchText.isEmpty {
+                            Button { searchText = "" } label: { Image(systemName: "xmark.circle.fill") }
+                                .buttonStyle(.plain).accessibilityLabel("Clear search")
+                        }
+                    }
+                }
+                PhoneReportPillPicker(options: ["current", "all"], selection: $selectedScope) {
+                    Text($0 == "current" ? currentCompanyName : "All entities")
+                }
+            }
+            .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+            .padding(.top, PhoneBentoSpacing.section)
+            phoneSourceList
+        }
+        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .presentationDragIndicator(.visible)
+    }
+
+    private var phoneSourceList: some View {
+        List {
+            Section {
+                phoneRow("N/A", selected: currentMethod.isEmpty) {
+                    selectStandard(id: nil, name: "")
+                }
+            }
+            let customName = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !customName.isEmpty && !exactMatchExists {
+                Section {
+                    phoneRow("Use “\(customName)”", detail: "Custom payment source") { selectCustom(customName) }
+                }
+            }
+            if !filteredCustomMethods.isEmpty {
+                Section {
+                    ForEach(filteredCustomMethods, id: \.self) { method in
+                        phoneRow(method, selected: currentMethodId == nil && currentMethod == method) { selectCustom(method) }
+                            .swipeActions(edge: .leading) {
+                                Button {
+                                    itemToEdit = method
+                                    editedItemName = method
+                                    showEditAlert = true
+                                } label: { Label("Edit", systemImage: "pencil") }
+                                .tint(PhoneBentoStyle.activeReportTile)
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) { deleteCustom(method) } label: { Label("Delete", systemImage: "trash") }
+                                    .tint(PhoneBentoStyle.red)
+                            }
+                    }
+                } header: { phoneHeading("Custom entries") }
+            }
+            let uniqueName = currentMethodId == nil && !currentMethod.isEmpty &&
+                (accountDisplays.filter { $0.name == currentMethod }.count + effectiveCards.filter { $0.name == currentMethod }.count == 1)
+            if !filteredAccounts.isEmpty {
+                Section {
+                    ForEach(filteredAccounts) { entry in
+                        phoneRow(entry.name, last4: entry.account.last4,
+                                 detail: phoneDetail([entry.instName, entry.account.type], company: entry.companyId),
+                                 selected: currentMethod == entry.name && (currentMethodId == entry.institutionId || uniqueName)) {
+                            selectStandard(id: entry.institutionId, name: entry.name)
+                        }
+                    }
+                } header: { phoneHeading("Bank accounts") }
+            }
+            if !filteredCards.isEmpty {
+                Section {
+                    ForEach(filteredCards) { card in
+                        phoneRow(card.name, last4: card.last4 ?? "",
+                                 detail: phoneDetail([card.institutionName ?? "", card.type, card.cardHolderType], company: card.companyId),
+                                 selected: currentMethodId == card.id || (uniqueName && currentMethod == card.name)) {
+                            selectStandard(id: card.id, name: card.name)
+                        }
+                    }
+                } header: { phoneHeading("Cards") }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .contentMargins(.horizontal, PhoneCommandCenterContentWidth.sideInset, for: .scrollContent)
+        .listSectionSpacing(PhoneBentoSpacing.panelInset)
+        .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .contentMargins(.top, 0, for: .scrollContent)
+        .accessibilityIdentifier("payment.source.picker")
+    }
+
+    private func phoneDetail(_ parts: [String], company: UUID) -> String {
+        let entity = selectedScope == "all" ? allCompanies.first { $0.id == company }?.name : nil
+        return (parts + [entity ?? ""]).filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private func phoneHeading(_ title: LocalizedStringKey) -> some View {
+        Text(title).phoneSectionHeading(panelProvidesInset: true).textCase(nil)
+    }
+
+    private func phoneRow(_ title: String, last4: String = "", detail: String = "", selected: Bool = false,
+                          action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                    Text(title + (last4.isEmpty ? "" : "  •• " + last4)).font(PhoneBentoStyle.rowTitle)
+                    if !detail.isEmpty {
+                        Text(detail).font(PhoneBentoStyle.rowSubtitle).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    }
+                }
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark").font(.subheadline.bold()).foregroundStyle(Color.zifrGold)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .listRowInsets(EdgeInsets(top: 4, leading: PhoneBentoSpacing.panelInset, bottom: 4, trailing: PhoneBentoSpacing.panelInset))
+        .listRowBackground(Color.black.opacity(0.60))
+    }
+
+    private var legacyPicker: some View {
         VStack(spacing: 0) {
             // Search bar
             HStack(spacing: 12) {
@@ -2009,18 +2166,6 @@ struct PaymentMethodPickerView: View {
                 Text("Paid From")
                     .font(.system(size: 17, weight: .bold))
                     .foregroundStyle(Color(hex: "#C1AA78"))
-            }
-        }
-        .alert("Edit Custom Entry", isPresented: $showEditAlert) {
-            TextField("Entry Name", text: $editedItemName)
-            Button("Cancel", role: .cancel) {
-                itemToEdit = nil
-            }
-            Button("Save") {
-                if let oldName = itemToEdit {
-                    updateCustom(oldName: oldName, newName: editedItemName)
-                }
-                itemToEdit = nil
             }
         }
     }

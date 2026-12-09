@@ -3,6 +3,7 @@ import Supabase
 
 struct BusinessExpenseExportSheet: View {
     var initialCompanyId: UUID?
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(AppState.self) private var state
     @Environment(AuthViewModel.self) private var auth
     @Environment(\.dismiss) private var dismiss
@@ -25,38 +26,9 @@ struct BusinessExpenseExportSheet: View {
     private var blockers: [BusinessExpenseReview] { records.filter { !$0.missing.isEmpty } }
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Accountant export") {
-                    Picker("Entity", selection: $companyId) {
-                        Text("Choose Entity").tag(nil as UUID?)
-                        ForEach(state.companies.filter { $0.userId == auth.currentUser?.id }) { Text($0.name).tag(Optional($0.id)) }
-                    }
-                    DatePicker("From", selection: $start, in: ...end, displayedComponents: .date)
-                    DatePicker("Through", selection: $end, in: start...Date(), displayedComponents: .date)
-                    Text("\(records.count) confirmed expenses")
-                    Toggle("Include selected expenses’ receipts", isOn: $includeReceipts)
-                    Text("Shares the receipts attached to these expenses. Payment account names are included; account numbers are excluded.").font(.caption).foregroundStyle(.secondary)
-                }
-                if !blockers.isEmpty {
-                    Section("\(blockers.count) expenses need attention") {
-                        ForEach(blockers) { review in
-                            VStack(alignment: .leading) { Text(review.source.merchant); Text(review.missing.joined(separator: ", ")).font(.caption).foregroundStyle(.orange) }
-                        }
-                        Toggle("Export incomplete records for review", isOn: $incomplete)
-                    }
-                }
-                Section {
-                    Button(incomplete ? "Generate incomplete review export" : "Generate accountant CSV") { generate() }
-                        .disabled(companyId == nil || records.isEmpty || (!incomplete && !blockers.isEmpty) || model.isBusy)
-                    if model.isBusy { ProgressView("Preparing export…") }
-                    if !files.isEmpty { Button("Share generated files") { showShare = true } }
-                    Text("Generating an export does not confirm delivery to an accountant. Later edits are marked Changed since export.").font(.caption).foregroundStyle(.secondary)
-                }
-                if let error = model.error { Text(error).foregroundStyle(.orange) }
-                Section { Text(BusinessExpensePolicy.disclosure).font(.caption).foregroundStyle(.secondary) }
+            Group {
+                if layout.isStandardIPhone { phoneExport } else { standardExport }
             }
-            .navigationTitle("Export for Review").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() }.disabled(model.isBusy) } }
             .onAppear { companyId = initialCompanyId }
             .onChange(of: companyId) { _, _ in mutationId = UUID() }
             .onChange(of: start) { _, _ in mutationId = UUID() }
@@ -66,6 +38,106 @@ struct BusinessExpenseExportSheet: View {
             .sheet(isPresented: $showShare) { ExpenseFileShareSheet(files: files) }
         }.preferredColorScheme(.dark)
     }
+    private var standardExport: some View {
+        Form {
+            Section("Accountant export") {
+                entityPicker
+                dateRange
+                Text("\(records.count) confirmed expenses")
+                Toggle("Include selected expenses’ receipts", isOn: $includeReceipts)
+                Text("Shares the receipts attached to these expenses. Payment account names are included; account numbers are excluded.").font(.caption).foregroundStyle(.secondary)
+            }
+            if !blockers.isEmpty {
+                Section("\(blockers.count) expenses need attention") {
+                    incompleteControls
+                }
+            }
+            Section {
+                generateButton
+                if model.isBusy { ProgressView("Preparing export…") }
+                if !files.isEmpty { Button("Share generated files") { showShare = true } }
+                Text("Generating an export does not confirm delivery to an accountant. Later edits are marked Changed since export.").font(.caption).foregroundStyle(.secondary)
+            }
+            if let error = model.error { Text(error).foregroundStyle(.orange) }
+            Section { Text(BusinessExpensePolicy.disclosure).font(.caption).foregroundStyle(.secondary) }
+        }
+        .navigationTitle("Export for Review").navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() }.disabled(model.isBusy) } }
+    }
+
+    private var entityPicker: some View {
+        Picker("Entity", selection: $companyId) {
+            Text("Choose Entity").tag(nil as UUID?)
+            ForEach(state.companies.filter { $0.userId == auth.currentUser?.id }) { Text($0.name).tag(Optional($0.id)) }
+        }
+    }
+
+    @ViewBuilder private var dateRange: some View {
+        DatePicker("From", selection: $start, in: ...end, displayedComponents: .date)
+        DatePicker("Through", selection: $end, in: start...Date(), displayedComponents: .date)
+    }
+
+    @ViewBuilder private var incompleteControls: some View {
+        ForEach(blockers) { review in
+            VStack(alignment: .leading) { Text(review.source.merchant); Text(review.missing.joined(separator: ", ")).font(.caption).foregroundStyle(.orange) }
+        }
+        Toggle("Export incomplete records for review", isOn: $incomplete)
+    }
+
+    private var generateButton: some View {
+        Button(incomplete ? "Generate incomplete review export" : "Generate accountant CSV") { generate() }
+            .disabled(companyId == nil || records.isEmpty || (!incomplete && !blockers.isEmpty) || model.isBusy)
+    }
+
+    private var phoneExport: some View {
+        PhoneReviewSheet(title: "Accountant Export", subtitle: state.companies.first { $0.id == companyId }?.name) {
+            Button("Done") { dismiss() }.buttonStyle(PhoneReviewButtonStyle(compact: true)).disabled(model.isBusy)
+        } content: {
+            PhoneReviewPanel(title: Text("Export scope")) {
+                HStack {
+                    Text("Entity").accessibilityHidden(true)
+                    Spacer()
+                    entityPicker.labelsHidden().pickerStyle(.menu).tint(.white)
+                        .accessibilityLabel("Entity")
+                        .accessibilityIdentifier("tax.export.entity")
+                }
+                Divider()
+                dateRange
+            }
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                PhoneReviewPanel(title: Text("Export contents")) {
+                    LabeledContent("Confirmed expenses") {
+                        Text(records.count.formatted()).font(.title2.weight(.semibold)).monospacedDigit()
+                    }
+                    Divider()
+                    Toggle("Include receipts", isOn: $includeReceipts)
+                }
+                Text("Includes payment account names. Account numbers are excluded. Turn on receipts to include the files attached to these expenses.")
+                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal, PhoneBentoSpacing.panelInset)
+            }
+            if !blockers.isEmpty {
+                PhoneReviewPanel(title: Text("\(blockers.count) expenses need attention")) { incompleteControls }
+            }
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                generateButton.buttonStyle(PhoneReviewButtonStyle(primary: true))
+                if model.isBusy { ProgressView("Preparing export…") }
+                if !files.isEmpty {
+                    Button("Share generated files") { showShare = true }.buttonStyle(PhoneReviewButtonStyle())
+                    if let csv = files.first {
+                        Label(csv.lastPathComponent, systemImage: "doc.text")
+                            .font(.footnote).padding(.horizontal, PhoneBentoSpacing.panelInset)
+                    }
+                }
+                Text("Generating the CSV prepares it for sharing. Later edits are marked “Changed since export.”")
+                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal, PhoneBentoSpacing.panelInset)
+            }
+            if let error = model.error { Text(error).foregroundStyle(.orange) }
+            Text(BusinessExpensePolicy.disclosure).font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, PhoneBentoSpacing.panelInset)
+        }
+        .tint(PhoneBentoStyle.activeReportTile)
+    }
+
     private func generate() {
         guard let companyId else { return }
         Task {

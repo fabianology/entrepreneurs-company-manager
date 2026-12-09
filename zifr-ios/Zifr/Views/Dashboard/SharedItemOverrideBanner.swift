@@ -86,6 +86,9 @@ struct ResourceCredentialAccessCard: View {
     let resourceType: String
     let resourceID: UUID
     let ownerUserID: UUID
+    var usesPhoneDisclosure = false
+    var usesPhonePanel = false
+    @State private var showsCredentialDetails = false
     var onStatusChange: ((String) -> Void)? = nil
 
     @Environment(AuthViewModel.self) private var authVM
@@ -150,7 +153,7 @@ struct ResourceCredentialAccessCard: View {
 
     var body: some View {
         if let status, status != "not_ready", status != "unavailable" {
-            ZifrSheetCard(title: "SECURE CREDENTIALS", icon: "lock.shield") {
+            credentialPanel {
                 VStack(alignment: .leading, spacing: 14) {
                     switch status {
                     case "ready":
@@ -253,7 +256,7 @@ struct ResourceCredentialAccessCard: View {
                 .font(.subheadline)
             }
         } else if status == "not_ready", authVM.currentUser?.id == ownerUserID {
-            ZifrSheetCard(title: "SECURE CREDENTIALS", icon: "lock.shield") {
+            credentialPanel {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Activate encrypted credentials for this resource only. You need a trusted, unlocked Password Vault and readable existing credentials.")
                         .foregroundStyle(.secondary)
@@ -282,7 +285,7 @@ struct ResourceCredentialAccessCard: View {
                 Text("Miloom will verify the encrypted copy before replacing legacy credential fields. This does not automatically share a password with anyone.")
             }
         } else if errorMessage != nil {
-            ZifrSheetCard(title: "SECURE CREDENTIALS", icon: "lock.shield") {
+            credentialPanel {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Credential access couldn't be checked. Try again when connected.")
                         .foregroundStyle(.secondary)
@@ -306,6 +309,26 @@ struct ResourceCredentialAccessCard: View {
             }
     }
 
+    @ViewBuilder private func credentialPanel<Content: View>(@ViewBuilder content: @escaping () -> Content) -> some View {
+        if usesPhonePanel {
+            PhoneReviewPanel(title: Text("Secure credentials"), content: content)
+        } else if usesPhoneDisclosure {
+            DisclosureGroup(isExpanded: $showsCredentialDetails) {
+                content().padding(.top, PhoneBentoSpacing.item)
+            } label: {
+                Text("Secure credentials").font(PhoneBentoStyle.rowTitle)
+            }
+            .tint(.white)
+            .padding(PhoneBentoSpacing.panelInset)
+            .background { PhoneReportSectionGlass() }
+            .onChange(of: showsCredentialDetails) { _, expanded in
+                if !expanded { clearPlaintext() }
+            }
+        } else {
+            ZifrSheetCard(title: "SECURE CREDENTIALS", icon: "lock.shield", content: content)
+        }
+    }
+
     private func credentialRow(_ title: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title.uppercased())
@@ -326,7 +349,7 @@ struct ResourceCredentialAccessCard: View {
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
-        .tint(Color(hex: "#C1AA78"))
+        .tint(usesPhonePanel ? PhoneBentoStyle.activeReportTile : Color(hex: "#C1AA78"))
         .disabled(isWorking)
     }
 

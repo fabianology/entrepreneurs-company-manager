@@ -532,6 +532,7 @@ struct AddSubscriptionWizard: View {
                                 companyId: sub.companyId,
                                 institutions: institutions,
                                 cards: cards,
+                                sourceName: sub.name,
                                 onSelect: { id, name in
                                     sub.paymentMethodId = id
                                     sub.paymentMethod = name

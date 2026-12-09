@@ -41,6 +41,7 @@ struct TaxOpportunitiesButton: View {
 
 struct TaxOpportunitiesView: View {
     var initialCompanyId: UUID? = nil
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(AppState.self) private var state
     @Environment(AuthViewModel.self) private var auth
     @Environment(\.dismiss) private var dismiss
@@ -56,61 +57,11 @@ struct TaxOpportunitiesView: View {
     private var filtered: [BusinessExpenseReview] { scoped.filter { filter.includes($0) } }
     var body: some View {
         NavigationStack {
-            List {
-                if let error = model.error { Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange); Button("Try again") { Task { await model.refresh(state) } } } }
-                Section {
-                    Picker("Entity", selection: $companyId) {
-                        Text("All Entities").tag(nil as UUID?)
-                        ForEach(companies) { Text($0.name).tag(Optional($0.id)) }
-                    }
-                    Picker("Show", selection: $filter) { ForEach(BusinessExpenseFilter.allCases) { Text($0.rawValue).tag($0) } }
-                }
-                Section {
-                    Text("\(scoped.filter { BusinessExpenseFilter.needsReview.includes($0) }.count) purchases need review")
-                    ForEach(confirmedTotals, id: \.0) { currency, total in
-                        LabeledContent("Confirmed · \(currency)", value: BusinessExpensePolicy.money(total, currency: currency))
-                    }
-                    if let companyId {
-                        let outside = scoped.filter { $0.source.sourceCompanyId != companyId && BusinessExpenseFilter.needsReview.includes($0) }.count
-                        if outside > 0 { Text("\(outside) potential expenses found outside this Entity’s accounts").font(.footnote).foregroundStyle(.secondary) }
-                    }
-                } footer: { Text("Confirmed amounts reflect business use. They are not tax deductions or estimated savings.") }
-                if let job = state.businessExpenseJob {
-                    Section("Latest scan") {
-                        LabeledContent(job.state.capitalized, value: "\(job.scanned) checked · \(job.suggested) suggested")
-                        Text("Scan range: \(job.dateFrom) through \(job.dateTo)").font(.caption).foregroundStyle(.secondary)
-                        if job.isActive { ProgressView("Screening available transactions…") }
-                        if let code = job.errorCode { Text(scanMessage(code)).font(.footnote).foregroundStyle(.orange) }
-                    }
-                }
-                Section(filter.rawValue) {
-                    if filtered.isEmpty {
-                        Text("No expenses in this view. You can review a purchase manually from Transactions or enable AI screening in Settings.")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    ForEach(filtered) { review in
-                        Button { selectedReview = review } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack { Text(review.source.merchant).fontWeight(.semibold); Spacer(); Text(BusinessExpensePolicy.money(review.source.amount, currency: review.source.currency)) }
-                                Text("\(review.source.accountName) · \(review.source.date)").font(.caption).foregroundStyle(.secondary)
-                                Text(review.statusLabel).font(.caption).foregroundStyle(Color.zifrGold)
-                                if review.changedSinceExport { Text("Changed since export").font(.caption).foregroundStyle(.orange) }
-                                if let allocation = review.allocation {
-                                    Text("\(companies.first { $0.id == allocation.companyId }?.name ?? "Entity") · \(Double(allocation.businessBasisPoints) / 100, specifier: "%.2f")% business use").font(.caption)
-                                } else if review.suggestions.count > 1 { Text("Choose which Entity this was for").font(.caption) }
-                            }
-                        }.foregroundStyle(.primary)
-                    }
-                }
-                Section { Text(BusinessExpensePolicy.disclosure).font(.caption).foregroundStyle(.secondary) }
-            }
-            .scrollContentBackground(.hidden).background(Color(hex: "#1C1C1E"))
-            .navigationTitle("Tax Opportunities").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { showExport = true } label: { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("Accountant export")
-                    Button { showSettings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Screening settings")
+            Group {
+                if layout.isStandardIPhone {
+                    phoneReport
+                } else {
+                    standardList
                 }
             }
             .sheet(item: $selectedReview) { BusinessExpenseReviewSheet(initialReview: $0) }
@@ -136,6 +87,269 @@ struct TaxOpportunitiesView: View {
         }
         .preferredColorScheme(.dark)
     }
+    private var standardList: some View {
+        List {
+            if let error = model.error { Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange); Button("Try again") { Task { await model.refresh(state) } } } }
+            Section {
+                entityPicker
+                reviewFilterPicker
+            }
+            Section {
+                Text("\(needsReview.count) purchases need review")
+                ForEach(confirmedTotals, id: \.0) { currency, total in
+                    LabeledContent("Confirmed · \(currency)", value: BusinessExpensePolicy.money(total, currency: currency))
+                }
+                outsideAccountNote
+            } footer: { summaryFootnote }
+            if let job = state.businessExpenseJob {
+                Section("Latest scan") {
+                    scanContent(job)
+                }
+            }
+            Section(filter.rawValue) {
+                if filtered.isEmpty {
+                    Text("No expenses in this view. You can review a purchase manually from Transactions or enable AI screening in Settings.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                ForEach(filtered) { review in
+                    Button { selectedReview = review } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack { Text(review.source.merchant).fontWeight(.semibold); Spacer(); Text(BusinessExpensePolicy.money(review.source.amount, currency: review.source.currency)) }
+                            reviewMetadata(review)
+                        }
+                    }.foregroundStyle(.primary)
+                }
+            }
+            Section { Text(BusinessExpensePolicy.disclosure).font(.caption).foregroundStyle(.secondary) }
+        }
+        .scrollContentBackground(.hidden).background(Color(hex: "#1C1C1E"))
+        .navigationTitle("Tax Opportunities").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { showExport = true } label: { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("Accountant export")
+                Button { showSettings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Screening settings")
+            }
+        }
+    }
+
+    private var entityPicker: some View {
+        Picker("Entity", selection: $companyId) {
+            Text("All Entities").tag(nil as UUID?)
+            ForEach(companies) { Text($0.name).tag(Optional($0.id)) }
+        }
+    }
+
+    private var reviewFilterPicker: some View {
+        Picker("Show", selection: $filter) { ForEach(BusinessExpenseFilter.allCases) { Text($0.rawValue).tag($0) } }
+    }
+
+    private var needsReview: [BusinessExpenseReview] { scoped.filter(BusinessExpenseFilter.needsReview.includes) }
+
+    private var summaryFootnote: Text { Text("Confirmed amounts reflect business use. They are not tax deductions or estimated savings.") }
+
+    @ViewBuilder
+    private var outsideAccountNote: some View {
+        if let companyId {
+            let outside = needsReview.filter { $0.source.sourceCompanyId != companyId }.count
+            if outside > 0 { Text("\(outside) potential expenses found outside this Entity’s accounts").font(.footnote).foregroundStyle(.secondary) }
+        }
+    }
+
+    @ViewBuilder
+    private func reviewMetadata(_ review: BusinessExpenseReview) -> some View {
+        Text("\(review.source.accountName) · \(review.source.date)").font(.caption).foregroundStyle(.secondary)
+        Text(review.statusLabel).font(.caption).foregroundStyle(Color.zifrGold)
+        if review.changedSinceExport { Text("Changed since export").font(.caption).foregroundStyle(.orange) }
+        if let allocation = review.allocation {
+            Text("\(companies.first { $0.id == allocation.companyId }?.name ?? "Entity") · \(Double(allocation.businessBasisPoints) / 100, specifier: "%.2f")% business use").font(.caption)
+        } else if review.suggestions.count > 1 { Text("Choose which Entity this was for").font(.caption) }
+    }
+
+    @ViewBuilder
+    private func scanContent(_ job: BusinessExpenseJob) -> some View {
+        LabeledContent(job.state.capitalized, value: "\(job.scanned) checked · \(job.suggested) suggested")
+        Text("Scan range: \(job.dateFrom) through \(job.dateTo)").font(.caption).foregroundStyle(.secondary)
+        if job.isActive { ProgressView("Screening available transactions…") }
+        if let code = job.errorCode { Text(scanMessage(code)).font(.footnote).foregroundStyle(.orange) }
+    }
+
+    private var entityName: String {
+        state.companies.first { $0.id == companyId }?.name ?? String(localized: "All Entities")
+    }
+
+    private var phoneReport: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        phoneTitle.fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 4)
+                        phoneActions
+                    }
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                        phoneTitle
+                        phoneActions.frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                    VStack(spacing: 0) {
+                        phoneFilter("Entity", value: entityName) { entityPicker }
+                        Divider()
+                        phoneFilter("Show", value: filter.rawValue) { reviewFilterPicker }
+                    }
+                    .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                    .padding(.vertical, 6)
+                    .background { PhoneReportSectionGlass() }
+
+                    if let error = model.error {
+                        HStack {
+                            Label(error == "Auth session missing." ? String(localized: "Session unavailable") : error,
+                                  systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                            Spacer()
+                            Button("Try again") { Task { await model.refresh(state) } }
+                                .fontWeight(.semibold)
+                                .frame(minHeight: 44)
+                        }
+                        .font(.footnote)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                    Text("Review summary").phoneSectionHeading()
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                        LabeledContent("Purchases to review") {
+                            Text(needsReview.count, format: .number).font(.title2.weight(.semibold))
+                        }
+                        ForEach(confirmedTotals, id: \.0) { currency, total in
+                            Divider()
+                            LabeledContent("Confirmed · \(currency)", value: BusinessExpensePolicy.money(total, currency: currency))
+                        }
+                        outsideAccountNote
+                    }
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .padding(PhoneBentoSpacing.panelInset)
+                    .background { PhoneReportSectionGlass() }
+                    summaryFootnote.font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                }
+
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                    Text(filter == .needsReview ? String(localized: "Needs review") : filter.rawValue).phoneSectionHeading()
+                    let reviews = filtered
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if reviews.isEmpty {
+                            VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                                Text(filter == .needsReview ? "No expenses to review" : "No expenses in this view.")
+                                    .font(PhoneBentoStyle.rowTitle)
+                                Text("Review a purchase manually from Transactions or enable AI screening in Settings.")
+                                    .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                            }
+                            .padding(.vertical, PhoneBentoSpacing.panelInset)
+                        }
+                        ForEach(reviews) { review in
+                            if review.id != reviews.first?.id { Divider() }
+                            Button { selectedReview = review } label: {
+                                HStack(spacing: PhoneBentoSpacing.item) {
+                                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                                        LabeledContent {
+                                            Text(BusinessExpensePolicy.money(review.source.amount, currency: review.source.currency)).monospacedDigit()
+                                        } label: { Text(review.source.merchant) }
+                                        .foregroundStyle(.white)
+                                        .font(PhoneBentoStyle.rowTitle)
+                                        reviewMetadata(review)
+                                    }
+                                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                                        .foregroundStyle(PhoneBentoStyle.secondaryInk).accessibilityHidden(true)
+                                }
+                                .padding(.vertical, PhoneBentoSpacing.item)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                        }
+                    }
+                    .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                    .background { PhoneReportSectionGlass() }
+                }
+                if let job = state.businessExpenseJob {
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                        Text("Latest scan").phoneSectionHeading()
+                        VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) { scanContent(job) }
+                            .font(.subheadline)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(PhoneBentoSpacing.panelInset)
+                            .background { PhoneReportSectionGlass() }
+                    }
+                }
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.tileInset) {
+                    Divider()
+                    Text(BusinessExpensePolicy.disclosure).font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+                .padding(.horizontal, PhoneBentoSpacing.panelInset)
+            }
+            .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+            .padding(.vertical, PhoneBentoSpacing.section)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .scrollIndicators(.hidden)
+        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .toolbar(.hidden, for: .navigationBar)
+        .presentationDragIndicator(.visible)
+    }
+
+    private var phoneTitle: some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+            Text("Tax Opportunities").textCase(.uppercase).font(.callout.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            Text(entityName).font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+        }
+    }
+
+    private var phoneActions: some View {
+        HStack(spacing: 0) {
+            Button { showExport = true } label: {
+                Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44).contentShape(Rectangle())
+            }.accessibilityLabel("Accountant export")
+            Button { showSettings = true } label: {
+                Image(systemName: "gearshape").frame(width: 44, height: 44).contentShape(Rectangle())
+            }.accessibilityLabel("Screening settings")
+            Button { dismiss() } label: {
+                Text("Done").font(PhoneBentoStyle.rowTitle)
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(.white.opacity(0.10), in: Capsule())
+                    .frame(minHeight: 44)
+            }
+        }
+    }
+
+    private func phoneFilter(_ title: LocalizedStringKey, value: String, @ViewBuilder options: () -> some View) -> some View {
+        HStack {
+            Text(title).font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            Spacer()
+            Menu { options() } label: {
+                HStack(spacing: 8) {
+                    Text(value).font(PhoneBentoStyle.rowTitle)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold))
+                        .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .background {
+                    if #available(iOS 26.0, *) {
+                        Color.clear.glassEffect(.clear.tint(.black.opacity(0.82)).interactive(), in: Capsule())
+                    } else {
+                        Capsule().fill(.ultraThinMaterial).overlay { Capsule().fill(.black.opacity(0.82)) }
+                    }
+                }
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel(Text(title)).accessibilityValue(Text(value))
+        }
+    }
+
     private var confirmedTotals: [(String, Decimal)] {
         var totals: [String: Decimal] = [:]
         for review in scoped where review.decision == "confirmed" && ["active", "disconnected"].contains(review.sourceState) {
@@ -154,6 +368,7 @@ struct TaxOpportunitiesView: View {
 }
 
 struct TaxScreeningSetupSheet: View {
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(AppState.self) private var state
     @Environment(AuthViewModel.self) private var auth
     @Environment(AccessController.self) private var access
@@ -190,58 +405,20 @@ struct TaxScreeningSetupSheet: View {
     }
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    Toggle("Find potential business expenses", isOn: $settings.enabled)
-                    Text("Miloom scans your connected accounts, including personal accounts, using transaction details and your business context. Newly connected accounts are included automatically. You decide whether each suggestion is business-related.").font(.footnote)
-                    Text("AI receives merchant, amount, category, recurrence, and relevant business context. Account credentials, account numbers, and receipt images are excluded.").font(.footnote).foregroundStyle(.secondary)
-                    if !access.isPro { Text("Automated screening requires Pro. Manual review, documentation, and export remain available.").font(.footnote).foregroundStyle(Color.zifrGold) }
-                } header: { Text("One feature-level opt-in") }
-                Section("Business context") {
-                    ForEach($profiles) { $profile in
-                        VStack(alignment: .leading) {
-                            Toggle(state.companies.first { $0.id == profile.companyId }?.name ?? "Entity", isOn: $profile.enabled)
-                            if profile.enabled { TextField("What does this business do?", text: $profile.activity, axis: .vertical).lineLimit(2...4) }
-                        }
-                    }
-                    if profiles.isEmpty { Text("Create a business Entity before enabling screening.") }
+            Group {
+                if layout.isStandardIPhone {
+                    phoneSettings
+                        .alert("Delete all Tax Opportunities history?", isPresented: $showDeleteHistory) {
+                            deleteHistoryButton
+                            Button("Cancel", role: .cancel) {}
+                        } message: { deleteHistoryMessage }
+                } else {
+                    standardSettings
+                        .confirmationDialog("Delete all Tax Opportunities history?", isPresented: $showDeleteHistory, titleVisibility: .visible) {
+                            deleteHistoryButton
+                        } message: { deleteHistoryMessage }
                 }
-                Section {
-                    ForEach(accounts, id: \.0) { account in
-                        Toggle(account.1, isOn: Binding(get: { settings.excludedAccountIds.contains(account.0) }, set: { excluded in
-                            let aliases = state.businessExpenseAccounts.filter { $0.exclusionKey == account.0 }.flatMap { [$0.accountId, $0.canonicalAccountId].compactMap { $0 } }
-                            settings.excludedAccountIds.removeAll { $0 == account.0 || aliases.contains($0) }
-                            if excluded { settings.excludedAccountIds.append(account.0) }
-                        }))
-                    }
-                } header: { Text("Exclude accounts (optional)") } footer: { Text("Turn on an exclusion to keep that account out of screening. This does not delete existing review records.") }
-                Section("Historical scan") {
-                    DatePicker("From", selection: $start, in: ...end, displayedComponents: .date)
-                    DatePicker("Through", selection: $end, in: start...Date(), displayedComponents: .date)
-                    Text("Only available posted history is analyzed. One AI action covers up to 25 eligible purchases; unchanged results are reused.").font(.caption).foregroundStyle(.secondary)
-                    Button("Save and scan available history") { save(scan: true) }
-                        .disabled(!access.isPro || !settings.enabled || profiles.filter { $0.enabled && !$0.activity.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.isEmpty || model.isBusy)
-                }
-                Section {
-                    Toggle("Reset learned associations when saving", isOn: $resetLearning)
-                    Text("Keeps your review and export history. Earlier confirmations will no longer influence future suggestions.").font(.caption).foregroundStyle(.secondary)
-                }
-                Section {
-                    Button("Delete Tax Opportunities history", role: .destructive) { showDeleteHistory = true }.disabled(model.isBusy)
-                } footer: { Text("Deletes business reviews, learning history, private linked receipts, and server export snapshots. Your financial transactions remain unchanged.") }
-                if let error = model.error { Section { Text(error).foregroundStyle(.orange) } }
-                Section { Text(BusinessExpensePolicy.disclosure).font(.caption) }
             }
-            .navigationTitle("Screening Settings").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(model.isBusy) }
-                ToolbarItem(placement: .confirmationAction) { Button("Save") { save(scan: false) }.disabled(model.isBusy) }
-            }
-            .confirmationDialog("Delete all Tax Opportunities history?", isPresented: $showDeleteHistory, titleVisibility: .visible) {
-                Button("Delete history and pause screening", role: .destructive) {
-                    Task { if await model.perform(state, operation: { try await DataRepository.shared.deleteBusinessExpenseHistory() }) { dismiss() } }
-                }
-            } message: { Text("This removes review records, linked private receipts, and server export snapshots. Previously downloaded files cannot be recalled.") }
             .onAppear {
                 settings = state.businessExpenseSettings
                 // Preselect screening only for first-time setup; preserve saved choices.
@@ -252,6 +429,161 @@ struct TaxScreeningSetupSheet: View {
             }
         }.preferredColorScheme(.dark)
     }
+    private var deleteHistoryButton: some View {
+        Button("Delete history and pause screening", role: .destructive) {
+            Task {
+                if await model.perform(state, operation: { try await DataRepository.shared.deleteBusinessExpenseHistory() }) {
+                    dismiss()
+                }
+            }
+        }
+    }
+
+    private var deleteHistoryMessage: Text {
+        Text("This removes review records, linked private receipts, and server export snapshots. Previously downloaded files cannot be recalled.")
+    }
+
+    private var standardSettings: some View {
+        Form {
+            Section {
+                Toggle("Find potential business expenses", isOn: $settings.enabled)
+                Text("Miloom scans your connected accounts, including personal accounts, using transaction details and your business context. Newly connected accounts are included automatically. You decide whether each suggestion is business-related.").font(.footnote)
+                Text("AI receives merchant, amount, category, recurrence, and relevant business context. Account credentials, account numbers, and receipt images are excluded.").font(.footnote).foregroundStyle(.secondary)
+                if !access.isPro { Text("Automated screening requires Pro. Manual review, documentation, and export remain available.").font(.footnote).foregroundStyle(Color.zifrGold) }
+            } header: { Text("One feature-level opt-in") }
+            Section("Business context") {
+                ForEach($profiles) { $profile in
+                    VStack(alignment: .leading) {
+                        Toggle(state.companies.first { $0.id == profile.companyId }?.name ?? "Entity", isOn: $profile.enabled)
+                        if profile.enabled { TextField("What does this business do?", text: $profile.activity, axis: .vertical).lineLimit(2...4) }
+                    }
+                }
+                if profiles.isEmpty { Text("Create a business Entity before enabling screening.") }
+            }
+            Section {
+                accountToggles
+            } header: { Text("Exclude accounts (optional)") } footer: { Text("Turn on an exclusion to keep that account out of screening. This does not delete existing review records.") }
+            Section("Historical scan") {
+                scanDates
+                Text("Only available posted history is analyzed. One AI action covers up to 25 eligible purchases; unchanged results are reused.").font(.caption).foregroundStyle(.secondary)
+                scanButton
+            }
+            Section {
+                Toggle("Reset learned associations when saving", isOn: $resetLearning)
+                Text("Keeps your review and export history. Earlier confirmations will no longer influence future suggestions.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Button("Delete Tax Opportunities history", role: .destructive) { showDeleteHistory = true }.disabled(model.isBusy)
+            } footer: { Text("Deletes business reviews, learning history, private linked receipts, and server export snapshots. Your financial transactions remain unchanged.") }
+            if let error = model.error { Section { Text(error).foregroundStyle(.orange) } }
+            Section { Text(BusinessExpensePolicy.disclosure).font(.caption) }
+        }
+        .navigationTitle("Screening Settings").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(model.isBusy) }
+            ToolbarItem(placement: .confirmationAction) { Button("Save") { save(scan: false) }.disabled(model.isBusy) }
+        }
+    }
+
+    private var accountToggles: some View {
+        ForEach(accounts, id: \.0) { account in
+            Toggle(account.1, isOn: Binding(get: { settings.excludedAccountIds.contains(account.0) }, set: { excluded in
+                let aliases = state.businessExpenseAccounts.filter { $0.exclusionKey == account.0 }.flatMap { [$0.accountId, $0.canonicalAccountId].compactMap { $0 } }
+                settings.excludedAccountIds.removeAll { $0 == account.0 || aliases.contains($0) }
+                if excluded { settings.excludedAccountIds.append(account.0) }
+            }))
+        }
+    }
+
+    @ViewBuilder private var scanDates: some View {
+        DatePicker("From", selection: $start, in: ...end, displayedComponents: .date)
+        DatePicker("Through", selection: $end, in: start...Date(), displayedComponents: .date)
+    }
+
+    private var scanButton: some View {
+        Button("Save and scan available history") { save(scan: true) }
+            .disabled(!access.isPro || !settings.enabled || profiles.filter { $0.enabled && !$0.activity.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.isEmpty || model.isBusy)
+    }
+
+    private var phoneSettings: some View {
+        PhoneReviewSheet(title: "Screening Settings", subtitle: "Tax Opportunities") {
+            HStack(spacing: 6) {
+                Button("Cancel") { dismiss() }.buttonStyle(PhoneReviewButtonStyle(compact: true))
+                Button("Save") { save(scan: false) }.buttonStyle(PhoneReviewButtonStyle(primary: true, compact: true))
+            }
+            .disabled(model.isBusy)
+        } content: {
+            PhoneReviewPanel(title: Text("Expense screening")) {
+                Toggle("Find potential business expenses", isOn: $settings.enabled)
+                    .font(PhoneBentoStyle.rowTitle)
+                Text("Review suggestions from connected accounts, including personal accounts. New accounts are included automatically. You decide which purchases are business-related.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                DisclosureGroup("What AI can see") {
+                    Text("Merchant, amount, category, recurrence, and relevant business context. Credentials, account numbers, and receipt images are excluded.")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.footnote).tint(.white)
+                if !access.isPro {
+                    Text("Automated screening requires Pro. Manual review, documentation, and export remain available.")
+                        .font(.footnote).foregroundStyle(Color.zifrGold)
+                }
+            }
+            PhoneReviewPanel(title: Text("Business context")) {
+                ForEach($profiles) { $profile in
+                    Toggle(state.companies.first { $0.id == profile.companyId }?.name ?? "Entity", isOn: $profile.enabled)
+                        .font(PhoneBentoStyle.rowTitle)
+                    if profile.enabled {
+                        VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                            Text("Business activity").font(.caption).foregroundStyle(.secondary)
+                            TextField("What does this business do?", text: $profile.activity, axis: .vertical)
+                                .lineLimit(2...4).padding(10)
+                                .background(PhoneBentoStyle.financialTile, in: RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+                }
+                if profiles.isEmpty { Text("Create a business Entity before enabling screening.") }
+            }
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                PhoneReviewPanel(title: Text("Account exclusions")) {
+                    DisclosureGroup {
+                        accountToggles.tint(PhoneBentoStyle.activeReportTile)
+                    } label: {
+                        LabeledContent("Excluded accounts", value: "\(accounts.filter { settings.excludedAccountIds.contains($0.0) }.count) excluded")
+                    }
+                    .tint(.secondary)
+                }
+                settingsNote("Exclude an account to skip it in future screening. Its existing reviews stay available.")
+            }
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                PhoneReviewPanel(title: Text("Historical scan")) { scanDates }
+                settingsNote("Scans posted history. One AI action covers up to 25 eligible purchases. Unchanged results are reused.")
+                scanButton.buttonStyle(PhoneReviewButtonStyle(primary: true))
+            }
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                PhoneReviewPanel(title: Text("Review history")) {
+                    Toggle("Reset learned associations on save", isOn: $resetLearning)
+                    Text("Earlier confirmations will stop influencing suggestions. Review and export history is kept.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Button(role: .destructive) { showDeleteHistory = true } label: {
+                    Text("Delete Tax Opportunities history").font(PhoneBentoStyle.rowTitle)
+                        .foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: 44)
+                        .background(PhoneBentoStyle.red, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain).disabled(model.isBusy)
+                settingsNote("Deletes reviews, learned associations, private linked receipts, and server export snapshots. Financial transactions are kept.")
+            }
+            if let error = model.error { Text(error).foregroundStyle(.orange) }
+            Text(BusinessExpensePolicy.disclosure).font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, PhoneBentoSpacing.panelInset)
+        }
+        .tint(PhoneBentoStyle.activeReportTile)
+    }
+
+    private func settingsNote(_ text: LocalizedStringKey) -> some View {
+        Text(text).font(.caption).foregroundStyle(.secondary).padding(.horizontal, PhoneBentoSpacing.panelInset)
+    }
+
     private func save(scan: Bool) {
         Task {
             if await model.perform(state, operation: {

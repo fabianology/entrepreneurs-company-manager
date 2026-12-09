@@ -56,6 +56,12 @@ struct InstitutionAccount: Codable, Identifiable, Hashable {
     var isCard: Bool {
         ["Credit Card", "Debit Card", "Debit (Linked)", "FSA", "HSA"].contains(type)
     }
+
+    var isInvestment: Bool {
+        let type = type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return type == "investing" || ["investment", "brokerage", "401", "ira", "529", "retirement"]
+            .contains { type.contains($0) }
+    }
 }
 
 struct Institution: Identifiable, Codable, Hashable {

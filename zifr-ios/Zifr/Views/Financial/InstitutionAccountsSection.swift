@@ -34,8 +34,8 @@ struct InstitutionAccountsSection: View {
             }
         }
 
-        static func category(for accountType: String) -> AccountCategory {
-            let type = accountType
+        static func category(for account: InstitutionAccount) -> AccountCategory {
+            let type = account.type
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
 
@@ -43,13 +43,7 @@ struct InstitutionAccountsSection: View {
                 return .cash
             }
 
-            if type == "investing"
-                || type.contains("investment")
-                || type.contains("brokerage")
-                || type.contains("401")
-                || type.contains("ira")
-                || type.contains("529")
-                || type.contains("retirement") {
+            if account.isInvestment {
                 return .investments
             }
 
@@ -82,7 +76,7 @@ struct InstitutionAccountsSection: View {
 
         return AccountCategory.allCases.compactMap { category in
             let accounts = indexedAccounts.filter {
-                AccountCategory.category(for: $0.account.type) == category
+                AccountCategory.category(for: $0.account) == category
             }
             guard !accounts.isEmpty else { return nil }
             return AccountGroup(category: category, accounts: accounts)

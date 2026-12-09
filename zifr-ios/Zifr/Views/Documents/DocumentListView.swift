@@ -19,6 +19,10 @@ struct DocumentListView: View {
     var presentation: Presentation = .combined
     var categorySelection: Binding<String>?
     var topContentInset: CGFloat?
+    var phoneReportShare: AnyView?
+    var phoneReportNavigation: AnyView?
+    @State private var phoneDetailID: UUID?
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(AppState.self) private var appState
     @Environment(OnboardingStateManager.self) private var onboardingState
     @Environment(AuthViewModel.self) private var authVM
@@ -94,7 +98,27 @@ struct DocumentListView: View {
         ZStack(alignment: .top) {
             switch presentation {
             case .combined:
-                combinedContent
+                if let phoneReportShare {
+                    phoneVault(share: phoneReportShare)
+                        .navigationDestination(isPresented: Binding(
+                            get: { phoneDetailID != nil },
+                            set: { if !$0 { phoneDetailID = nil } }
+                        )) {
+                            if let doc = documents.first(where: { $0.id == phoneDetailID }) {
+                                PhoneDocumentDetail(doc: doc, companyName: company.name,
+                                                    onEdit: canEditDocument(doc) ? { editingDoc = doc } : nil,
+                                                    onOpen: { openDocument(doc) })
+                                    .id(doc.id)
+                                    .overlay(alignment: .bottom) { phoneReportNavigation }
+                                    .toolbar(.hidden, for: .navigationBar, .tabBar)
+                            }
+                        }
+                        .onChange(of: documents.first { $0.id == phoneDetailID }?.id) { _, id in
+                            if id == nil { phoneDetailID = nil }
+                        }
+                } else {
+                    combinedContent
+                }
             case .scrolling:
                 ScrollView {
                     VStack(spacing: 16) {
@@ -130,7 +154,7 @@ struct DocumentListView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if presentation == .combined && canEdit {
+            if presentation == .combined && phoneReportShare == nil && canEdit {
                 scanButton.padding(.bottom, scanButtonBottomInset)
             }
         }
@@ -370,23 +394,7 @@ struct DocumentListView: View {
     }
 
     private var scanButton: some View {
-        Button {
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            guard accessController.request(
-                .documentUpload,
-                source: "document_scanner",
-                appState: appState,
-                userId: authVM.currentUser?.id
-            ) else {
-                showPremiumUpgrade = true
-                return
-            }
-            if aiConsentStatus == "unset" {
-                showAIConsentAlert = true
-            } else {
-                isScanning = true
-            }
-        } label: {
+        Button(action: startScanning) {
             HStack(spacing: 6) {
                 Image(systemName: "viewfinder")
                     .font(.system(size: 13, weight: .bold))
@@ -404,6 +412,24 @@ struct DocumentListView: View {
         }
     }
 
+    private func startScanning() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        guard accessController.request(
+            .documentUpload,
+            source: "document_scanner",
+            appState: appState,
+            userId: authVM.currentUser?.id
+        ) else {
+            showPremiumUpgrade = true
+            return
+        }
+        if aiConsentStatus == "unset" {
+            showAIConsentAlert = true
+        } else {
+            isScanning = true
+        }
+    }
+
     private var receiptItems: [ReceiptVaultItem] {
         ReceiptVaultItem.items(documents: documents, reviews: appState.businessExpenseReviews)
     }
@@ -416,6 +442,12 @@ struct DocumentListView: View {
     }
 
     private var receiptList: some View {
+        receiptContent
+            .modifier(PhoneCommandCenterContentWidth())
+            .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+    }
+
+    private var receiptContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Receipts for \(company.name)").font(.headline).foregroundStyle(.white)
             Text("Business receipts are filed with the assigned Entity. The original payment source stays linked.")
@@ -457,13 +489,12 @@ struct DocumentListView: View {
                 ForEach(items) { item in
                     ReceiptVaultCard(item: item, sourceEntity: appState.companies.first { $0.id == item.review?.source.sourceCompanyId }?.name,
                                      onOpen: { openDocument(item.document) }, onReview: {
-                        selectDocument(item.document)
+                        if item.review == nil { openDocumentDetails(item.document) }
+                        else { selectDocument(item.document) }
                     })
                 }
             }
         }
-        .modifier(PhoneCommandCenterContentWidth())
-        .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
     }
 
     private var documentActionBar: some View {
@@ -605,6 +636,11 @@ struct DocumentListView: View {
         }
     }
 
+    private func openDocumentDetails(_ doc: CompanyDocument) {
+        if phoneReportShare != nil { phoneDetailID = doc.id }
+        else { selectDocument(doc) }
+    }
+
     private func selectDocument(_ doc: CompanyDocument) {
         guard canEditDocument(doc) else {
             openDocument(doc)
@@ -616,14 +652,18 @@ struct DocumentListView: View {
     }
 
     private func documentRow(for doc: CompanyDocument) -> some View {
+        configuredRow(doc).modifier(PhoneCommandCenterContentWidth())
+    }
+
+    private func configuredRow(_ doc: CompanyDocument) -> DocumentRow {
         DocumentRow(
             doc: doc,
-            onEdit: { selectDocument(doc) },
+            onEdit: { openDocumentDetails(doc) },
             onOpen: { openDocument(doc) },
             onShare: canManageSharing && doc.visibility != "owner_private" ? { shareDocument(doc) } : nil,
-            onDelete: canEditDocument(doc) ? { documentToDelete = doc } : nil
+            onDelete: canEditDocument(doc) ? { documentToDelete = doc } : nil,
+            phoneVaultStyle: phoneReportShare != nil
         )
-        .modifier(PhoneCommandCenterContentWidth())
     }
 
     private func shareDocument(_ doc: CompanyDocument) {
@@ -717,25 +757,288 @@ struct DocumentListView: View {
     }
 }
 
+private extension DocumentListView {
+    func phoneVault(share: AnyView) -> some View {
+        let types = CompanyDocument.types(for: company.structure)
+        let byType = grouped
+        let visible = selectedType == "All" ? types.flatMap { byType[$0] ?? [] } : byType[selectedType] ?? []
+        return ScrollView {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
+                VStack(spacing: PhoneBentoSpacing.item) {
+                    PhoneReportHeader(title: "Vault", companyName: company.name, share: share)
+                    VStack(spacing: PhoneBentoSpacing.item) {
+                        phoneFilter("All", count: documents.count)
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: PhoneBentoSpacing.item),
+                                                 count: typeSize.isAccessibilitySize ? 1 : 3), spacing: PhoneBentoSpacing.item) {
+                            ForEach(types, id: \.self) { type in
+                                phoneFilter(type, count: byType[type]?.count ?? 0)
+                            }
+                        }
+                    }
+                    .padding(PhoneBentoSpacing.panelInset)
+                    .background { PhoneReportSectionGlass() }
+                }
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                    HStack {
+                        Text("Documents").phoneSectionHeading(panelProvidesInset: true)
+                        Spacer()
+                        if canEdit {
+                            Button(action: startScanning) {
+                                Label("Scan", systemImage: "viewfinder").font(.footnote)
+                                    .padding(.horizontal, 12).padding(.vertical, 5)
+                                    .background(PhoneBentoStyle.tile, in: Capsule())
+                                    .frame(minHeight: 44)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                    if selectedType == "Receipts" {
+                        receiptContent
+                            .padding(PhoneBentoSpacing.panelInset)
+                            .background { PhoneReportSectionGlass() }
+                    } else {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(visible) { doc in
+                                if doc.id != visible.first?.id {
+                                    Divider().padding(.horizontal, PhoneBentoSpacing.panelInset)
+                                }
+                                configuredRow(doc)
+                            }
+                            if visible.isEmpty {
+                                phoneEmptyDocuments.padding(.horizontal, PhoneBentoSpacing.panelInset)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .phoneSwipeActionPanel()
+                    }
+                }
+            }
+            .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+            .padding(.top, topContentInset ?? 12)
+            .padding(.bottom, 104)
+        }
+        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .scrollIndicators(.hidden)
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+    }
+
+    func phoneFilter(_ type: String, count: Int) -> some View {
+        let isAll = type == "All"
+        let selected = selectedType == type
+        let name = isAll ? "All documents" : type
+        let amountColor = selected ? Color.white : PhoneBentoStyle.inactiveReportAmount
+        let title = Text(name).font(PhoneBentoStyle.rowTitle)
+            .foregroundStyle(.white)
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            selectType(selected ? "All" : type)
+        } label: {
+            Group {
+                if isAll {
+                    HStack {
+                        title
+                        Spacer()
+                        Text(count, format: .number).font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(amountColor)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                        HStack {
+                            Image(systemName: CompanyDocument.icon(for: type)).font(.callout)
+                            Spacer()
+                            Text(count, format: .number).font(.subheadline).monospacedDigit().foregroundStyle(amountColor)
+                        }
+                        .foregroundStyle(.white)
+                        title
+                    }
+                }
+            }
+            .padding(.horizontal, PhoneBentoSpacing.tileInset)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: isAll ? 46 : 60, alignment: .leading)
+            .modifier(PhoneReportTileSurface(selected: selected, cornerRadius: isAll ? 13 : 12))
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(Text(name))
+        .accessibilityValue(Text(count, format: .number))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("vault.filter." + type)
+    }
+
+    @ViewBuilder var phoneEmptyDocuments: some View {
+        if documents.isEmpty && canEdit {
+            Button {
+                newDoc = vm.addDocument(appState: appState, userId: company.userId, companyId: company.id)
+            } label: {
+                Label("Add a document", systemImage: "plus").frame(minHeight: 48)
+            }
+        } else {
+            Text(documents.isEmpty ? "No documents shared" : "No documents in this category")
+                .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                .padding(.vertical, PhoneBentoSpacing.panelInset)
+        }
+    }
+}
+
 struct DocumentRow: View {
     let doc: CompanyDocument
     let onEdit: () -> Void
     let onOpen: () -> Void
     var onShare: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
+    var phoneVaultStyle = false
 
     enum RevealedState { case none, leftActions, rightAction }
 
     @State private var dragOffset: CGFloat = 0
     @State private var revealedState: RevealedState = .none
 
-    private let leftRevealWidth: CGFloat = 70
-    private let rightRevealWidth: CGFloat = -70
+    private var leftRevealWidth: CGFloat { phoneVaultStyle ? PhoneSwipeActionSurface.actionWidth : 70 }
+    private var rightRevealWidth: CGFloat { -leftRevealWidth }
+
+    private var phoneRow: some View {
+        let category = CompanyDocument.normalizeType(doc.type)
+        let name = doc.name.isEmpty ? "Unnamed Document" : doc.name
+        let added = doc.uploadDate.flatMap { raw in
+            raw.isEmpty ? nil : SearchText.date(raw)?.formatted(date: .abbreviated, time: .omitted) ?? raw
+        }
+        return HStack(spacing: PhoneBentoSpacing.item) {
+            Image(systemName: doc.typeIcon).font(.body)
+                .foregroundStyle(.white.opacity(0.72)).frame(width: 28)
+                .opacity(dragOffset < 0 ? 0 : 1)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                if doc.visibility == "owner_private" {
+                    Label("Private receipt", systemImage: "lock.fill").font(.caption2).foregroundStyle(Color.miloomGold)
+                }
+                Text(name).font(PhoneBentoStyle.rowTitle)
+                    .lineLimit(dragOffset == 0 ? nil : 1)
+                Text(added.map { "\(category) · Added \($0)" } ?? category)
+                    .font(PhoneBentoStyle.rowSubtitle).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                if let notes = doc.notes, !notes.isEmpty {
+                    Text(notes).lineLimit(1).font(PhoneBentoStyle.rowSubtitle).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if dragOffset == 0, let url = doc.url, !url.isEmpty {
+                Button(action: onOpen) {
+                    Image(systemName: "paperclip").font(.callout).foregroundStyle(Color.miloomGold)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityLabel("Open attachment for \(name)")
+            }
+        }
+        .padding(.horizontal, PhoneBentoSpacing.panelInset)
+        .padding(.leading, max(0, -dragOffset))
+        .padding(.trailing, max(0, dragOffset))
+        .padding(.vertical, 10)
+        .background {
+            // The panel supplies the resting corners. The moving row has a straight edge.
+            if dragOffset != 0 {
+                Rectangle().fill(PhoneBentoStyle.panel).transition(.identity)
+            }
+        }
+    }
+
+    private func phoneSwipeAction(title: String, symbol: String, ink: Color, fill: Color,
+                                 action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                dragOffset = 0
+                revealedState = .none
+            }
+            action()
+        } label: {
+            PhoneSwipeActionLabel(title: title, symbol: symbol, ink: ink, width: leftRevealWidth)
+        }
+        .buttonStyle(.plain)
+        .background {
+            PhoneSwipeActionSurface(fill: fill, mirrored: dragOffset < 0,
+                                   revealWidth: min(abs(dragOffset), leftRevealWidth))
+        }
+        .accessibilityLabel(Text(title))
+    }
+
+    private var legacyRow: some View {
+        HStack(spacing: 14) {
+            Image(systemName: doc.typeIcon)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+
+            VStack(alignment: .leading, spacing: 3) {
+                if doc.visibility == "owner_private" {
+                    Label("Private receipt", systemImage: "lock.fill").font(.caption2).foregroundStyle(Color.zifrGold)
+                }
+                Text(doc.name.isEmpty ? "Document" : doc.name)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                if !(doc.uploadDate ?? "").isEmpty {
+                    Text("Added \(doc.uploadDate ?? "")")
+                        .font(.system(size: 9, weight: .black))
+                        .foregroundStyle(Color.white.opacity(0.6))
+                }
+                if !(doc.notes ?? "").isEmpty {
+                    Text(doc.notes ?? "")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.white.opacity(0.5))
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer()
+
+            if !(doc.url ?? "").isEmpty {
+                Button(action: onOpen) {
+                    Image(systemName: "paperclip")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Color(hex: "#918457"))
+                        .padding(6)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 16)
+                .fill(Color(hex: "#1C1C1E"))
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(
+                    LinearGradient(
+                        colors: [
+                            Color(hex: "#918457"),
+                            Color(hex: "#918457").opacity(0.3)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1.5
+                )
+        )
+        .shadow(color: Color.black.opacity(0.35), radius: 6, x: 0, y: 3)
+    }
 
     var body: some View {
         ZStack {
+            if phoneVaultStyle {
+                Color.clear.overlay {
+                    if dragOffset > 0, let onShare {
+                        phoneSwipeAction(title: "Share", symbol: "square.and.arrow.up",
+                                         ink: Color(hex: "#DDC797"), fill: Color(hex: "#332E24"), action: onShare)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else if dragOffset < 0, let onDelete {
+                        phoneSwipeAction(title: "Delete", symbol: "trash.fill",
+                                        ink: .white, fill: PhoneSwipeActionSurface.deleteFill, action: onDelete)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
+            }
             // Share Action Button revealed on sliding right (left side)
-            if (dragOffset > 0 || revealedState == .leftActions) && onShare != nil && doc.visibility != "owner_private" {
+            if !phoneVaultStyle && (dragOffset > 0 || revealedState == .leftActions) && onShare != nil && doc.visibility != "owner_private" {
                 HStack {
                     Button {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -785,7 +1088,7 @@ struct DocumentRow: View {
             }
 
             // Delete Action Button revealed on sliding left (right side)
-            if (dragOffset < 0 || revealedState == .rightAction) && onDelete != nil {
+            if !phoneVaultStyle && (dragOffset < 0 || revealedState == .rightAction) && onDelete != nil {
                 HStack {
                     Spacer()
 
@@ -834,66 +1137,9 @@ struct DocumentRow: View {
                 }
             }
 
-            // Document row content
-            HStack(spacing: 14) {
-                Image(systemName: doc.typeIcon)
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    if doc.visibility == "owner_private" {
-                        Label("Private receipt", systemImage: "lock.fill").font(.caption2).foregroundStyle(Color.zifrGold)
-                    }
-                    Text(doc.name.isEmpty ? "Document" : doc.name)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.white)
-                    if !(doc.uploadDate ?? "").isEmpty {
-                        Text("Added \(doc.uploadDate ?? "")")
-                            .font(.system(size: 9, weight: .black))
-                            .foregroundStyle(Color.white.opacity(0.6))
-                    }
-                    if !(doc.notes ?? "").isEmpty {
-                        Text(doc.notes ?? "")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color.white.opacity(0.5))
-                            .lineLimit(1)
-                    }
-                }
-                
-                Spacer()
-                
-                if !(doc.url ?? "").isEmpty {
-                    Button(action: onOpen) {
-                        Image(systemName: "paperclip")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(Color(hex: "#918457"))
-                            .padding(6)
-                    }
-                    .buttonStyle(.plain)
-                }
+            Group {
+                if phoneVaultStyle { phoneRow } else { legacyRow }
             }
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(Color(hex: "#1C1C1E"))
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 16))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16)
-                    .stroke(
-                        LinearGradient(
-                            colors: [
-                                Color(hex: "#918457"),
-                                Color(hex: "#918457").opacity(0.3)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 1.5
-                    )
-            )
-            .shadow(color: Color.black.opacity(0.35), radius: 6, x: 0, y: 3)
             .contentShape(Rectangle())
             .offset(x: dragOffset)
             .onTapGesture {
@@ -908,10 +1154,15 @@ struct DocumentRow: View {
                 }
             }
             .simultaneousGesture(
-                DragGesture(minimumDistance: 15)
+                DragGesture(minimumDistance: 15, coordinateSpace: phoneVaultStyle ? CoordinateSpace.global : .local)
                     .onChanged { value in
                         let translation = value.translation.width
-                        if revealedState == .none {
+                        if phoneVaultStyle {
+                            guard abs(translation) > abs(value.translation.height) else { return }
+                            let start: CGFloat = revealedState == .leftActions ? leftRevealWidth : (revealedState == .rightAction ? rightRevealWidth : 0)
+                            dragOffset = min(onShare == nil ? 0 : leftRevealWidth,
+                                             max(onDelete == nil ? 0 : rightRevealWidth, start + translation))
+                        } else if revealedState == .none {
                             if translation > 0 && onShare != nil && doc.visibility != "owner_private" {
                                 dragOffset = min(leftRevealWidth + 15, translation)
                             } else if translation < 0 && onDelete != nil {
@@ -936,7 +1187,19 @@ struct DocumentRow: View {
                         let velocity = value.predictedEndTranslation.width - value.translation.width
 
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                            if revealedState == .none {
+                            if phoneVaultStyle {
+                                let deepDelete = translation < -220 && abs(translation) > abs(value.translation.height)
+                                if deepDelete, let onDelete {
+                                    revealedState = .none
+                                    dragOffset = 0
+                                    UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                                    onDelete()
+                                } else {
+                                    let threshold = leftRevealWidth / 2
+                                    revealedState = dragOffset > threshold ? .leftActions : (dragOffset < -threshold ? .rightAction : .none)
+                                    dragOffset = revealedState == .leftActions ? leftRevealWidth : (revealedState == .rightAction ? rightRevealWidth : 0)
+                                }
+                            } else if revealedState == .none {
                                 if translation < -140 || (translation < -80 && velocity < -150) {
                                     // Deep swipe-through: trigger delete confirmation popup directly
                                     dragOffset = 0

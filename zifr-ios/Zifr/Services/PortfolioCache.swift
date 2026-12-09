@@ -59,6 +59,11 @@ struct PortfolioSnapshot: Codable {
     }
 }
 
+struct InvestmentBalancePoint: Codable, Equatable {
+    let date: Date
+    let value: Double
+}
+
 /// All disk/crypto work is serialized off the main actor. A per-account Keychain
 /// key and authenticated account ID prevent snapshots crossing account boundaries.
 actor PortfolioCache {
@@ -98,8 +103,7 @@ actor PortfolioCache {
         let url = fileURL(for: userID)
         guard FileManager.default.fileExists(atPath: url.path),
               let key = try key(userID, false) else { return nil }
-        let sealed = try AES.GCM.SealedBox(combined: Data(contentsOf: url))
-        let data = try AES.GCM.open(sealed, using: key, authenticating: context(for: userID))
+        let data = try readEncrypted(url, using: key, context: context(for: userID))
         let snapshot = try JSONDecoder().decode(PortfolioSnapshot.self, from: data)
         guard snapshot.isValid(for: userID, now: now) else { return nil }
         return snapshot
@@ -110,22 +114,63 @@ actor PortfolioCache {
         guard generations[snapshot.userID] == generation,
               let key = try key(snapshot.userID, true) else { return false }
         let data = try JSONEncoder().encode(snapshot)
-        let sealed = try AES.GCM.seal(data, using: key, authenticating: context(for: snapshot.userID))
-        guard let encrypted = sealed.combined else { return false }
+        try writeEncrypted(data, at: fileURL(for: snapshot.userID), using: key, context: context(for: snapshot.userID))
+        return true
+    }
+
+    private func readEncrypted(_ url: URL, using key: SymmetricKey, context: Data) throws -> Data {
+        let sealed = try AES.GCM.SealedBox(combined: Data(contentsOf: url))
+        return try AES.GCM.open(sealed, using: key, authenticating: context)
+    }
+
+    private func writeEncrypted(_ data: Data, at url: URL, using key: SymmetricKey, context: Data) throws {
+        let sealed = try AES.GCM.seal(data, using: key, authenticating: context)
+        guard let encrypted = sealed.combined else { throw CocoaError(.fileWriteUnknown) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                attributes: [.protectionKey: FileProtectionType.complete])
         var excludedDirectory = directory
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try excludedDirectory.setResourceValues(values)
-        try encrypted.write(to: fileURL(for: snapshot.userID), options: [.atomic, .completeFileProtection])
-        return true
+        try encrypted.write(to: url, options: [.atomic, .completeFileProtection])
+    }
+
+    private func investmentHistoryURL(for userID: UUID) -> URL {
+        directory.appendingPathComponent(userID.uuidString + ".investment-balances.encrypted")
+    }
+
+    /// Called by the standard iPhone institution view for the signed-in owner's balances.
+    func investmentHistory(ownerID: UUID, institutionID: UUID, currency: String, accountID: String? = nil,
+                           observation: InvestmentBalancePoint?) throws -> [InvestmentBalancePoint] {
+        try Task.checkCancellation()
+        let url = investmentHistoryURL(for: ownerID)
+        guard let key = try key(ownerID, observation != nil) else { return [] }
+        let context = Data("miloom.investments.v1|\(ownerID)".utf8)
+        var histories: [String: [InvestmentBalancePoint]] = [:]
+        if FileManager.default.fileExists(atPath: url.path) {
+            let data = try readEncrypted(url, using: key, context: context)
+            histories = try JSONDecoder().decode([String: [InvestmentBalancePoint]].self, from: data)
+        }
+        let series = "\(institutionID)|\(currency)" + (accountID.map { "|account|\($0)" } ?? "")
+        var points = histories[series] ?? []
+        guard let observation, observation.value.isFinite else { return points }
+        if let last = points.last {
+            guard observation.date > last.date else { return points }
+            if last.value == observation.value && Calendar.current.isDate(last.date, inSameDayAs: observation.date) {
+                return points
+            }
+        }
+        points.append(observation)
+        histories[series] = Array(points.suffix(365))
+        try writeEncrypted(try JSONEncoder().encode(histories), at: url, using: key, context: context)
+        return histories[series] ?? []
     }
 
     func remove(for userID: UUID) {
         // Reject a delayed pre-sign-out save even if it reaches this actor later.
         generations[userID] = UUID()
         try? FileManager.default.removeItem(at: fileURL(for: userID))
+        try? FileManager.default.removeItem(at: investmentHistoryURL(for: userID))
         deleteKey(userID)
     }
 }

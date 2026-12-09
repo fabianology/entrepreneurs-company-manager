@@ -64,7 +64,10 @@ struct FinancialCardVisual: View {
     let card: FinancialCard
     let isPopped: Bool
     var canAccessCredentials: Bool = true
+    var showsNumberOnFace = false
+    var showsAPR = false
     var reflectionProgress: CGFloat = 0
+    var surfaceShade: Double = 0
     
     @Environment(\.scenePhase) private var scenePhase
     @State private var isFlipped: Bool = false
@@ -99,6 +102,7 @@ struct FinancialCardVisual: View {
                                endPoint: UnitPoint(x: reflection + 0.5, y: 1))
                     .blendMode(.plusLighter)
             }
+            .overlay { if surfaceShade > 0 { Color.black.opacity(surfaceShade) } }
             .clipShape(shape)
             .overlay { shape.strokeBorder(.white.opacity(isPopped ? 0.3 : 0.08), lineWidth: 1) }
             .allowsHitTesting(false)
@@ -124,6 +128,9 @@ struct FinancialCardVisual: View {
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel(sessionCVV.isEmpty ? "Enter CVV" : "Edit CVV")
+                            }
+                            if showsAPR, card.apr > 0 {
+                                faceField("APR", value: (card.apr / 100).formatted(.percent.precision(.fractionLength(0...2))))
                             }
                         }
                         .foregroundStyle(primaryColor)
@@ -191,6 +198,13 @@ struct FinancialCardVisual: View {
         .onChange(of: canAccessCredentials) { _, allowed in
             if !allowed { clearSensitiveFields() }
         }
+        #if DEBUG && targetEnvironment(simulator) && MILOOM_LAYOUT_PREVIEW
+        .onAppear {
+            if showsNumberOnFace && canAccessCredentials && card.id == MiloomLayoutPreviewData.studioCreditID {
+                sessionCVV = "123"
+            }
+        }
+        #endif
         .onDisappear { clearSensitiveFields() }
     }
     
@@ -261,7 +275,8 @@ struct FinancialCardVisual: View {
         let digits = SecurityService.editableValue(card.cardNumber).filter(\.isNumber)
         let canReveal = canAccessCredentials && (12...19).contains(digits.count)
         let suffix = String((card.last4 ?? digits).suffix(4))
-        let number = canReveal && isUnlocked ? formatCardNumber(digits)
+        let automaticallyVisible = showsNumberOnFace && scenePhase == .active
+        let number = canReveal && (automaticallyVisible || isUnlocked) ? formatCardNumber(digits)
             : "•••• •••• •••• " + (suffix.isEmpty ? "••••" : suffix)
         return HStack(spacing: 6) {
             Text(number)
@@ -269,7 +284,7 @@ struct FinancialCardVisual: View {
                 .lineLimit(1).minimumScaleFactor(0.68)
                 .accessibilityLabel("Card number, " + number)
                 .privacySensitive()
-            if canReveal {
+            if canReveal && !showsNumberOnFace {
                 Button {
                     if isUnlocked { isUnlocked = false }
                     else { authenticateBiometrics { isUnlocked = $0 } }
@@ -413,11 +428,26 @@ struct FinancialCardVisual: View {
 
 // ── Sub-component View Structures (To ensure perfect SwiftUI type check separation) ──
 
+enum WalletCardCutoff {
+    case rounded
+    case slantedSleeve
+    case flat
+}
+
 struct WalletCardOrigin {
+    static let openingDuration = 0.74
     let frame: CGRect
     let institutionID: UUID?
     let exposedHeight: CGFloat
-    let hasSlantedLip: Bool
+    let cutoff: WalletCardCutoff
+    var surfaceShade: Double = 0
+
+    func openingTop(landingY: CGFloat, progress: CGFloat) -> CGFloat {
+        let crest = min(frame.minY, landingY) - 36
+        let lift = min(progress / 0.62, 1)
+        let settle = max(0, (progress - 0.62) / 0.38)
+        return crest + (frame.minY - crest) * pow(1 - lift, 2) + (landingY - crest) * settle * settle
+    }
 }
 
 struct WalletCardReturn {
@@ -485,7 +515,8 @@ struct WalletCardTapSource: ViewModifier {
     let id: UUID
     var institutionID: UUID? = nil
     let exposedHeight: CGFloat
-    var hasSlantedLip = false
+    var cutoff: WalletCardCutoff = .rounded
+    var surfaceShade: Double = 0
     let open: (WalletCardOrigin?) -> Void
     @Environment(\.presentedWalletCardID) private var presentedID
     @Environment(\.walletCardReturn) private var cardReturn
@@ -510,7 +541,7 @@ struct WalletCardTapSource: ViewModifier {
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
             .onTapGesture {
                 open(frame.isEmpty ? nil : WalletCardOrigin(frame: frame, institutionID: institutionID,
-                                                            exposedHeight: exposedHeight, hasSlantedLip: hasSlantedLip))
+                                                            exposedHeight: exposedHeight, cutoff: cutoff, surfaceShade: surfaceShade))
             }
             .accessibilityAddTraits(.isButton)
     }
@@ -519,11 +550,13 @@ struct WalletCardTapSource: ViewModifier {
 struct FinancialCardDetailPanel: View {
     let card: FinancialCard
     let canAccessCredentials: Bool
+    var phoneFinanceLayout = false
+    var onEdit: (() -> Void)?
     let origin: WalletCardOrigin?
     let onReturn: (WalletCardReturn) -> Void
     let dismiss: () -> Void
     private enum Phase { case opening, open, closing }
-    private static let travelDuration = 0.74
+
     @State private var phase: Phase = .opening
     @State private var travelStart = Date()
     @State private var headerCardFrame = CGRect.zero
@@ -543,13 +576,27 @@ struct FinancialCardDetailPanel: View {
     private var isCredit: Bool { card.type.caseInsensitiveCompare("Credit") == .orderedSame }
 
     var body: some View {
+        if phoneFinanceLayout {
+            let credentials = canAccessCredentials && appState.portfolioUserID == card.userId
+            PhoneStackCardTransition(card: card, canAccessCredentials: credentials, showsNumberOnFace: isCredit,
+                                    stackOrigin: origin, dismiss: dismiss) { inFlight, close in
+                PhoneFinancialCardPage(card: card, isCredit: isCredit, canAccessCredentials: credentials,
+                                      services: paysForServices, paidFrom: paidFromWithInstitution,
+                                      cardInFlight: inFlight, onEdit: onEdit, dismiss: close)
+            }
+        } else {
+            walletPanel
+        }
+    }
+
+    private var walletPanel: some View {
         TimelineView(.animation(paused: (phase != .opening && phase != .closing) || reduceMotion)) { timeline in
             panel(progress: travelProgress(at: timeline.date))
         }
         .task(id: phase) {
             guard phase == .opening || phase == .closing else { return }
             if !reduceMotion {
-                do { try await Task.sleep(for: .seconds(phase == .closing ? WalletCardReturn.duration : Self.travelDuration)) }
+                do { try await Task.sleep(for: .seconds(phase == .closing ? WalletCardReturn.duration : WalletCardOrigin.openingDuration)) }
                 catch { return }
             }
             if phase == .closing { dismiss() }
@@ -710,7 +757,7 @@ struct FinancialCardDetailPanel: View {
         guard (phase == .opening || phase == .closing) && !reduceMotion else { return 1 }
         let closing = phase == .closing
         let remaining = WalletCardReturn.progress(at: date, since: travelStart,
-                                                  duration: closing ? WalletCardReturn.duration : Self.travelDuration)
+                                                  duration: closing ? WalletCardReturn.duration : WalletCardOrigin.openingDuration)
         return closing ? remaining : 1 - remaining
     }
 
@@ -732,10 +779,7 @@ struct FinancialCardDetailPanel: View {
         let landing = CGPoint(x: destination.midX, y: destination.minY)
         let start = origin.map { CGPoint(x: $0.frame.midX, y: $0.frame.minY) } ?? landing
         // Pass above the landing point, then lower the rigid card into the header.
-        let crest = min(start.y, landing.y) - (origin == nil ? 0 : 36)
-        let lift = min(progress / 0.62, 1)
-        let settle = max(0, (progress - 0.62) / 0.38)
-        let top = crest + (start.y - crest) * pow(1 - lift, 2) + (landing.y - crest) * settle * settle
+        let top = origin?.openingTop(landingY: landing.y, progress: progress) ?? landing.y
         let cardTop = cardReturn?.top(at: progress) ?? top
         let width = cardReturn?.width(at: progress) ?? destination.width
         let faceAmount = cardReturn?.detailFaceAmount(at: progress) ?? 1
@@ -762,9 +806,12 @@ struct FinancialCardDetailPanel: View {
             .overlay(alignment: .top) {
                 if cardReturn != nil {
                     Group {
-                        if origin?.hasSlantedLip == true {
+                        switch origin?.cutoff ?? .rounded {
+                        case .slantedSleeve:
                             AggressiveSleeveShape()
-                        } else {
+                        case .flat:
+                            Rectangle()
+                        case .rounded:
                             UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24)
                         }
                     }
@@ -819,20 +866,25 @@ struct FinancialCardDetailPanel: View {
 
     private var subscriptions: [Subscription] { appState.subscriptions }
 
-    private var paysForServices: [(name: String, cost: Double)] {
+    private var paysForServices: [CardFundedService] {
         let cardName = card.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         func matches(_ id: UUID?, _ name: String?) -> Bool {
             if let id { return id == card.id }
             return !cardName.isEmpty && name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == cardName
         }
-        var results: [(name: String, cost: Double)] = []
+        var results: [CardFundedService] = []
         for sub in subscriptions where sub.companyId == card.companyId {
+            let inactiveStatus = sub.status == "Active" ? nil : sub.status
             if matches(sub.paymentMethodId, sub.paymentMethod) {
-                results.append((name: sub.name.isEmpty ? "Unnamed Service" : sub.name, cost: sub.cost))
+                results.append(CardFundedService(name: sub.name.isEmpty ? "Unnamed Service" : sub.name, cost: sub.cost,
+                    currency: sub.currency, cycle: sub.billingCycle, type: sub.resolvedServiceType.title, website: sub.website,
+                    billingNote: inactiveStatus ?? (sub.isFree ? "Free" : nil)))
             }
             for subSvc in sub.subServices {
                 if matches(subSvc.paymentMethodId, subSvc.paymentMethod) {
-                    results.append((name: subSvc.name.isEmpty ? "Unnamed Sub-service" : subSvc.name, cost: subSvc.cost))
+                    results.append(CardFundedService(name: subSvc.name.isEmpty ? "Unnamed Sub-service" : subSvc.name, cost: subSvc.cost,
+                        currency: sub.currency, cycle: subSvc.billingCycle.rawValue, type: subSvc.resolvedServiceType.title, website: nil,
+                        billingNote: inactiveStatus ?? (subSvc.status == .active ? nil : subSvc.status.rawValue)))
                 }
             }
         }

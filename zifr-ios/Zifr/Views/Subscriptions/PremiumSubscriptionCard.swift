@@ -556,7 +556,7 @@ struct PremiumSubscriptionCard: View {
                                                 .lineLimit(1)
                                         }
 
-                                        dynamicLabels(for: email)
+                                        LinkedEmailUsageLabel(email: email, allSubscriptions: allSubscriptions)
 
                                         // Role row
                                         HStack(spacing: 6) {
@@ -729,8 +729,23 @@ struct PremiumSubscriptionCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder
-    private func dynamicLabels(for email: LinkedEmail) -> some View {
+    private func paymentMethodWithInstitution(for service: SubService) -> String {
+        guard let source = PaymentSourceResolver.display(
+            paymentMethod: service.paymentMethod,
+            paymentMethodId: service.paymentMethodId,
+            plaidAccountId: nil,
+            institutions: institutions,
+            cards: cards
+        ) else { return service.paymentMethod }
+        return "\(source.bank) · \(source.account)"
+    }
+}
+
+struct LinkedEmailUsageLabel: View {
+    let email: LinkedEmail
+    let allSubscriptions: [Subscription]
+
+    var body: some View {
         let normalizedEmail = email.email.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         if !normalizedEmail.isEmpty {
             let computedServices: [UsedInEmailService] = allSubscriptions.compactMap { s in
@@ -770,17 +785,6 @@ struct PremiumSubscriptionCard: View {
                 }
             }
         }
-    }
-
-    private func paymentMethodWithInstitution(for service: SubService) -> String {
-        guard let source = PaymentSourceResolver.display(
-            paymentMethod: service.paymentMethod,
-            paymentMethodId: service.paymentMethodId,
-            plaidAccountId: nil,
-            institutions: institutions,
-            cards: cards
-        ) else { return service.paymentMethod }
-        return "\(source.bank) · \(source.account)"
     }
 }
 

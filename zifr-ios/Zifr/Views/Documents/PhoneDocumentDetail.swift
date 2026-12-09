@@ -1,0 +1,254 @@
+import SwiftUI
+import PDFKit
+import ImageIO
+import QuickLook
+
+struct PhoneDocumentDetail: View {
+    let doc: CompanyDocument
+    let companyName: String
+    let onEdit: (() -> Void)?
+    let onOpen: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
+                PhoneDetailHeader(backLabel: "Back to Vault", editLabel: "Edit document",
+                                  onBack: { dismiss() }, onEdit: onEdit, logoWebsite: nil, logoInitial: "") {
+                    Text(doc.name.isEmpty ? "Unnamed Document" : doc.name).multilineTextAlignment(.center)
+                } subtitle: { Text(companyName) }
+
+                section("Attachment") {
+                    if let path = doc.url?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
+                        if let link = DataRepository.externalDocumentURL(path), let host = link.host {
+                            linkCard(link, host: host)
+                        } else {
+                            PhoneVaultFile(path: path, documentName: doc.name, onOpenOriginal: onOpen)
+                                .id(path)
+                        }
+                    } else {
+                        Text("No attachment").foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    }
+                }
+                section("Document info") {
+                    let layout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(spacing: PhoneBentoSpacing.item))
+                        : AnyLayout(HStackLayout(alignment: .top, spacing: PhoneBentoSpacing.item))
+                    layout {
+                        tile("Category", value: CompanyDocument.normalizeType(doc.type))
+                        tile("Upload date", value: doc.uploadDate.flatMap { SearchText.date($0)?.formatted(date: .abbreviated, time: .omitted) } ?? doc.uploadDate ?? "")
+                    }
+                    if let expiry = doc.expiresAt {
+                        tile("Expiration date", value: expiry.formatted(date: .abbreviated, time: .omitted))
+                    }
+                }
+                if let notes = doc.notes, !notes.isEmpty {
+                    section("Notes") { Text(notes).font(.subheadline).textSelection(.enabled) }
+                }
+            }
+            .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+            .padding(.top, PhoneBentoSpacing.item)
+            .padding(.bottom, 104)
+        }
+        .scrollIndicators(.hidden)
+        .background(PhoneBentoStyle.canvas)
+        .foregroundStyle(.white)
+        .accessibilityAction(.escape) { dismiss() }
+    }
+
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+            Text(title).phoneSectionHeading()
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.item, content: content)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(PhoneBentoSpacing.panelInset)
+                .background(PhoneBentoStyle.panel, in: RoundedRectangle(cornerRadius: PhoneBentoStyle.panelRadius))
+        }
+    }
+
+    private func tile(_ label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+            Text(label).font(PhoneBentoStyle.rowSubtitle).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            Text(value.isEmpty ? "—" : value).font(PhoneBentoStyle.rowTitle)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(PhoneBentoSpacing.tileInset)
+        .background(PhoneBentoStyle.tile, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func linkCard(_ link: URL, host: String) -> some View {
+        let providers = ["drive.google.com": "Google Drive", "docs.google.com": "Google Docs",
+                         "www.dropbox.com": "Dropbox", "onedrive.live.com": "OneDrive", "1drv.ms": "OneDrive"]
+        return Button(action: onOpen) {
+            HStack(spacing: PhoneBentoSpacing.item) {
+                Image(systemName: "link").foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    .frame(width: 44, height: 44)
+                    .background(PhoneBentoStyle.tile, in: RoundedRectangle(cornerRadius: 12))
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                    Text(providers[host.lowercased()] ?? host).font(PhoneBentoStyle.rowTitle)
+                    Text(providers[host.lowercased()] == nil ? link.path : host)
+                        .font(PhoneBentoStyle.rowSubtitle).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        .lineLimit(2).truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
+                VaultOpenLabel(title: "Open link")
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("vault.detail.openLink")
+        .contextMenu { ShareLink(item: link) { Label("Share link", systemImage: "square.and.arrow.up") } }
+    }
+}
+
+private struct VaultOpenLabel: View {
+    let title: String
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(title).font(.subheadline.weight(.semibold))
+            Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
+                .foregroundStyle(PhoneBentoStyle.secondaryInk)
+        }
+    }
+}
+
+private struct PhoneVaultFile: View {
+    let path: String
+    let documentName: String
+    let onOpenOriginal: () -> Void
+
+    @State private var file: VaultPreviewFile?
+    @State private var failed = false
+    @State private var showViewer = false
+    @State private var quickLookURL: URL?
+
+    private var filename: String {
+        file?.url.lastPathComponent ?? URL(fileURLWithPath: DataRepository.companyDocumentStorageReadPath(path) ?? path).lastPathComponent
+    }
+    private var isPDF: Bool { file?.pageCount != nil || (filename as NSString).pathExtension.lowercased() == "pdf" }
+
+    var body: some View {
+        Button {
+            guard let file else { onOpenOriginal(); return }
+            if !isPDF, file.image == nil, QLPreviewController.canPreview(file.url as NSURL) {
+                quickLookURL = file.url
+            } else { showViewer = true }
+        } label: {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.panelInset) {
+                GeometryReader { proxy in
+                    if let image = file?.image {
+                        Image(uiImage: image).resizable().scaledToFill()
+                            .frame(width: proxy.size.width, height: proxy.size.height, alignment: isPDF ? .top : .center)
+                            .clipped()
+                    } else {
+                        ZStack {
+                            PhoneBentoStyle.tile
+                            if file == nil && !failed { ProgressView("Loading preview") }
+                            else { Label("Preview unavailable", systemImage: "doc").foregroundStyle(PhoneBentoStyle.secondaryInk) }
+                        }
+                    }
+                }
+                .frame(height: 176)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                HStack {
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                        Text(filename).font(PhoneBentoStyle.rowTitle).lineLimit(2).truncationMode(.middle)
+                        if let count = file?.pageCount {
+                            Text("PDF · \(count) \(count == 1 ? "page" : "pages")")
+                                .font(PhoneBentoStyle.rowSubtitle).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    VaultOpenLabel(title: isPDF ? "Open PDF" : "Open file")
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("vault.detail.openFile")
+        .contextMenu {
+            if let file { ShareLink(item: file.url) { Label("Share file", systemImage: "square.and.arrow.up") } }
+        }
+        .sheet(isPresented: $showViewer) { if let file { DocumentViewerView(url: file.url) } }
+        .quickLookPreview($quickLookURL)
+        .task(id: path) {
+            do {
+                let result = try await VaultPreviewFile.load(path: path, title: documentName)
+                try Task.checkCancellation()
+                file = result
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
+    }
+}
+
+// A downloaded attachment belongs to this preview. Local originals are never removed.
+private final class VaultPreviewFile {
+    let url: URL
+    let image: UIImage?
+    let pageCount: Int?
+    private let temporaryDirectory: URL?
+
+    private init(url: URL, temporaryDirectory: URL?, title: String) {
+        self.url = url
+        self.temporaryDirectory = temporaryDirectory
+        if url.pathExtension.lowercased() == "pdf", let pdf = PDFDocument(url: url) {
+            pageCount = pdf.pageCount
+            image = pdf.page(at: 0).map { Self.thumbnail(of: $0, title: title) }
+        } else {
+            pageCount = nil
+            let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                           kCGImageSourceCreateThumbnailWithTransform: true,
+                           kCGImageSourceThumbnailMaxPixelSize: 1024] as CFDictionary
+            image = CGImageSourceCreateWithURL(url as CFURL, nil)
+                .flatMap { CGImageSourceCreateThumbnailAtIndex($0, 0, options) }
+                .map { UIImage(cgImage: $0) }
+        }
+    }
+
+    deinit { if let temporaryDirectory { try? FileManager.default.removeItem(at: temporaryDirectory) } }
+
+    private static func thumbnail(of page: PDFPage, title: String) -> UIImage {
+        let thumbnail = page.thumbnail(of: CGSize(width: 1024, height: 1360), for: .cropBox)
+        guard page.rotation == 0, let cg = thumbnail.cgImage, let text = page.string, !text.isEmpty else { return thumbnail }
+        let box = page.bounds(for: .cropBox)
+        let titleRange = (text as NSString).range(of: title, options: .caseInsensitive)
+        let range = title.isEmpty || titleRange.location == NSNotFound ? NSRange(location: 0, length: 1) : titleRange
+        guard let line = page.selection(for: range)?.bounds(for: page), box.height > 0 else { return thumbnail }
+        // Crop blank top margin while keeping the opening text and some breathing room.
+        let top = min(max(0, (box.maxY - line.maxY) / box.height - 0.025), 0.24)
+        let pixels = CGFloat(cg.height)
+        let region = CGRect(x: 0, y: top * pixels, width: CGFloat(cg.width), height: pixels * (1 - top)).integral
+        return cg.cropping(to: region).map { UIImage(cgImage: $0) } ?? thumbnail
+    }
+
+    static func load(path: String, title: String) async throws -> VaultPreviewFile {
+        let local = path.hasPrefix("/") ? URL(fileURLWithPath: path) : URL(string: path)
+        if let local, local.isFileURL {
+            guard FileManager.default.isReadableFile(atPath: local.path) else { throw URLError(.fileDoesNotExist) }
+            return VaultPreviewFile(url: local, temporaryDirectory: nil, title: title)
+        }
+
+        let signed = try await DataRepository.shared.getSignedUrl(for: path)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let (download, response) = try await session.download(from: signed)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        try Task.checkCancellation()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        do {
+            let url = directory.appendingPathComponent(signed.lastPathComponent)
+            try FileManager.default.moveItem(at: download, to: url)
+            return VaultPreviewFile(url: url, temporaryDirectory: directory, title: title)
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+    }
+}

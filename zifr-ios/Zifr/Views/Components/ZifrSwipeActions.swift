@@ -93,18 +93,88 @@ struct ZifrSwipeActionsModifier: ViewModifier {
     }
 }
 
+extension View {
+    /// Apply to the whole section so only the outermost row corners are rounded.
+    func phoneSwipeActionPanel() -> some View {
+        clipShape(RoundedRectangle(cornerRadius: PhoneBentoStyle.panelRadius))
+            .background { PhoneReportSectionGlass() }
+    }
+}
+
+/// Square action edges and the black halftone used by standard iPhone swipe rows.
+struct PhoneSwipeActionSurface: View {
+    static let actionWidth: CGFloat = 104
+    static let deleteFill = Color(hex: "#7A2E2E")
+    let fill: Color
+    let mirrored: Bool
+    let revealWidth: CGFloat
+
+    var body: some View {
+        Rectangle().fill(fill)
+            .overlay(alignment: mirrored ? .trailing : .leading) {
+                trail.frame(width: revealWidth)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private var trail: some View {
+        Canvas { context, size in
+            let pitch: CGFloat = 4
+            let fadeLength: CGFloat = 42
+            var dots = Path()
+            for row in 0..<Int(ceil(size.height / pitch)) {
+                let y = (CGFloat(row) + 0.5) * pitch
+                let stagger = row.isMultiple(of: 2) ? pitch / 4 : 3 * pitch / 4
+                for x in stride(from: stagger, to: size.width, by: pitch) {
+                    let intensity = max(0, 1 - (size.width - x) / fadeLength)
+                    guard intensity > 0 else { continue }
+                    let radius = 1.5 * intensity
+                    let center = mirrored ? size.width - x : x
+                    dots.addEllipse(in: CGRect(x: center - radius, y: y - radius,
+                                               width: radius * 2, height: radius * 2))
+                }
+            }
+            context.fill(dots, with: .color(.black))
+        }
+    }
+}
+
+struct PhoneSwipeActionLabel: View {
+    let title: String
+    let symbol: String
+    let ink: Color
+    let width: CGFloat
+
+    var body: some View {
+        VStack(spacing: 5) {
+            Image(systemName: symbol).font(.system(size: 17, weight: .bold))
+            Text(title.uppercased()).font(.system(size: 9, weight: .black)).tracking(0.8)
+        }
+        .foregroundStyle(ink)
+        .frame(width: width)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+    }
+}
+
 // MARK: - Message Swipe Actions (Unread / Delete)
 struct ZifrMessageSwipeModifier: ViewModifier {
     let onReadToggle: () -> Void
     let onDelete: () -> Void
     let isRead: Bool
     var markReadOnly = false
+    var phoneInboxStyle = false
 
     private var canSwipeToRead: Bool { !markReadOnly || !isRead }
+    private var readActionTitle: String {
+        if phoneInboxStyle { return "Mark read" }
+        return isRead ? "Unread" : "Read"
+    }
     @State private var offset: CGFloat = 0
     @GestureState private var dragOffset: CGFloat = 0
 
-    private let actionWidth: CGFloat = 104
+    private let actionWidth = PhoneSwipeActionSurface.actionWidth
     private let revealThreshold: CGFloat = 52
     private let fullSwipeThreshold: CGFloat = 220
     private let fullSwipeExitOffset: CGFloat = 420
@@ -118,15 +188,20 @@ struct ZifrMessageSwipeModifier: ViewModifier {
         return ZStack {
             Color.clear
                 .overlay(alignment: .leading) {
-                    Color(hex: "#315B50").frame(width: max(0, visibleOffset))
+                    actionSurface(isDelete: false, width: max(0, visibleOffset))
                 }
                 .overlay(alignment: .trailing) {
-                    Color(hex: "#7A2E2E").frame(width: max(0, -visibleOffset))
+                    actionSurface(isDelete: true, width: max(0, -visibleOffset))
                 }
                 .allowsHitTesting(false)
 
             if markReadOnly {
                 content
+                    .background {
+                        if phoneInboxStyle && visibleOffset != 0 {
+                            Rectangle().fill(PhoneBentoStyle.panel)
+                        }
+                    }
                     .offset(x: visibleOffset)
                     .simultaneousGesture(swipe)
             } else {
@@ -144,19 +219,12 @@ struct ZifrMessageSwipeModifier: ViewModifier {
                     }
                     onReadToggle()
                 } label: {
-                    VStack(spacing: 5) {
-                        Image(systemName: isRead ? "envelope.badge" : "envelope.open")
-                            .font(.system(size: 17, weight: .bold))
-                        Text(isRead ? "UNREAD" : "READ")
-                            .font(.system(size: 9, weight: .black))
-                            .tracking(0.8)
-                    }
-                    .foregroundStyle(.white)
-                    .frame(width: actionWidth)
-                    .frame(maxHeight: .infinity)
-                    .contentShape(Rectangle())
+                    PhoneSwipeActionLabel(title: readActionTitle,
+                                         symbol: isRead ? "envelope.badge" : "envelope.open",
+                                         ink: .white, width: actionWidth)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(Text(readActionTitle))
                 .mask(alignment: .leading) { Rectangle().frame(width: visibleOffset) }
                 .allowsHitTesting(visibleOffset >= actionWidth - 1)
                 .accessibilityHidden(visibleOffset < actionWidth - 1)
@@ -171,19 +239,10 @@ struct ZifrMessageSwipeModifier: ViewModifier {
                     }
                     onDelete()
                 } label: {
-                    VStack(spacing: 5) {
-                        Image(systemName: "trash.fill")
-                            .font(.system(size: 17, weight: .bold))
-                        Text("DELETE")
-                            .font(.system(size: 9, weight: .black))
-                            .tracking(0.8)
-                    }
-                    .foregroundStyle(.white)
-                    .frame(width: actionWidth)
-                    .frame(maxHeight: .infinity)
-                    .contentShape(Rectangle())
+                    PhoneSwipeActionLabel(title: "Delete", symbol: "trash.fill", ink: .white, width: actionWidth)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Delete")
                 .mask(alignment: .trailing) { Rectangle().frame(width: -visibleOffset) }
                 .allowsHitTesting(visibleOffset <= -actionWidth + 1)
                 .accessibilityHidden(visibleOffset > -actionWidth + 1)
@@ -192,6 +251,17 @@ struct ZifrMessageSwipeModifier: ViewModifier {
         .clipShape(.rect(cornerRadius: markReadOnly ? 0 : 24))
         .onChange(of: isRead) { _, read in
             if markReadOnly && read && offset > 0 { offset = 0 }
+        }
+    }
+
+    @ViewBuilder
+    private func actionSurface(isDelete: Bool, width: CGFloat) -> some View {
+        if phoneInboxStyle {
+            PhoneSwipeActionSurface(fill: isDelete ? PhoneSwipeActionSurface.deleteFill : PhoneBentoStyle.activeReportTile,
+                                   mirrored: isDelete, revealWidth: width)
+                .frame(width: width)
+        } else {
+            (isDelete ? PhoneSwipeActionSurface.deleteFill : Color(hex: "#315B50")).frame(width: width)
         }
     }
 

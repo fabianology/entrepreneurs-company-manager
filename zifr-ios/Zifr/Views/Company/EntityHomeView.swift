@@ -41,6 +41,8 @@ struct EntityHomeView: View {
     var vaultPresentation: DocumentListView.Presentation = .combined
     var vaultCategorySelection: Binding<String>?
     var vaultTopContentInset: CGFloat?
+    var phoneReportShare: AnyView?
+    var phoneReportNavigation: AnyView?
     
     // Quick Add States
     @State private var newSub: Subscription? = nil
@@ -134,6 +136,7 @@ struct EntityHomeView: View {
                 topContentInset: usesNativeTabs || reservesTabRow ? 12 : nil,
                 canEdit: canEdit,
                 canAccessCredentials: canAccessCredentials,
+                phoneReportShare: phoneReportShare,
                 onSelectCard: onSelectFinancialCard
             )
             .id("financialSection")
@@ -147,7 +150,9 @@ struct EntityHomeView: View {
                 hideActionBar: true,
                 topContentInset: usesNativeTabs || reservesTabRow ? 12 : nil,
                 canEdit: canEdit,
-                canAccessCredentials: canAccessCredentials
+                canAccessCredentials: canAccessCredentials,
+                phoneReportShare: phoneReportShare,
+                phoneReportNavigation: phoneReportNavigation
             )
             .id("subscriptionSection")
         case .documents:
@@ -159,7 +164,9 @@ struct EntityHomeView: View {
                 canEdit: canEdit,
                 presentation: vaultPresentation,
                 categorySelection: vaultCategorySelection,
-                topContentInset: vaultTopContentInset
+                topContentInset: vaultTopContentInset,
+                phoneReportShare: phoneReportShare,
+                phoneReportNavigation: phoneReportNavigation
             )
             .id("documentSection")
         }
