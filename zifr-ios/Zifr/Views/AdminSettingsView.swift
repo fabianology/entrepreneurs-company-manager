@@ -2871,7 +2871,7 @@ struct LinkedAccountRow: View {
     private var hasConnectionIssue: Bool {
         inst.isDisconnected || plaidItem.status != "active" || plaidItem.errorCode?.isEmpty == false
     }
-    
+
     var body: some View {
         Group {
             if layout.usesV3Appearance { phoneSheet } else { legacySheet }
