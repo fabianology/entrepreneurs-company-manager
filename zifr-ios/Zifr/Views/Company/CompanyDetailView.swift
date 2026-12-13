@@ -89,6 +89,19 @@ struct DuoEntityPanelFrames: Equatable {
         let frames = DuoDashboardPanelFrames.resolve(size: size, expanded: true, division: division)
         return Self(page: frames.cards, panel: frames.receipt, divider: .zero, sections: .zero)
     }
+
+    func wideningPartialFoldPage(division: CGRect) -> Self {
+        let pageInset = PhoneCommandCenterContentWidth.sideInset
+        // The report's own leading padding already clears the division's margin.
+        let rightContentStart = division.maxX
+        let rightContentEnd = page.maxX - PhoneBentoSpacing.item
+        let width = rightContentEnd - rightContentStart
+        guard width > 0 else { return self }
+
+        let right = CGRect(x: rightContentStart - pageInset, y: page.minY,
+                           width: width + 2 * pageInset, height: page.height)
+        return Self(page: right, panel: panel, divider: divider, sections: sections)
+    }
 }
 
 /// The existing entity menu, shared by entity pages and the Duo Admin toolbar.
@@ -264,7 +277,8 @@ struct MiloomCircularToolbarLabel<Icon: View>: View {
 @available(iOS 27.1, *)
 private extension DuoEntityPanelFrames {
     static func resolve(in geometry: GeometryProxy, isSplit: Bool, isPortrait: Bool,
-                        widthLimit: CGFloat? = nil, landscapeWindowWidth: CGFloat? = nil) -> Self {
+                        layout: MiloomDuoLayoutState,
+                        widthLimit: CGFloat? = nil) -> Self {
         let division = geometry.reservedRegions(kind: .division).first {
             $0.frame.height > $0.frame.width
         }.map {
@@ -277,11 +291,15 @@ private extension DuoEntityPanelFrames {
                           height: geometry.size.height)
         let frames = resolve(size: size, expanded: isSplit || isPortrait,
                              portrait: isPortrait, division: division)
-        guard isSplit, !isPortrait, let landscapeWindowWidth, landscapeWindowWidth > 0 else { return frames }
+        guard isSplit, !isPortrait, layout.usesExpandedLandscape else { return frames }
+        if layout.isPartiallyOpen, let division {
+            return frames.wideningPartialFoldPage(division: division)
+        }
+        guard layout.expandedWindowWidth > 0 else { return frames }
 
         // The trailing toolbar narrows the page viewport. Measure the left
         // content against the window's fold and use the right page's empty inset.
-        let fold = landscapeWindowWidth / 2 - geometry.frame(in: .global).minX
+        let fold = layout.expandedWindowWidth / 2 - geometry.frame(in: .global).minX
         let foldLimit = min(division?.minX ?? fold, fold - PhoneBentoSpacing.tileInset)
         let pageLimit = frames.page.minX + PhoneCommandCenterContentWidth.sideInset
         let panelEnd = max(frames.panel.maxX, min(size.width, foldLimit, pageLimit))
@@ -302,7 +320,7 @@ private struct DuoEntityPanels<Page: View, Panel: View>: View {
     var body: some View {
         GeometryReader { geometry in
             let frame = DuoEntityPanelFrames.resolve(in: geometry, isSplit: isSplit, isPortrait: false,
-                landscapeWindowWidth: duoLayout.usesExpandedLandscape ? duoLayout.expandedWindowWidth : nil).panel
+                                                     layout: duoLayout).panel
             // Keep the tab host full-width. Only the pages inside it use the pane geometry.
             page(geometry.size.width)
                 .overlay(alignment: .topLeading) {
@@ -1087,7 +1105,7 @@ struct CompanyDetailView: View {
         let portrait = duoLayout.usesExpandedPortrait
         return GeometryReader { geometry in
             let panel = DuoEntityPanelFrames.resolve(in: geometry, isSplit: true, isPortrait: false,
-                landscapeWindowWidth: landscape ? duoLayout.expandedWindowWidth : nil).panel
+                                                     layout: duoLayout).panel
             let drawer = DuoBinderDrawerFrames.resolve(size: geometry.size, progress: duoBinderProgress, tabIndex: 0)
             let frame = landscape ? panel : drawer.sheet
             let visible = landscape || (portrait && duoPortraitSheet != nil)
@@ -1718,6 +1736,7 @@ struct CompanyDetailView: View {
         GeometryReader { geometry in
             let frame = DuoEntityPanelFrames.resolve(in: geometry, isSplit: usesInlineEntityPanel,
                                                      isPortrait: usesDuoPortraitLayout,
+                                                     layout: duoLayout,
                                                      widthLimit: widthLimit).page
             ZStack(alignment: .topLeading) {
                 let sharesBackdrop = tab == vm.activeTab && usesSharedDuoBackdrop

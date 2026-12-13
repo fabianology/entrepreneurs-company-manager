@@ -2995,16 +2995,25 @@ private struct SpendingCategorySheet: View {
     }
 
     private func spendingHeader(selection: Binding<CashFlowMonth>) -> some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: PhoneBentoSpacing.item))
-            : AnyLayout(HStackLayout(spacing: PhoneBentoSpacing.item))
-        return layout {
-            Text("Spending breakdown")
-                .font(.callout.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            MiloomMonthPicker(selection: selection, anchorDate: Date(), usesPhoneFinanceStyle: true)
+        let title = Text("Spending breakdown")
+            .font(.callout.weight(.semibold))
+            .accessibilityAddTraits(.isHeader)
+        let month = MiloomMonthPicker(selection: selection, anchorDate: Date(), usesPhoneFinanceStyle: true)
+
+        return ViewThatFits(in: .horizontal) {
+            if !typeSize.isAccessibilitySize {
+                HStack(spacing: PhoneBentoSpacing.item) {
+                    title.fixedSize(horizontal: true, vertical: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    month.fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                title
+                month
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, PhoneBentoSpacing.panelInset)
     }
 

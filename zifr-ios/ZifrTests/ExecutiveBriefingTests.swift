@@ -360,6 +360,20 @@ final class ExecutiveBriefingTests: XCTestCase {
         XCTAssertEqual(current.divider, .zero)
     }
 
+    func testDuoPartialFoldWidensRightPageAndPreservesLeftPanel() {
+        let size = CGSize(width: 867, height: 669)
+        let division = CGRect(x: 435.5, y: 0, width: 80, height: 669)
+        let frames = DuoEntityPanelFrames.resolve(size: size, expanded: true, portrait: false, division: division)
+
+        let partial = frames.wideningPartialFoldPage(division: division)
+        let rightContent = partial.page.insetBy(dx: 20, dy: 0)
+
+        XCTAssertEqual(partial.panel, frames.panel)
+        XCTAssertGreaterThan(rightContent.width, frames.page.width - 40)
+        XCTAssertEqual(rightContent.minX, division.maxX)
+        XCTAssertEqual(rightContent.maxX, size.width - 8)
+    }
+
     private let owner = UUID()
     private var now: Date { ISO8601DateFormatter().date(from: "2027-08-30T12:00:00Z")! }
 
