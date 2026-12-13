@@ -39,6 +39,11 @@ struct DashboardView: View {
     @State private var showBriefing = false
     @State private var landscapeBriefingFillsPage = false
     @State private var showPortraitBriefing = false
+    @State private var showCompactBriefing = false
+    @State private var briefingDetail: DuoBriefingDetail?
+    // Keep selections through a fold, even when the detail page is remounted.
+    @State private var briefingFilters = DuoBriefingFilters()
+    private var showsBriefingDetail: Bool { briefingDetail != nil }
     @State private var showNotificationInbox = false
     @State private var showPortraitInbox = false
     @State private var stackedDashboardTab: StackedDashboardTab = .entities
@@ -380,10 +385,23 @@ struct DashboardView: View {
                 }
             }
             .overlay { portraitInboxOverlay }
+            .opacity(showCompactBriefing || showsBriefingDetail ? 0 : 1)
+            .allowsHitTesting(!showCompactBriefing && !showsBriefingDetail)
+            .accessibilityHidden(showCompactBriefing || showsBriefingDetail)
+            .overlay {
+                if isDuoDevice && (showCompactBriefing || showsBriefingDetail) {
+                    duoBriefingPage
+                }
+            }
+            .ignoresSafeArea(.container, edges: showCompactBriefing || showsBriefingDetail ? .horizontal : [])
+            .onChange(of: duoLayout.usesClosedStyleLayout) { _, compact in
+                showCompactBriefing = compact && showsBriefingDetail
+            }
             .onChange(of: usesDuoLandscapeDashboard) { _, landscape in
                 if !landscape { landscapeBriefingFillsPage = false }
             }
             .onChange(of: usesDuoPortraitDashboard) { _, portrait in
+                if portrait && showsBriefingDetail { showPortraitBriefing = true }
                 if !portrait {
                     showPortraitBriefing = false
                     dismissPortraitInbox()
@@ -391,6 +409,8 @@ struct DashboardView: View {
             }
             .onChange(of: vm.path.isEmpty) { _, dashboard in
                 if !dashboard {
+                    showCompactBriefing = false
+                    briefingDetail = nil
                     landscapeBriefingFillsPage = false
                     showPortraitBriefing = false
                     dismissPortraitInbox()
@@ -405,6 +425,43 @@ struct DashboardView: View {
     }
 
     #if compiler(>=6.4)
+    @available(iOS 27.1, *)
+    private var duoBriefingPage: some View {
+        DuoBriefingPage(showsDetail: showsBriefingDetail, onBack: {
+            if showsBriefingDetail { briefingDetail = nil }
+            else { showCompactBriefing = false }
+        }) {
+            ZStack {
+                if showCompactBriefing && duoLayout.usesClosedStyleLayout {
+                    // Keep the receipt mounted so its scroll position survives drill-down.
+                    inlineBriefingPanel(isActive: vm.path.isEmpty)
+                        .opacity(showsBriefingDetail ? 0 : 1)
+                        .allowsHitTesting(!showsBriefingDetail)
+                        .accessibilityHidden(showsBriefingDetail)
+                }
+                if let briefingDetail {
+                    if let report = duoBriefing.report,
+                       report.key.userID == appState.portfolioUserID,
+                       report.key.privacyRevision == appState.resourceShares.hashValue,
+                       report.key.month == duoBriefing.month, report.key.scope == duoBriefing.scope,
+                       accessController.permits(.ownerBriefing, appState: appState, userId: currentUserId) {
+                        switch briefingDetail {
+                        case .categories:
+                            DuoBriefingSpendingCategories(report: report, categoryKeys: $briefingFilters.categoryKeys)
+                        case .transactions:
+                            DuoBriefingTransactions(report: report, filters: $briefingFilters.flows)
+                        case .accounts:
+                            DuoBriefingAccounts(snapshot: report.snapshot, selection: $briefingFilters.records,
+                                                onOpen: openHealthResource)
+                        }
+                    } else {
+                        MiloomLoadingIndicator("Preparing your brief…")
+                    }
+                }
+            }
+        }
+    }
+
     @available(iOS 27.1, *)
     private var dashboardRailSecondaryActions: some View {
         VStack(spacing: 0) {
@@ -1654,6 +1711,10 @@ struct DashboardView: View {
         if accessController.permits(.ownerBriefing, appState: appState, userId: currentUserId) {
             DuoInlineBriefingView(
                 vm: vm, store: duoBriefing, isActive: isActive,
+                onShowDuoDetail: { detail in
+                    briefingFilters = DuoBriefingFilters()
+                    briefingDetail = detail
+                },
                 onOpenResource: openBriefingResource,
                 onOpenHealthResource: openHealthResource,
                 onExploreConnections: { showConnectionGraph = true }, expansion: expansion
@@ -1977,6 +2038,8 @@ struct DashboardView: View {
         }
         if duoLayout.usesStackedLayout && vm.path.isEmpty { stackedDashboardTab = .briefing }
         else if usesDuoPortraitDashboard { showPortraitBriefing = true }
+        else if duoLayout.usesClosedStyleLayout { showCompactBriefing = true }
+        else if duoLayout.usesExpandedLandscape { landscapeBriefingFillsPage = true }
         else { showBriefing = true }
     }
 
@@ -2449,7 +2512,7 @@ struct MiloomGeminiSparkle: View {
 import SwiftUI
 #if compiler(>=6.4)
 @available(iOS 27.1, *)
-private struct DuoLeftSplitToolbarClearance: ToolbarContent {
+struct DuoLeftSplitToolbarClearance: ToolbarContent {
     static let height: CGFloat = 78
 
     var body: some ToolbarContent {

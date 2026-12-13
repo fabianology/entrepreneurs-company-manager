@@ -191,6 +191,7 @@ private extension EnvironmentValues {
 }
 
 private struct ExecutiveBriefingReceipt: View {
+    var fillsCompactPage = false
     @Environment(\.dashboardBriefingAppearance) private var appearance
     let snapshot: ExecutiveBriefingSnapshot
     let health: OwnerHealthSnapshot
@@ -288,15 +289,16 @@ private struct ExecutiveBriefingReceipt: View {
             .frame(maxWidth: .infinity)
             .padding(.top, 4)
         }
-        .padding(22)
+        .padding(fillsCompactPage ? PhoneBentoSpacing.tileInset : 22)
         .background(appearance.paper)
-        .clipShape(appearance.panelShape)
+        .clipShape(fillsCompactPage ? AnyShape(Rectangle()) : appearance.panelShape)
         .overlay {
-            appearance.panelShape
-                .stroke(appearance.ink.opacity(0.14), lineWidth: 1)
+            if !fillsCompactPage {
+                appearance.panelShape.stroke(appearance.ink.opacity(0.14), lineWidth: 1)
+            }
         }
         .foregroundStyle(appearance.ink)
-        .shadow(color: .black.opacity(0.12), radius: 12, y: 6)
+        .shadow(color: .black.opacity(fillsCompactPage ? 0 : 0.12), radius: 12, y: 6)
     }
 
     private var receiptHeader: some View {
@@ -1617,6 +1619,313 @@ enum BriefingFormat {
 }
 
 
+enum DuoBriefingDetail {
+    case transactions, categories, accounts
+}
+
+struct DuoBriefingFilters {
+    enum Flow: String, CaseIterable {
+        case all = "All activity"
+        case incoming = "Money in"
+        case outgoing = "Money out"
+    }
+
+    enum Records: String, CaseIterable {
+        case accounts = "Accounts"
+        case cards = "Cards"
+        case loans = "Loans"
+    }
+
+    var categoryKeys: [String: String] = [:]
+    var flows: [String: Flow] = [:]
+    var records: Records?
+}
+
+struct DuoBriefingReportPage<Content: View>: View {
+    let title: LocalizedStringKey
+    let subtitle: String
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.panelInset) {
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                    Text(title).font(.callout.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Text(subtitle).font(.subheadline)
+                        .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+                .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                content()
+            }
+            .padding(.horizontal, PhoneBentoSpacing.item)
+            .padding(.vertical, PhoneBentoSpacing.panelInset)
+        }
+        .scrollIndicators(.hidden)
+        .foregroundStyle(.white)
+    }
+}
+
+struct DuoBriefingTiles<Choice: CaseIterable & Hashable & RawRepresentable>: View where Choice.RawValue == String {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let selected: Choice
+    let value: (Choice) -> String
+    let select: (Choice) -> Void
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: PhoneBentoSpacing.item))
+            : AnyLayout(HStackLayout(spacing: PhoneBentoSpacing.item))
+        layout {
+            ForEach(Array(Choice.allCases), id: \.self) { choice in
+                Button { select(choice) } label: {
+                    PhoneFinanceMetricTile(LocalizedStringKey(choice.rawValue), value: value(choice),
+                                           emphasized: selected == choice)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(choice == selected ? .isSelected : [])
+                .accessibilityIdentifier("duo.briefing.filter.\(choice.rawValue)")
+            }
+        }
+    }
+}
+
+struct DuoBriefingList<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        LazyVStack(spacing: 0) { content() }
+            .padding(.horizontal, PhoneBentoSpacing.panelInset)
+            .padding(.vertical, PhoneBentoSpacing.label)
+            .background { PhoneReportSectionGlass() }
+    }
+}
+
+struct DuoBriefingRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let title: String
+    let detail: String
+    let amount: String
+    var amountColor: Color = .white
+    let open: () -> Void
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: PhoneBentoSpacing.label))
+            : AnyLayout(HStackLayout(spacing: PhoneBentoSpacing.item))
+        Button(action: open) {
+            HStack(spacing: 6) {
+                layout {
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                        Text(title).font(PhoneBentoStyle.rowTitle)
+                        Text(detail).font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if !amount.isEmpty {
+                        Text(amount)
+                            .font(PhoneBentoStyle.rowTitle).monospacedDigit()
+                            .foregroundStyle(amountColor)
+                            .multilineTextAlignment(.trailing)
+                            .minimumScaleFactor(0.8)
+                            .layoutPriority(1)
+                    }
+                }
+                Image(systemName: "chevron.forward").font(.caption2.weight(.semibold))
+                    .foregroundStyle(PhoneBentoStyle.secondaryInk).accessibilityHidden(true)
+            }
+            .frame(minHeight: 62)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct DuoBriefingAccounts: View {
+    typealias Records = DuoBriefingFilters.Records
+    let snapshot: ExecutiveBriefingSnapshot
+    @Binding var selection: Records?
+    let onOpen: (ResourceKind, UUID) -> Void
+
+    private var active: Records {
+        if let selection { return selection }
+        if !snapshot.institutions.isEmpty { return .accounts }
+        if !snapshot.cards.isEmpty { return .cards }
+        return snapshot.loans.isEmpty ? .accounts : .loans
+    }
+
+    private func count(_ section: Records) -> String {
+        switch section {
+        case .accounts: return snapshot.institutions.reduce(0) { $0 + $1.accounts.count }.formatted()
+        case .cards: return snapshot.cards.count.formatted()
+        case .loans: return snapshot.loans.count.formatted()
+        }
+    }
+
+    var body: some View {
+        DuoBriefingReportPage(title: "ACCOUNTS, CARDS & LOANS",
+                              subtitle: "\(snapshot.scope.rawValue) · Latest saved balances") {
+            DuoBriefingTiles(selected: active, value: count) { selection = $0 }
+                .padding(PhoneBentoSpacing.panelInset)
+                .background { PhoneReportSectionGlass() }
+            switch active {
+            case .accounts:
+                if snapshot.institutions.isEmpty { empty("No accounts") }
+                ForEach(snapshot.institutions) { bank in
+                    bankSection(bank)
+                }
+            case .cards:
+                if snapshot.cards.isEmpty { empty("No cards") }
+                else {
+                    Text("Card balances").phoneSectionHeading()
+                    DuoBriefingList {
+                        ForEach(snapshot.cards) { card in
+                            if card.id != snapshot.cards.first?.id { Divider() }
+                            DuoBriefingRow(
+                                title: (card.name.isEmpty ? "Card" : card.name) + masked(card.last4),
+                                detail: [card.institutionName, card.type, card.status].compactMap { $0 }
+                                    .filter { !$0.isEmpty }.joined(separator: " · "),
+                                amount: storedBalance(card.balance)
+                            ) { onOpen(.card, card.id) }
+                        }
+                    }
+                    currencyNote
+                }
+            case .loans:
+                if snapshot.loans.isEmpty { empty("No loans") }
+                else {
+                    Text("Remaining balances").phoneSectionHeading()
+                    DuoBriefingList {
+                        ForEach(snapshot.loans) { loan in
+                            if loan.id != snapshot.loans.first?.id { Divider() }
+                            DuoBriefingRow(
+                                title: loan.name.isEmpty ? "Loan" : loan.name,
+                                detail: [loan.lender, loan.role, loan.status].compactMap { $0 }
+                                    .filter { !$0.isEmpty }.joined(separator: " · "),
+                                amount: storedBalance(loan.remainingBalance)
+                            ) { onOpen(.loan, loan.id) }
+                        }
+                    }
+                    currencyNote
+                }
+            }
+        }
+        .accessibilityIdentifier("duo.briefing.accounts")
+    }
+
+    private func bankSection(_ bank: Institution) -> some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+            Text(bank.name).phoneSectionHeading()
+            DuoBriefingList {
+                if bank.isDisconnected || bank.accounts.isEmpty {
+                    DuoBriefingRow(title: bank.isDisconnected ? "Reconnect required" : "No saved accounts",
+                                    detail: bank.name, amount: "") { onOpen(.institution, bank.id) }
+                }
+                ForEach(bank.accounts) { account in
+                    if bank.isDisconnected || account.id != bank.accounts.first?.id { Divider() }
+                    let name = account.name.isEmpty ? account.type : account.name
+                    let basis = account.availableBalance == nil ? "Balance" : "Available balance"
+                    let balance = account.availableBalance ?? account.balance
+                    let currency = ExecutiveBriefingSnapshot.currency(account.currency)
+                    DuoBriefingRow(
+                        title: name + masked(account.last4),
+                        detail: name == account.type ? basis : "\(account.type) · \(basis)",
+                        amount: currency == "Unknown currency" ? BriefingFormat.money(balance, currency)
+                            : DuoGlassReportStyle.amount(balance, currency: currency)
+                    ) { onOpen(.institution, bank.id) }
+                    .accessibilityHint("Opens institution details")
+                }
+            }
+        }
+    }
+
+    private func masked(_ digits: String?) -> String {
+        guard let digits, !digits.isEmpty else { return "" }
+        return " · •••• \(digits.suffix(4))"
+    }
+
+    private func storedBalance(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(2)))
+    }
+
+    private var currencyNote: some View {
+        Text("These balances are saved without a currency.")
+            .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            .padding(.horizontal, PhoneBentoSpacing.panelInset)
+    }
+
+    private func empty(_ title: LocalizedStringKey) -> some View {
+        DuoBriefingList {
+            Text(title).font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                .frame(maxWidth: .infinity, minHeight: 88)
+        }
+    }
+}
+
+#if compiler(>=6.4)
+@available(iOS 27.1, *)
+struct DuoBriefingPage<Content: View>: View {
+    @Environment(MiloomDuoLayoutState.self) private var layout
+    @Environment(\.layoutDirection) private var direction
+    let showsDetail: Bool
+    let onBack: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let portrait = layout.usesExpandedPortrait
+        let leading = layout.placesSplitControlsOnLeadingEdge(in: direction)
+        GeometryReader { geometry in
+            let statusBottom = geometry.reservedRegions(kind: .occlusion)
+                .map(\.frame).filter { $0.minY <= 1 && $0.width < geometry.size.width / 2 }
+                .map(\.maxY).max() ?? 0
+            let barHeight = max(52, statusBottom)
+            HStack(alignment: .top, spacing: 0) {
+                if !portrait && leading { sideBack(statusBottom) }
+                content()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.top, portrait ? barHeight : 0)
+                if !portrait && !leading { sideBack(statusBottom) }
+            }
+            .overlay(alignment: .topLeading) {
+                if portrait {
+                    backButton
+                        .padding(.leading, 22)
+                        .padding(.bottom, PhoneBentoSpacing.item)
+                        .frame(height: barHeight, alignment: .bottom)
+                }
+            }
+        }
+        .ignoresSafeArea(.container, edges: portrait ? [.top, .horizontal] : .horizontal)
+        .background {
+            if showsDetail { PhoneReportLightLeak().ignoresSafeArea() }
+            else { DashboardBriefingAppearance.duo.paper.ignoresSafeArea() }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape, onBack)
+    }
+
+    private func sideBack(_ statusBottom: CGFloat) -> some View {
+        backButton
+            .padding(.top, max(statusBottom, layout.usesLeftSplitToolbar ? DuoLeftSplitToolbarClearance.height : 0) + 12)
+            .padding(layout.placesSplitControlsOnLeadingEdge(in: direction) ? .leading : .trailing, 22)
+    }
+
+    private var backButton: some View {
+        Button(action: onBack) {
+            Image(systemName: "chevron.backward")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 52, height: 52)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .miloomControlGlass(.clear.interactive(), in: Circle())
+        .accessibilityLabel(showsDetail ? Text("Back to Executive Briefing") : Text("Back to Dashboard"))
+        .accessibilityIdentifier("duo.briefing.back")
+    }
+}
+#endif
+
 // MARK: - Automatically displayed Duo receipt
 
 /// Only mounted by the hinge-aware Duo dashboard. The legacy sheet above keeps
@@ -1628,6 +1937,7 @@ struct DuoInlineBriefingView: View {
     @Bindable var vm: AppViewModel
     @Bindable var store: DuoBriefingStore
     let isActive: Bool
+    let onShowDuoDetail: (DuoBriefingDetail) -> Void
     let onOpenResource: (PortfolioObligation) -> Void
     let onOpenHealthResource: (ResourceKind, UUID) -> Void
     let onExploreConnections: () -> Void
@@ -1665,6 +1975,8 @@ struct DuoInlineBriefingView: View {
         return report
     }
 
+    private var compactPage: Bool { layout.usesClosedStyleLayout }
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let requested = key(at: context.date)
@@ -1673,12 +1985,22 @@ struct DuoInlineBriefingView: View {
                 VStack(spacing: 8) {
                     if let report = visibleReport {
                         ExecutiveBriefingReceipt(
+                            fillsCompactPage: compactPage,
                             snapshot: report.snapshot, health: report.health, notices: report.notices,
                             selectedScope: $store.scope, financialMonth: $store.month,
                             visibleScopes: scopes, now: report.generatedAt,
-                            onShowTransactions: { activeHUD = .transactions },
-                            onShowCategories: { activeHUD = .categories },
-                            onShowAccounts: { activeHUD = .accounts },
+                            onShowTransactions: {
+                                if layout.isDuoDevice { onShowDuoDetail(.transactions) }
+                                else { activeHUD = .transactions }
+                            },
+                            onShowCategories: {
+                                if layout.isDuoDevice { onShowDuoDetail(.categories) }
+                                else { activeHUD = .categories }
+                            },
+                            onShowAccounts: {
+                                if layout.isDuoDevice { onShowDuoDetail(.accounts) }
+                                else { activeHUD = .accounts }
+                            },
                             onShowReview: { activeHUD = .review },
                             onShowReminders: { showingReminders = true },
                             onExploreConnections: onExploreConnections,
@@ -1703,9 +2025,9 @@ struct DuoInlineBriefingView: View {
                         )
                     }
                 }
-                .frame(maxWidth: expansion == nil ? 560 : .infinity)
+                .frame(maxWidth: expansion == nil && !compactPage ? 560 : .infinity)
                 .frame(maxWidth: .infinity)
-                .padding(.horizontal, expansion == nil ? 20 : 4)
+                .padding(.horizontal, compactPage ? 0 : (expansion == nil ? 20 : 4))
                 .padding(.top, 4)
                 .padding(.bottom, 20)
             }
@@ -1847,7 +2169,8 @@ private struct DuoBriefingExpansionButton: View {
 }
 
 struct DuoBriefingPlaceholder: View {
-    private var appearance: DashboardBriefingAppearance { expansion == nil ? .receipt : .duo }
+    @Environment(MiloomDuoLayoutState.self) private var layout
+    private var appearance: DashboardBriefingAppearance { layout.isDuoDevice ? .duo : .receipt }
     let message: String
     var isLoading = false
     var animate = true

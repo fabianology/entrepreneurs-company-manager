@@ -2738,6 +2738,7 @@ private struct SpendingComparisonChart: View {
     let categories: [SpendingComparisonCategory]
     let month: CashFlowMonth
     let selectedID: String?
+    let currency: String
     let onSelect: (SpendingComparisonCategory) -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -2823,7 +2824,7 @@ private struct SpendingComparisonChart: View {
                 AxisGridLine().foregroundStyle(.white.opacity(0.14))
                 AxisValueLabel {
                     if let amount = value.as(Double.self) {
-                        Text("$" + amount.formatted(.number.notation(.compactName)))
+                        Text((currency == "USD" ? "$" : "") + amount.formatted(.number.notation(.compactName)))
                             .font(.caption2)
                             .foregroundStyle(PhoneBentoStyle.secondaryInk)
                     }
@@ -2845,7 +2846,7 @@ private struct SpendingComparisonChart: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel(category.label)
                             .accessibilityValue(
-                                "\(monthLabel(month)) \(category.current.formatted(.currency(code: "USD"))), \(monthLabel(previousMonth)) \(category.previous.formatted(.currency(code: "USD")))"
+                                "\(monthLabel(month)) \(category.current.formatted(.currency(code: currency))), \(monthLabel(previousMonth)) \(category.previous.formatted(.currency(code: currency)))"
                             )
                             .accessibilityAddTraits(category.id == selectedID ? .isSelected : [])
                             .accessibilityIdentifier("spending.category.\(category.id)")
@@ -2863,12 +2864,141 @@ private struct SpendingComparisonChart: View {
     }
 }
 
+private extension TransactionDetailSheet {
+    static func briefing(_ record: ResolvedTransaction) -> Self {
+        Self(record: record, duplicateMatch: nil, onDismissMatch: { _ in },
+             onSave: { _ in }, onReset: {}, canEdit: false)
+    }
+}
+
+private extension DuoBriefingReport {
+    var periodLabel: String { "\(key.scope.rawValue) · \(key.month.title())" }
+}
+
+struct DuoBriefingTransactions: View {
+    typealias Flow = DuoBriefingFilters.Flow
+    let report: DuoBriefingReport
+    @Binding var filters: [String: Flow]
+    @State private var selectedTransaction: ResolvedTransaction?
+
+    var body: some View {
+        let summaries = report.financials.filter { !$0.insight.records.isEmpty }
+        DuoBriefingReportPage(title: "TRANSACTIONS", subtitle: report.periodLabel) {
+            if summaries.isEmpty {
+                DuoBriefingList {
+                    Text("No posted transactions this month")
+                        .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        .frame(maxWidth: .infinity, minHeight: 88)
+                }
+            }
+            ForEach(summaries) { summary in
+                activity(summary)
+            }
+        }
+        .accessibilityIdentifier("duo.briefing.transactions")
+        .sheet(item: $selectedTransaction) { TransactionDetailSheet.briefing($0) }
+    }
+
+    private func activity(_ summary: ExecutiveCurrencySummary) -> some View {
+        let currency = summary.currency
+        let filter = filters[currency] ?? .all
+        let current = summary.insight.current
+        let all = summary.insight.records
+        let records = all.filter { record in
+            switch filter {
+            case .all: return true
+            case .incoming:
+                let flow = TransactionIntelligence.effectiveFlow(for: record)
+                return flow == .income || flow == .refund
+            case .outgoing: return TransactionIntelligence.effectiveFlow(for: record) == .expense
+            }
+        }
+        return VStack(alignment: .leading, spacing: PhoneBentoSpacing.panelInset) {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                HStack {
+                    Text("Net cash flow · \(currency)")
+                    Spacer()
+                    Text((current.net > 0 ? "+" : "") + money(current.net, currency))
+                        .monospacedDigit()
+                }
+                .font(.callout.weight(.semibold))
+                DuoBriefingTiles(selected: filter) { choice in
+                    switch choice {
+                    case .all: return all.count.formatted()
+                    case .incoming: return money(current.moneyIn, currency)
+                    case .outgoing: return money(current.moneyOut, currency)
+                    }
+                } select: { filters[currency] = $0 }
+                if all.contains(where: { TransactionIntelligence.effectiveFlow(for: $0) == .transfer }) {
+                    Text("Transfers appear in All activity and are excluded from cash flow.")
+                        .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+            }
+            .padding(PhoneBentoSpacing.panelInset)
+            .background { PhoneReportSectionGlass() }
+
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                Text(BriefingFormat.count(records.count, "posted transaction")).phoneSectionHeading()
+                DuoBriefingList {
+                    if records.isEmpty {
+                        Text("No matching transactions")
+                            .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                            .frame(maxWidth: .infinity, minHeight: 62)
+                    }
+                    ForEach(records) { record in
+                        if record.id != records.first?.id { Divider() }
+                        row(record, currency: currency)
+                    }
+                }
+            }
+        }
+    }
+
+    private func row(_ record: ResolvedTransaction, currency: String) -> some View {
+        let flow = TransactionIntelligence.effectiveFlow(for: record)
+        let incoming = flow == .income || flow == .refund
+        let sign = incoming ? "+" : (flow == .expense ? "−" : "")
+        return DuoBriefingRow(
+            title: TransactionIntelligence.displayName(for: record),
+            detail: "\(record.shortDateLabel) · \(flow.label) · \(record.accountName)",
+            amount: sign + money(abs(record.transaction.amount ?? 0), currency),
+            amountColor: incoming ? Color(hex: "#76B4B1") : .white
+        ) { selectedTransaction = record }
+    }
+
+    private func money(_ value: Double, _ currency: String) -> String {
+        currency == "Unknown currency" ? value.formatted() : value.formatted(.currency(code: currency))
+    }
+}
+
+struct DuoBriefingSpendingCategories: View {
+    let report: DuoBriefingReport
+    @Binding var categoryKeys: [String: String]
+
+    var body: some View {
+        DuoBriefingReportPage(title: "SPENDING BY CATEGORY", subtitle: report.periodLabel) {
+            ForEach(report.financials) { summary in
+                if report.financials.count > 1 || summary.currency != "USD" {
+                    Text(summary.currency).phoneSectionHeading()
+                }
+                SpendingCategorySheet(
+                    insights: summary.insight, month: report.key.month,
+                    briefing: (summary.currency, $categoryKeys[summary.currency]),
+                    transactionDetail: TransactionDetailSheet.briefing
+                )
+            }
+        }
+        .accessibilityIdentifier("duo.briefing.categories")
+    }
+}
+
 private struct SpendingCategorySheet: View {
     let insights: CashFlowInsightSnapshot
     let month: CashFlowMonth
     var phoneCompanyName: String? = nil
     var inlineMonth: Binding<CashFlowMonth>? = nil
     var isPreparing = false
+    var briefing: (currency: String, selection: Binding<String?>)? = nil
     let transactionDetail: (ResolvedTransaction) -> TransactionDetailSheet
 
     @Environment(\.dismiss) private var dismiss
@@ -2894,13 +3024,20 @@ private struct SpendingCategorySheet: View {
         }
     }
 
-    private var selectedComparison: SpendingComparisonCategory? {
-        let categories = comparisonCategories
-        return categories.first { $0.id == selectedCategoryKey } ?? categories.first
+    private var comparisonSelection: Binding<String?> {
+        briefing?.selection ?? $selectedCategoryKey
     }
 
+    private var selectedComparison: SpendingComparisonCategory? {
+        let categories = comparisonCategories
+        let key = comparisonSelection.wrappedValue
+        return categories.first { $0.id == key } ?? categories.first
+    }
+
+    private var usesComparisonChart: Bool { inlineMonth != nil || briefing != nil }
+
     private var categoryTransactions: [ResolvedTransaction] {
-        let selectedKey = inlineMonth == nil ? selectedCategory?.key : selectedComparison?.id
+        let selectedKey = usesComparisonChart ? selectedComparison?.id : selectedCategory?.key
         let records = insights.expenseRecords.filter {
             guard let selectedKey else { return true }
             let key = (TransactionIntelligence.categoryPrimary(for: $0)?.nonEmpty ?? "OTHER").uppercased()
@@ -2921,7 +3058,13 @@ private struct SpendingCategorySheet: View {
     }
 
     var body: some View {
-        if let inlineMonth {
+        if briefing != nil {
+            VStack(spacing: PhoneBentoSpacing.panelInset) {
+                spendingBreakdown
+                if selectedComparison != nil { phoneTransactions }
+            }
+            .sheet(item: $selectedTransaction, content: transactionDetail)
+        } else if let inlineMonth {
             ScrollView {
                 VStack(spacing: PhoneBentoSpacing.item) {
                     spendingHeader(selection: inlineMonth)
@@ -3022,13 +3165,15 @@ private struct SpendingCategorySheet: View {
         let figures = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(spacing: PhoneBentoSpacing.item))
             : AnyLayout(HStackLayout(spacing: PhoneBentoSpacing.item))
-        let net = insights.current.net
-        let netLabel = (net > 0.005 ? "+" : "") + formatCurrency(net)
         return VStack(alignment: .leading, spacing: PhoneBentoSpacing.panelInset) {
-            figures {
-                PhoneFinanceMetricTile("Net cash flow", value: netLabel, emphasized: false)
-                PhoneFinanceMetricTile("Money in", value: formatCurrency(insights.current.moneyIn), emphasized: false)
-                PhoneFinanceMetricTile("Money out", value: formatCurrency(insights.current.moneyOut), emphasized: false)
+            if briefing == nil {
+                let net = insights.current.net
+                let netLabel = (net > 0.005 ? "+" : "") + formatCurrency(net)
+                figures {
+                    PhoneFinanceMetricTile("Net cash flow", value: netLabel, emphasized: false)
+                    PhoneFinanceMetricTile("Money in", value: formatCurrency(insights.current.moneyIn), emphasized: false)
+                    PhoneFinanceMetricTile("Money out", value: formatCurrency(insights.current.moneyOut), emphasized: false)
+                }
             }
             if categories.isEmpty {
                 Text("No spending in this period")
@@ -3038,14 +3183,46 @@ private struct SpendingCategorySheet: View {
                     .padding(.vertical, PhoneBentoSpacing.section)
             } else {
                 SpendingComparisonChart(
-                    categories: categories, month: month, selectedID: selectedComparison?.id
+                    categories: categories, month: month, selectedID: selectedComparison?.id,
+                    currency: briefing?.currency ?? "USD"
                 ) { category in
-                    selectedCategoryKey = category.id
+                    comparisonSelection.wrappedValue = category.id
+                }
+                if briefing != nil, let category = selectedComparison {
+                    let share = category.share.formatted(.percent.precision(.fractionLength(0...1)))
+                    figures {
+                        briefingMetric(category.label, value: formatCurrency(category.current))
+                            .accessibilityIdentifier("duo.briefing.categoryTotal")
+                        briefingMetric("Share of spending", value: share,
+                                       context: "of \(formatCurrency(insights.current.moneyOut))")
+                            .accessibilityIdentifier("duo.briefing.categoryShare")
+                    }
                 }
             }
         }
         .padding(PhoneBentoSpacing.panelInset)
         .background { PhoneReportSectionGlass() }
+    }
+
+    private func briefingMetric(_ title: String, value: String, context: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.white.opacity(0.88))
+            HStack(alignment: .firstTextBaseline, spacing: PhoneBentoSpacing.label) {
+                Text(value).font(.title2.weight(.semibold)).layoutPriority(1)
+                if let context {
+                    Text(context).font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+            }
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.65)
+        }
+        .padding(PhoneBentoSpacing.tileInset)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(PhoneReportTileSurface(selected: false, cornerRadius: 11))
+        .accessibilityElement(children: .combine)
     }
 
     private var phoneSummary: some View {
@@ -3105,18 +3282,22 @@ private struct SpendingCategorySheet: View {
 
     private var phoneTransactions: some View {
         let records = categoryTransactions
-        let comparison = inlineMonth == nil ? nil : selectedComparison
+        let comparison = usesComparisonChart ? selectedComparison : nil
         let count = records.count == 1 ? "1 transaction" : "\(records.count) transactions"
-        let details = comparison.map { "\(Int(($0.share * 100).rounded()))% of spend · \(count)" } ?? count
         return VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
-            HStack {
-                Text(comparison?.label ?? selectedCategory?.label ?? "All spending").phoneSectionHeading(panelProvidesInset: true)
-                Spacer()
-                Text(details)
-                    .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
-                    .multilineTextAlignment(.trailing)
+            if briefing != nil {
+                Text(count).phoneSectionHeading()
+            } else {
+                let details = comparison.map { "\(Int(($0.share * 100).rounded()))% of spend · \(count)" } ?? count
+                HStack {
+                    Text(comparison?.label ?? selectedCategory?.label ?? "All spending").phoneSectionHeading(panelProvidesInset: true)
+                    Spacer()
+                    Text(details)
+                        .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        .multilineTextAlignment(.trailing)
+                }
+                .padding(.horizontal, PhoneBentoSpacing.panelInset)
             }
-            .padding(.horizontal, PhoneBentoSpacing.panelInset)
             LazyVStack(spacing: 0) {
                 if comparison != nil && records.isEmpty {
                     Text("No transactions in this category")
@@ -3313,7 +3494,7 @@ private struct SpendingCategorySheet: View {
     }
 
     private func formatCurrency(_ amount: Double) -> String {
-        amount.formatted(.currency(code: "USD"))
+        amount.formatted(.currency(code: briefing?.currency ?? "USD"))
     }
 
     private func categoryTransactionRow(_ record: ResolvedTransaction) -> some View {
