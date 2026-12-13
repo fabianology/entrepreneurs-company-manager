@@ -903,7 +903,8 @@ private extension DocumentListView {
         PhoneDocumentDetail(doc: doc, companyName: company.name,
                             onEdit: canEditDocument(doc) ? { editingDetailDocument = true } : nil,
                             onOpen: { openDocument(doc) }, onBack: onBack,
-                            vaultCategory: usesExpandedVaultDesign ? doc.landscapeVaultType : nil)
+                            vaultCategory: usesExpandedVaultDesign ? doc.landscapeVaultType : nil,
+                            isInDuoLeftPane: presentation == .detail)
             .id(doc.id)
             .sheet(isPresented: $editingDetailDocument) {
                 EditDocumentSheet(doc: doc, vm: vm, isNew: false, companyStructure: company.structure)

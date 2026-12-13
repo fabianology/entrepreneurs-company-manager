@@ -409,7 +409,8 @@ struct MiloomDuoPortraitSheet<Content: View>: View {
         .clipShape(RoundedRectangle(cornerRadius: showsCard ? 20 : 0))
         .padding(.leading, isInline ? 12 : 20 + stretch)
         // Preserve the previous 44-point control row plus its 4-point top inset.
-        .padding([.top, .trailing], isInline ? 12 : 48)
+        .padding(.top, isInline ? 12 : 48)
+        .padding(.trailing, isInline ? 0 : 48)
         .padding(.bottom, duoLayout.isDuoDevice ? 0 : (isInline ? 12 : 48))
         .frame(width: geometry.size.width + stretch, height: geometry.size.height)
         .background { if !isInline { clearGlass } }

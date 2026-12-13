@@ -264,7 +264,7 @@ struct MiloomCircularToolbarLabel<Icon: View>: View {
 @available(iOS 27.1, *)
 private extension DuoEntityPanelFrames {
     static func resolve(in geometry: GeometryProxy, isSplit: Bool, isPortrait: Bool,
-                        widthLimit: CGFloat? = nil) -> Self {
+                        widthLimit: CGFloat? = nil, landscapeWindowWidth: CGFloat? = nil) -> Self {
         let division = geometry.reservedRegions(kind: .division).first {
             $0.frame.height > $0.frame.width
         }.map {
@@ -275,20 +275,34 @@ private extension DuoEntityPanelFrames {
         }
         let size = CGSize(width: min(geometry.size.width, widthLimit ?? geometry.size.width),
                           height: geometry.size.height)
-        return resolve(size: size, expanded: isSplit || isPortrait,
-                       portrait: isPortrait, division: division)
+        let frames = resolve(size: size, expanded: isSplit || isPortrait,
+                             portrait: isPortrait, division: division)
+        guard isSplit, !isPortrait, let landscapeWindowWidth, landscapeWindowWidth > 0 else { return frames }
+
+        // The trailing toolbar narrows the page viewport. Measure the left
+        // content against the window's fold and use the right page's empty inset.
+        let fold = landscapeWindowWidth / 2 - geometry.frame(in: .global).minX
+        let foldLimit = min(division?.minX ?? fold, fold - PhoneBentoSpacing.tileInset)
+        let pageLimit = frames.page.minX + PhoneCommandCenterContentWidth.sideInset
+        let panelEnd = max(frames.panel.maxX, min(size.width, foldLimit, pageLimit))
+        let panel = CGRect(x: frames.panel.minX, y: frames.panel.minY,
+                           width: panelEnd - frames.panel.minX, height: frames.panel.height)
+        return Self(page: frames.page, panel: panel, divider: frames.divider, sections: frames.sections)
     }
 }
 
 @available(iOS 27.1, *)
 private struct DuoEntityPanels<Page: View, Panel: View>: View {
+    @Environment(MiloomDuoLayoutState.self) private var duoLayout
+
     let isSplit: Bool
     @ViewBuilder let page: (CGFloat) -> Page
     @ViewBuilder let panel: () -> Panel
 
     var body: some View {
         GeometryReader { geometry in
-            let frame = DuoEntityPanelFrames.resolve(in: geometry, isSplit: isSplit, isPortrait: false).panel
+            let frame = DuoEntityPanelFrames.resolve(in: geometry, isSplit: isSplit, isPortrait: false,
+                landscapeWindowWidth: duoLayout.usesExpandedLandscape ? duoLayout.expandedWindowWidth : nil).panel
             // Keep the tab host full-width. Only the pages inside it use the pane geometry.
             page(geometry.size.width)
                 .overlay(alignment: .topLeading) {
@@ -1072,7 +1086,8 @@ struct CompanyDetailView: View {
         let landscape = duoLayout.usesExpandedLandscape
         let portrait = duoLayout.usesExpandedPortrait
         return GeometryReader { geometry in
-            let panel = DuoEntityPanelFrames.resolve(in: geometry, isSplit: true, isPortrait: false).panel
+            let panel = DuoEntityPanelFrames.resolve(in: geometry, isSplit: true, isPortrait: false,
+                landscapeWindowWidth: landscape ? duoLayout.expandedWindowWidth : nil).panel
             let drawer = DuoBinderDrawerFrames.resolve(size: geometry.size, progress: duoBinderProgress, tabIndex: 0)
             let frame = landscape ? panel : drawer.sheet
             let visible = landscape || (portrait && duoPortraitSheet != nil)

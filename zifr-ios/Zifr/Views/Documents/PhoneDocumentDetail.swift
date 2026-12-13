@@ -10,6 +10,7 @@ struct PhoneDocumentDetail: View {
     let onOpen: () -> Void
     var onBack: (() -> Void)? = nil
     var vaultCategory: String?
+    var isInDuoLeftPane = false
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -52,7 +53,8 @@ struct PhoneDocumentDetail: View {
                     section("Notes") { Text(notes).font(.subheadline).textSelection(.enabled) }
                 }
             }
-            .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+            .padding(.leading, PhoneCommandCenterContentWidth.sideInset)
+            .padding(.trailing, isInDuoLeftPane ? PhoneBentoSpacing.item : PhoneCommandCenterContentWidth.sideInset)
             .padding(.top, PhoneBentoSpacing.item)
             .padding(.bottom, 104)
         }
