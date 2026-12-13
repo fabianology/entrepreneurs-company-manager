@@ -35,7 +35,8 @@ struct PhoneCashAccountPage<CardSection: View>: View {
     let canReadCredentials: Bool
     let backLabel: LocalizedStringKey
     let onBack: () -> Void
-    let onDetails: () -> Void
+    let onDetails: (() -> Void)?
+    let onOpenTransaction: ((Transaction) -> Void)?
     @ViewBuilder let cardSection: () -> CardSection
 
     @Environment(AppState.self) private var appState
@@ -109,13 +110,17 @@ struct PhoneCashAccountPage<CardSection: View>: View {
                     }
                 }
                 cardSection()
-                panel("Recent activity") { PhoneAccountActivityRows(transactions: activity, hasLoaded: appState.hasLoadedCompanyContent) }
+                panel("Recent activity") {
+                    PhoneAccountActivityRows(transactions: activity, hasLoaded: appState.hasLoadedCompanyContent,
+                                             onOpenTransaction: onOpenTransaction)
+                }
             }
             .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
             .padding(.top, PhoneBentoSpacing.item)
             .padding(.bottom, 104)
         }
         .scrollIndicators(.hidden)
+        .accessibilityIdentifier("finance.cash.account")
         .foregroundStyle(.white)
         .preference(key: PhoneAccountDetailBackdropKey.self, value: true)
         .accessibilityAction(.escape, onBack)
@@ -216,6 +221,7 @@ private struct CashAccountCopyButton<Content: View>: View {
 struct PhoneAccountActivityRows: View {
     let transactions: [Transaction]
     let hasLoaded: Bool
+    var onOpenTransaction: ((Transaction) -> Void)?
     @State private var showAll = false
 
     @ViewBuilder var body: some View {
@@ -236,18 +242,90 @@ struct PhoneAccountActivityRows: View {
                 let amount = Text(tx.amount.map {
                     ($0 < 0 ? "+" : "") + DuoGlassReportStyle.amount(-$0, currency: DuoGlassReportStyle.currency(tx.currency))
                 } ?? "—").font(PhoneBentoStyle.rowTitle).monospacedDigit()
-                ViewThatFits(in: .horizontal) {
-                    HStack { labels.fixedSize(horizontal: true, vertical: false); Spacer(minLength: 8); amount.fixedSize() }
+                let details = ViewThatFits(in: .horizontal) {
+                    HStack {
+                        labels.fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 8)
+                        amount.fixedSize()
+                    }
                     VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) { labels; amount }
                 }
                 .padding(.vertical, PhoneBentoSpacing.item)
-                .accessibilityElement(children: .combine)
+                if let onOpenTransaction {
+                    Button { onOpenTransaction(tx) } label: {
+                        HStack(spacing: PhoneBentoSpacing.item) {
+                            details
+                            Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
+                                .foregroundStyle(PhoneBentoStyle.secondaryInk).accessibilityHidden(true)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("finance.account.transaction.\(tx.id)")
+                } else {
+                    details.accessibilityElement(children: .combine)
+                }
             }
             if transactions.count > 5 {
                 Button(showAll ? "Show fewer" : "View all transactions") { showAll.toggle() }
                     .font(.subheadline).foregroundStyle(Color.miloomGold).frame(minHeight: 44)
             }
         }
+    }
+}
+
+/// Keep the account scroll view and its expanded activity list alive behind the Duo detail pane.
+struct DuoAccountTransactionDrillDown<AccountPage: View>: View {
+    @Environment(AppState.self) private var appState
+    @Environment(MiloomDuoLayoutState.self) private var layout
+    @State private var selectedTransaction: Transaction?
+
+    let institution: Institution
+    let account: InstitutionAccount
+    let companyName: String
+    let canEdit: Bool
+    @ViewBuilder let accountPage: (((Transaction) -> Void)?) -> AccountPage
+
+    var body: some View {
+        let showsTransaction = selectedTransaction != nil
+        accountPage(layout.isDuoDevice ? { selectedTransaction = $0 } : nil)
+            .transformEnvironment(\.usesDuoSidebarBack) { if showsTransaction { $0 = false } }
+            .opacity(showsTransaction ? 0 : 1)
+            .allowsHitTesting(!showsTransaction)
+            .accessibilityHidden(showsTransaction)
+            .overlay {
+                if let transaction = selectedTransaction {
+                    let record = resolve(transaction)
+                    TransactionDetailSheet(
+                        record: record,
+                        duplicateMatch: nil,
+                        onDismissMatch: { _ in },
+                        onSave: { try await appState.saveTransactionOverride($0, for: record) },
+                        onReset: { try await appState.resetTransactionOverride(for: record) },
+                        onBack: { selectedTransaction = nil },
+                        canEdit: canEdit && transaction.userId == appState.portfolioUserID
+                    )
+                    .id(record.id)
+                }
+            }
+    }
+
+    private func resolve(_ transaction: Transaction) -> ResolvedTransaction {
+        let companyID = transaction.companyId ?? institution.companyId
+        let scopeKey = TransactionCategoryRule.scopeKey(companyId: companyID)
+        let merchantKey = SubscriptionDetector.normalize(TransactionIntelligence.displayName(for: transaction))
+        return ResolvedTransaction(
+            transaction: transaction,
+            companyId: companyID,
+            companyName: companyName,
+            accountName: account.name.cleanAccountName.isEmpty ? account.type : account.name.cleanAccountName,
+            institutionName: institution.name,
+            override: appState.transactionOverrides.first { $0.transactionId == transaction.id },
+            categoryRule: appState.transactionCategoryRules.first {
+                !merchantKey.isEmpty && $0.scopeKey == scopeKey && $0.merchantKey == merchantKey
+            }
+        )
     }
 }
 

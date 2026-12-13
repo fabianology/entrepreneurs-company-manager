@@ -9,7 +9,9 @@ struct PhoneSubscriptionDetail: View {
     let canAccessCredentials: Bool
     let onEdit: (() -> Void)?
     let onOpenSource: (UUID) -> Void
+    var onBack: (() -> Void)? = nil
 
+    @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
@@ -17,6 +19,18 @@ struct PhoneSubscriptionDetail: View {
     @State private var openEmailID: String?
     @State private var selectedCycle: SubService.BillingCycle? = .monthly
     @State private var revealsPassword = false
+    @State private var showsNewSubservice = false
+    @State private var showsNewEmail = false
+    @State private var subserviceDraft = SubService()
+    @State private var emailDraft = LinkedEmail()
+    @State private var isSavingAddition = false
+    @State private var showsAdditionError = false
+
+    private var canAddDetails: Bool { onEdit != nil }
+
+    private func goBack() {
+        if let onBack { onBack() } else { dismiss() }
+    }
 
     private var name: String { sub.name.isEmpty ? "Unnamed service" : sub.name }
     private var currency: String { DuoGlassReportStyle.currency(sub.currency) }
@@ -30,12 +44,12 @@ struct PhoneSubscriptionDetail: View {
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
                 header
                 billing
-                if sub.showSubServicesTab && !sub.subServices.isEmpty {
+                if canAddDetails || (sub.showSubServicesTab && !sub.subServices.isEmpty) {
                     section("Supplemental services", hasRows: true) { supplementalServices }
                 }
                 section("Credentials") { credentials }
-                if sub.showLinkedEmailsTab {
-                    section("Linked emails", hasRows: !sub.linkedEmails.isEmpty) { linkedEmails }
+                if canAddDetails || sub.showLinkedEmailsTab {
+                    section("Linked emails", hasRows: canAddDetails || !sub.linkedEmails.isEmpty) { linkedEmails }
                 }
                 section("Posted charges") { PhoneServiceChargeHistory(sub: sub) }
             }
@@ -45,17 +59,79 @@ struct PhoneSubscriptionDetail: View {
         }
         .scrollIndicators(.hidden)
         .environment(\.phoneMetricFill, PhoneBentoStyle.financialTile)
-        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .background { EntityReportBackdrop() }
         .foregroundStyle(.white)
-        .accessibilityAction(.escape) { dismiss() }
+        .accessibilityAction(.escape, goBack)
         .onChange(of: scenePhase) { _, phase in if phase != .active { revealsPassword = false } }
         .onChange(of: canAccessCredentials) { _, allowed in if !allowed { revealsPassword = false } }
         .onDisappear { revealsPassword = false }
+        .serviceEditorHUD(isPresented: $showsNewSubservice) {
+            SubServiceHUD(draft: $subserviceDraft, isNew: true, parentServiceName: name, companyId: sub.companyId,
+                institutions: institutions, cards: cards, onSave: addSubservice,
+                onCancel: { showsNewSubservice = false }, isSaving: isSavingAddition)
+                .alert("Subservice not added", isPresented: $showsAdditionError) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text("Your draft is still open. Try adding it again.")
+                }
+        }
+        .serviceEditorHUD(isPresented: $showsNewEmail) {
+            LinkedEmailHUD(draft: $emailDraft, isNew: true, parentServiceName: name, onSave: addEmail,
+                onCancel: { showsNewEmail = false }, isSaving: isSavingAddition)
+                .alert("Linked email not added", isPresented: $showsAdditionError) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text("Your draft is still open. Try adding it again.")
+                }
+        }
+    }
+
+    private func addSubservice() {
+        let item = subserviceDraft
+        saveAddition {
+            if !$0.subServices.contains(where: { $0.id == item.id }) {
+                $0.subServices.append(item)
+            }
+            $0.showSubServicesTab = true
+        } onSuccess: {
+            showsNewSubservice = false
+        }
+    }
+
+    private func addEmail() {
+        let email = emailDraft
+        saveAddition {
+            if !$0.linkedEmails.contains(where: { $0.id == email.id }) {
+                $0.linkedEmails.append(email)
+            }
+            $0.showLinkedEmailsTab = true
+        } onSuccess: {
+            showsNewEmail = false
+        }
+    }
+
+    private func saveAddition(_ update: @escaping (inout Subscription) -> Void, onSuccess: @escaping () -> Void) {
+        guard !isSavingAddition else { return }
+        isSavingAddition = true
+        Task {
+            defer { isSavingAddition = false }
+            guard canAddDetails, var current = appState.subscriptions.first(where: { $0.id == sub.id }) else {
+                showsAdditionError = true
+                return
+            }
+            update(&current)
+            do {
+                _ = try await vm.saveSubscriptionConfirmed(current, appState: appState)
+                onSuccess()
+            } catch {
+                showsAdditionError = true
+            }
+        }
     }
 
     private var header: some View {
         PhoneDetailHeader(backLabel: "Back to Services", editLabel: "Edit service",
-                          onBack: { dismiss() }, onEdit: onEdit,
+                          onBack: goBack, onEdit: onEdit,
                           logoWebsite: sub.website ?? "", logoInitial: String(name.prefix(1)).uppercased()) {
             Text(name)
         } subtitle: {
@@ -219,7 +295,7 @@ struct PhoneSubscriptionDetail: View {
     }
 
     @ViewBuilder private var supplementalServices: some View {
-        if sub.subServices.isEmpty { empty("No supplemental services") }
+        if sub.subServices.isEmpty && !canAddDetails { empty("No supplemental services") }
         ForEach(sub.subServices) { item in
             if item.id != sub.subServices.first?.id { Divider() }
             expandableRow(item.name.isEmpty ? "Unnamed service" : item.name,
@@ -239,10 +315,18 @@ struct PhoneSubscriptionDetail: View {
                 .font(.subheadline).foregroundStyle(.secondary).padding(.bottom, PhoneBentoSpacing.item)
             }
         }
+        if canAddDetails {
+            if !sub.subServices.isEmpty { Divider() }
+            addDetailButton("Add subservice", identifier: "services.detail.add-subservice") {
+                revealsPassword = false
+                subserviceDraft = SubService()
+                showsNewSubservice = true
+            }
+        }
     }
 
     @ViewBuilder private var linkedEmails: some View {
-        if sub.linkedEmails.isEmpty { empty("No linked emails") }
+        if sub.linkedEmails.isEmpty && !canAddDetails { empty("No linked emails") }
         ForEach(sub.linkedEmails) { email in
             if email.id != sub.linkedEmails.first?.id { Divider() }
             expandableRow(email.email.isEmpty ? "No address" : email.email, expanded: openEmailID == email.id) {
@@ -260,6 +344,25 @@ struct PhoneSubscriptionDetail: View {
                 .font(.subheadline).foregroundStyle(.secondary).padding(.bottom, PhoneBentoSpacing.item)
             }
         }
+        if canAddDetails {
+            if !sub.linkedEmails.isEmpty { Divider() }
+            addDetailButton("Add linked email", identifier: "services.detail.add-linked-email") {
+                revealsPassword = false
+                emailDraft = LinkedEmail()
+                showsNewEmail = true
+            }
+        }
+    }
+
+    private func addDetailButton(_ title: LocalizedStringKey, identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: "plus")
+                .font(PhoneBentoStyle.rowTitle)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
     }
 
     private func expandableRow(_ title: String, value: String? = nil, unit: String? = nil, expanded: Bool, action: @escaping () -> Void) -> some View {
@@ -321,7 +424,7 @@ private struct PhoneServiceChargeHistory: View {
                     Button(showsAll ? "View less" : "View all") { showsAll.toggle() }.frame(maxWidth: .infinity, minHeight: 44)
                 }
             } else if unavailable { Text("Charge history unavailable").foregroundStyle(.secondary) }
-            else { ProgressView("Loading charges") }
+            else { MiloomLoadingIndicator("Loading charges") }
         }
         .font(.subheadline)
         .task(id: request) {

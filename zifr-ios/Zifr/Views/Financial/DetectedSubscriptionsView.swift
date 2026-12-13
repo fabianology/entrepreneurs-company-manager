@@ -263,6 +263,7 @@ struct DetectedSubscriptionsBanner: View {
     let cardId: UUID?
     let cardName: String?
     var companyId: UUID? = nil
+    var isPersistent = false
     @Environment(MiloomDuoLayoutState.self) private var layout
     @Bindable var vm: AppViewModel
     @Environment(AppState.self) private var appState
@@ -271,9 +272,9 @@ struct DetectedSubscriptionsBanner: View {
     @State private var dismissed = false
     
     var body: some View {
-        if !dismissed && !detected.isEmpty {
+        if isPersistent || (!dismissed && !detected.isEmpty) {
             Button { showSheet = true } label: {
-                if layout.isStandardIPhone {
+                if layout.usesV3Appearance {
                     phoneTile
                 } else {
                     bannerLabel
@@ -300,9 +301,9 @@ struct DetectedSubscriptionsBanner: View {
                 .foregroundStyle(PhoneBentoStyle.secondaryInk)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
-                Text("\(detected.count) subscription\(detected.count == 1 ? "" : "s") detected")
+                Text(detected.isEmpty ? "Detected Subscriptions" : "\(detected.count) subscription\(detected.count == 1 ? "" : "s") detected")
                     .font(PhoneBentoStyle.rowTitle)
-                Text("Review recurring charges")
+                Text(detected.isEmpty ? "No recurring charges detected" : "Review recurring charges")
                     .font(PhoneBentoStyle.rowSubtitle)
                     .foregroundStyle(PhoneBentoStyle.secondaryInk)
             }
@@ -393,7 +394,7 @@ struct DetectedSubscriptionsSheet: View {
     
     var body: some View {
         NavigationStack {
-            if layout.isStandardIPhone {
+            if layout.usesV3Appearance {
                 phoneSheet
             } else {
                 standardSheet
@@ -544,8 +545,10 @@ struct DetectedSubscriptionsSheet: View {
             Button("Done") { onDismissAll(); dismiss() }.buttonStyle(PhoneReviewButtonStyle(compact: true))
         } content: {
             if remaining.isEmpty {
-                PhoneReviewPanel(title: Text("Review complete")) {
-                    Text(added.isEmpty ? "No subscriptions were added." : "\(added.count) subscriptions added.")
+                PhoneReviewPanel(title: Text(detected.isEmpty ? "No recurring charges detected" : "Review complete")) {
+                    if !detected.isEmpty {
+                        Text(added.isEmpty ? "No subscriptions were added." : "\(added.count) subscriptions added.")
+                    }
                 }
             } else {
                 PhoneReviewPanel(title: Text("Recurring charges")) {
@@ -581,7 +584,7 @@ struct DetectedSubscriptionsSheet: View {
                                 Button {
                                     Task { await addSubscription(det) }
                                 } label: {
-                                    if isAdding == det.id { ProgressView().accessibilityLabel("Adding subscription") }
+                                    if isAdding == det.id { MiloomLoadingIndicator().accessibilityLabel("Adding subscription") }
                                     else { Text(added.contains(det.id) ? "Added" : "Add") }
                                 }
                                 .buttonStyle(PhoneReviewButtonStyle(primary: true))
@@ -757,8 +760,7 @@ struct DetectedSubscriptionCard: View {
                 Button(action: onAdd) {
                     Group {
                         if isAdding {
-                            ProgressView()
-                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                            MiloomLoadingIndicator()
                                 .scaleEffect(0.75)
                         } else if isAdded {
                             Image(systemName: "checkmark")

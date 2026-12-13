@@ -6,6 +6,7 @@ struct SubscriptionReceiptSummary {
     struct Source: Hashable {
         let id: String
         let label: String
+        var compactLabel: String? = nil
         var matchedSavedLabel = false
     }
 
@@ -83,14 +84,17 @@ struct SubscriptionReceiptSummary {
         func cardSource(_ card: FinancialCard, matchedLabel: Bool = false) -> Source {
             let bank = (card.institutionName ?? "").isEmpty ? "Paid From" : card.institutionName!
             let suffix = (card.last4 ?? "").isEmpty ? "" : " ••••\(card.last4!)"
-            return Source(id: "card:\(card.id)", label: "\(bank) • \(card.name)\(suffix)", matchedSavedLabel: matchedLabel)
+            let account = "\(card.name)\(suffix)"
+            return Source(id: "card:\(card.id)", label: "\(bank) • \(account)",
+                          compactLabel: account, matchedSavedLabel: matchedLabel)
         }
         let label = (paymentMethod ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         func accountSource(_ institution: Institution, _ account: InstitutionAccount) -> Source {
             let name = account.name.isEmpty ? account.type : account.name
             let suffix = account.last4.isEmpty ? "" : " ••••\(account.last4)"
+            let accountName = "\(name)\(suffix)"
             return Source(id: "account:\(institution.id):\(account.id)",
-                          label: "\(institution.name) • \(name)\(suffix)")
+                          label: "\(institution.name) • \(accountName)", compactLabel: accountName)
         }
         if let card = PaymentSourceResolver.card(paymentMethod: nil, paymentMethodId: paymentMethodId,
                                                 plaidAccountId: plaidAccountId, cards: cards) {
@@ -147,6 +151,7 @@ struct SubscriptionReceiptView: View {
     var usesHolographicStyle = false
     var usesGlassSummaryStyle = false
     var showsChargeHistory = false
+    var showsOnlyPaymentSources = false
     @State private var showsServices = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -170,7 +175,9 @@ struct SubscriptionReceiptView: View {
 
     @ViewBuilder
     var body: some View {
-        if isEmbedded {
+        if showsOnlyPaymentSources {
+            landscapePaymentSources
+        } else if isEmbedded {
             if usesGlassSummaryStyle {
                 glassScroll
             } else if usesHolographicStyle {
@@ -186,6 +193,25 @@ struct SubscriptionReceiptView: View {
                 .presentationBackground(Color(hex: "#1C1C1E"))
                 .preferredColorScheme(.light)
         }
+    }
+
+    private var landscapePaymentSources: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.tileInset) {
+                Text("Payment sources")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                paymentBreakdown
+                    .padding(PhoneBentoSpacing.panelInset)
+                    .background { PhoneReportSectionGlass() }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, PhoneBentoSpacing.label)
+            .padding(.bottom, PhoneBentoSpacing.section)
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: .vertical)
+        .foregroundStyle(.white)
     }
 
     private var glassScroll: some View {
@@ -421,16 +447,21 @@ struct SubscriptionReceiptView: View {
 
     private var paymentBreakdown: some View {
         let ledger = summary
-        return VStack(alignment: .leading, spacing: 12) {
+        let design: Font.Design = showsOnlyPaymentSources ? .default : .monospaced
+        return VStack(alignment: .leading, spacing: showsOnlyPaymentSources ? PhoneBentoSpacing.section : 12) {
             ForEach(ledger.sources, id: \.id) { source in
                 VStack(alignment: .leading, spacing: 5) {
                     Text(source.label)
-                        .font(.system(.caption, design: .monospaced).weight(.bold))
+                        .font(.system(.caption, design: design).weight(.bold))
                         .foregroundStyle(.white)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 8)
-                        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
-                        .background(Color(hex: "#3A3A3C"))
+                        .padding(.horizontal, PhoneBentoSpacing.item)
+                        .padding(.vertical, showsOnlyPaymentSources ? PhoneBentoSpacing.label : 0)
+                        .frame(maxWidth: .infinity, minHeight: showsOnlyPaymentSources ? 34 : 28, alignment: .leading)
+                        .background(
+                            showsOnlyPaymentSources ? PhoneBentoStyle.inactiveReportTile : Color(hex: "#3A3A3C"),
+                            in: RoundedRectangle(cornerRadius: showsOnlyPaymentSources ? PhoneBentoSpacing.item : 0)
+                        )
                     ForEach(ledger.currencies, id: \.self) { currency in
                         ForEach(SubService.BillingCycle.allCases, id: \.self) { cycle in
                             let items = ledger.charges.filter { $0.source.id == source.id && $0.currency == currency && $0.cycle == cycle }
@@ -438,21 +469,22 @@ struct SubscriptionReceiptView: View {
                                 valueRow(
                                     cycle.rawValue.uppercased(),
                                     chargeAmount(items.reduce(0) { $0 + $1.amount }, currency: currency, yearly: cycle == .yearly),
-                                    emphasized: true
+                                    emphasized: true,
+                                    design: design
                                 )
                                 ForEach(items) { item in
-                                    valueRow(item.name, money(item.amount, currency: currency))
+                                    valueRow(item.name, money(item.amount, currency: currency), design: design)
                                         .foregroundStyle(muted)
                                 }
                             }
                         }
                     }
                     if source.matchedSavedLabel {
-                        note("Payment source may need confirmation.")
+                        note("Payment source may need confirmation.", design: design)
                     }
                 }
             }
-            if ledger.charges.isEmpty { note("No active paid charges.") }
+            if ledger.charges.isEmpty { note("No active paid charges.", design: design) }
         }
     }
 
@@ -501,9 +533,10 @@ struct SubscriptionReceiptView: View {
         _ title: String,
         _ value: String,
         emphasized: Bool = false,
-        prominent: Bool = false
+        prominent: Bool = false,
+        design: Font.Design = .monospaced
     ) -> some View {
-        ReceiptValueRow(title: title, value: value, emphasized: emphasized, prominent: prominent)
+        ReceiptValueRow(title: title, value: value, emphasized: emphasized, prominent: prominent, design: design)
     }
 
     private struct ReceiptValueRow: View {
@@ -511,6 +544,7 @@ struct SubscriptionReceiptView: View {
         let value: String
         let emphasized: Bool
         let prominent: Bool
+        let design: Font.Design
         @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
         var body: some View {
@@ -533,13 +567,13 @@ struct SubscriptionReceiptView: View {
                 }
             }
         }
-        .font(.system(prominent ? .footnote : .caption, design: .monospaced).weight(emphasized ? .bold : .regular))
+        .font(.system(prominent ? .footnote : .caption, design: design).weight(emphasized ? .bold : .regular))
         }
     }
 
-    private func note(_ text: String) -> some View {
+    private func note(_ text: String, design: Font.Design = .monospaced) -> some View {
         Text(text)
-            .font(.system(.caption2, design: .monospaced))
+            .font(.system(.caption2, design: design))
             .foregroundStyle(muted)
             .fixedSize(horizontal: false, vertical: true)
     }

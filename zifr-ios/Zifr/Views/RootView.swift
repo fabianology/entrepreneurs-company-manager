@@ -6,11 +6,15 @@ final class MiloomDuoLayoutState {
     var isExpanded = false
     var isPartiallyOpen = false
     var displayIsPortrait = false
+    var expandedWindowWidth: CGFloat = 0
     var dashboardRequest = 0
     var windowSize: CGSize = .zero
+    var windowBottomSafeArea: CGFloat = 0
+    static let stackedActionTopSpacing: CGFloat = 16
     var portraitToolbarInsets = PortraitToolbarInsets(dashboard: 0, commandCenter: 0)
     enum SplitPane { case other, left, right, stacked }
     var splitPane: SplitPane = .other
+    var splitDashboardActionsTop: [SplitPane: CGFloat] = [:]
 
     struct PortraitToolbarInsets: Equatable {
         let dashboard: CGFloat
@@ -27,6 +31,8 @@ final class MiloomDuoLayoutState {
     var isStandardIPhone: Bool {
         UIDevice.current.userInterfaceIdiom == .phone && !isDuoDevice
     }
+
+    var usesV3Appearance: Bool { isStandardIPhone || isDuoDevice }
 
     var usesPhoneTabs: Bool {
         usesPhoneAndPadGlassNavigation && UIDevice.current.userInterfaceIdiom == .phone
@@ -60,7 +66,7 @@ final class MiloomDuoLayoutState {
         usesSideBySideLayout && splitPane == .left
     }
 
-    private var usesSideBySideLayout: Bool {
+    var usesSideBySideLayout: Bool {
         isDuoDevice && isExpanded && (splitPane == .left || splitPane == .right)
     }
 
@@ -106,11 +112,29 @@ final class MiloomDuoLayoutState {
         hasRoomForExpandedLayout && windowSize.width >= windowSize.height
     }
 
+    var usesDuoPortraitOrStacked: Bool {
+        usesExpandedPortrait || usesStackedLayout
+    }
+
+    var usesExpandedDuoDesign: Bool {
+        usesExpandedLandscape || usesDuoPortraitOrStacked
+    }
+
+    var raisedControlBottomInset: CGFloat? {
+        guard usesDuoPortraitOrStacked else { return nil }
+        // The floating controls are laid out from the window edge.
+        return max(PhoneBentoSpacing.section, windowBottomSafeArea + PhoneBentoSpacing.item)
+    }
+
     var usesClosedStyleLayout: Bool {
         isDuoDevice && (!isExpanded || usesSideBySideLayout)
     }
 
     var usesNativeSideToolbarGroups: Bool {
+        usesClosedStyleLayout || usesExpandedLandscape
+    }
+
+    var extendsContentToBottomEdge: Bool {
         usesClosedStyleLayout || usesExpandedLandscape
     }
 }
@@ -140,6 +164,7 @@ struct MiloomDuoWindow: ViewModifier {
         let isDuoDevice = layout.isDuoDevice
         content
             .environment(layout)
+            .environment(\.usesDarkDuoControls, isDuoDevice)
             .transformEnvironment(\.verticalScrollIndicatorVisibility) { visibility in
                 if isDuoDevice { visibility = .never }
             }
@@ -172,7 +197,8 @@ struct MiloomDuoWindow: ViewModifier {
                 }
                 .background {
                     if layout.isDuoDevice && layout.isExpanded {
-                        DuoSplitPaneReader { pane, displayIsPortrait in
+                        DuoSplitPaneReader { pane, displayIsPortrait, width in
+                            if layout.expandedWindowWidth != width { layout.expandedWindowWidth = width }
                             if layout.isExpanded && layout.splitPane != pane {
                                 layout.splitPane = pane
                             }
@@ -184,6 +210,9 @@ struct MiloomDuoWindow: ViewModifier {
                 }
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
                     if layout.windowSize != size { layout.windowSize = size }
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: {
+                    layout.windowBottomSafeArea = $0
                 }
                 .onGeometryChange(for: MiloomDuoLayoutState.PortraitToolbarInsets.self) { geometry in
                     let frame = geometry.frame(in: .global)
@@ -205,7 +234,7 @@ struct MiloomDuoWindow: ViewModifier {
 private struct DuoSplitPaneReader: UIViewRepresentable {
     @Environment(\.toolbarVerticalEdge) private var toolbarEdge
     @Environment(\.layoutDirection) private var layoutDirection
-    let onChange: (MiloomDuoLayoutState.SplitPane, Bool) -> Void
+    let onChange: (MiloomDuoLayoutState.SplitPane, Bool, CGFloat) -> Void
 
     func makeUIView(context: Context) -> SceneView {
         let view = SceneView()
@@ -222,9 +251,10 @@ private struct DuoSplitPaneReader: UIViewRepresentable {
 
     final class SceneView: UIView {
         var toolbarIsOnLeft: Bool?
-        var onChange: (MiloomDuoLayoutState.SplitPane, Bool) -> Void = { _, _ in }
+        var onChange: (MiloomDuoLayoutState.SplitPane, Bool, CGFloat) -> Void = { _, _, _ in }
         private var reportedValue: MiloomDuoLayoutState.SplitPane?
         private var reportedDisplayIsPortrait: Bool?
+        private var reportedWidth: CGFloat?
         private var reportQueued = false
 
         override func didMoveToWindow() {
@@ -251,10 +281,11 @@ private struct DuoSplitPaneReader: UIViewRepresentable {
                 let pane = MiloomDuoLayoutState.splitPane(
                     window: frame, display: display, toolbarIsOnLeft: toolbarIsOnLeft
                 )
-                guard reportedValue != pane || reportedDisplayIsPortrait != displayIsPortrait else { return }
+                guard reportedValue != pane || reportedDisplayIsPortrait != displayIsPortrait || reportedWidth != frame.width else { return }
                 reportedValue = pane
                 reportedDisplayIsPortrait = displayIsPortrait
-                onChange(pane, displayIsPortrait)
+                reportedWidth = frame.width
+                onChange(pane, displayIsPortrait, frame.width)
             }
         }
     }

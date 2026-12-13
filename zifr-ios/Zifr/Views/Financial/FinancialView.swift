@@ -11,6 +11,11 @@ struct FinancialView: View {
     var canEdit: Bool = true
     var canAccessCredentials: Bool = true
     var phoneReportShare: AnyView?
+    var isContextualReport = false
+    var reportMonth: Binding<CashFlowMonth>?
+    private var usesExpandedDuoFinance: Bool {
+        showsPhoneFinancePanels && duoLayout.usesExpandedDuoDesign && !isContextualReport
+    }
     
     @Environment(AppState.self) private var appState
     @Environment(AuthViewModel.self) private var authVM
@@ -82,6 +87,7 @@ struct FinancialView: View {
     @State private var paymentLoan: Loan? = nil
     @State private var activeStandaloneLoansExpanded = false
     @State private var paidOffStandaloneLoansExpanded = false
+    @State private var expandedDeckInstitutionID: UUID?
     @State private var phoneLoanID: UUID?
     @State private var phoneInstitution: PhoneInstitutionSelection?
 
@@ -93,7 +99,7 @@ struct FinancialView: View {
     }
 
     private var showsPhoneFinancePanels: Bool {
-        duoLayout.isStandardIPhone && !onboardingState.isInFinancialTutorial
+        duoLayout.usesV3Appearance && !onboardingState.isInFinancialTutorial
     }
 
     private var institutionRelationships: InstitutionRelationships {
@@ -120,7 +126,7 @@ struct FinancialView: View {
                             if showsPhoneFinancePanels {
                                 phoneFinanceSummary
                             }
-                            if institutions.isEmpty && cards.isEmpty && loans.isEmpty {
+                            if institutions.isEmpty && cards.isEmpty && loans.isEmpty && !isContextualReport {
                         // Empty State — dummy wallet
                         let dummyAmexId = UUID()
                         let dummyCard1Id = UUID()
@@ -307,7 +313,7 @@ struct FinancialView: View {
                             institutionDeck
                                 .modifier(PhoneCommandCenterContentWidth())
                         }
-                        standaloneAccounts
+                        if !isContextualReport { standaloneAccounts }
                         if !showsPhoneFinancePanels {
                             // Keep the final item above the floating action controls.
                             Spacer().frame(height: 120)
@@ -317,18 +323,25 @@ struct FinancialView: View {
                     if showsPhoneFinancePanels {
                         PortfolioTransactionCenterView(vm: vm, embeddedCompanyID: company.id,
                             embeddedSection: .cashFlow, usesGlassSummaryStyle: true,
-                            usesPhoneFinanceStyle: true)
+                            reportMonth: reportMonth, usesPhoneFinanceStyle: true)
                         .modifier(PhoneCommandCenterContentWidth())
                         .padding(.top, PhoneBentoSpacing.section)
-                        // Let the report scroll behind the glass while the last row can clear it.
-                        .padding(.bottom, 96)
+                        if isContextualReport || usesExpandedDuoFinance {
+                            FinancialReceiptView(company: company, institutions: institutions, cards: cards, loans: loans,
+                                subscriptions: appState.subscriptions.filter { $0.companyId == company.id }, usesGlassSummaryStyle: true, detailsOnly: true)
+                                .padding(PhoneBentoSpacing.panelInset)
+                                .background { PhoneReportSectionGlass() }
+                                .padding(.top, PhoneBentoSpacing.section)
+                        }
+                        Spacer().frame(height: isContextualReport ? PhoneBentoSpacing.section : 96)
                     }
                 }
                 .frame(
                     minWidth: duoLayout.isStandardIPhone || duoLayout.usesCompactLayout ? 0 : nil,
                     maxWidth: duoLayout.isStandardIPhone || duoLayout.usesCompactLayout ? .infinity : nil
                 )
-                .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+                .padding(.horizontal, isContextualReport ? 8 : PhoneCommandCenterContentWidth.sideInset)
+                .duoSideScrollTarget(.financial)
             }
         }
         .scrollIndicators(.hidden)
@@ -360,7 +373,7 @@ struct FinancialView: View {
             ShareEntitySheet(resourceId: shareResourceId, resourceType: shareResourceType, resourceTitle: shareResourceTitle)
         }
         .sheet(item: $wizardInstitution) { inst in
-            AddFinancialWizard(institution: inst, vm: vm, isCommandCenterContext: duoLayout.isStandardIPhone, allInstitutions: institutions)
+            AddFinancialWizard(institution: inst, vm: vm, isCommandCenterContext: duoLayout.usesV3Appearance, allInstitutions: institutions)
         }
         .sheet(item: $newInst) { i in EditInstitutionSheet(institution: i, institutions: institutions, cards: cards, loans: loans, vm: vm, isNew: true) }
         .sheet(item: $editingInst) { i in EditInstitutionSheet(institution: i, institutions: institutions, cards: cards, loans: loans, vm: vm, isNew: false) }
@@ -414,20 +427,28 @@ struct FinancialView: View {
                 let cashAccount = overview.accounts.first {
                     $0.id == phoneInstitution?.accountID && $0.hasPhoneCashDetail
                 }
-                if let accountID = phoneInstitution?.accountID,
-                   let account = FinancialReportInstitutionAccount.investments(in: [overview]).first(where: { $0.account.id == accountID }) {
-                    PhoneInvestmentAccountView(institution: overview, account: account.account,
-                                               onBack: { phoneInstitution = nil }, onOpenDetails: { editingInst = overview },
-                                               backLabel: "Back to financial report")
-                        .id(account.id)
-                } else {
-                    if cashAccount == nil || phoneInstitution?.fromInstitution == true {
-                        phoneInstitutionOverview(overview)
-                            .opacity(cashAccount == nil ? 1 : 0)
-                            .allowsHitTesting(cashAccount == nil)
-                            .accessibilityHidden(cashAccount != nil)
+                let investment = FinancialReportInstitutionAccount.investments(in: [overview])
+                    .first { $0.account.id == phoneInstitution?.accountID }
+                let hasAccount = cashAccount != nil || investment != nil
+                let fromInstitution = phoneInstitution?.fromInstitution == true
+                if !hasAccount || fromInstitution {
+                    phoneInstitutionOverview(overview)
+                        .transformEnvironment(\.usesDuoSidebarBack) { if hasAccount { $0 = false } }
+                        .opacity(hasAccount ? 0 : 1)
+                        .allowsHitTesting(!hasAccount)
+                        .accessibilityHidden(hasAccount)
+                }
+                if let investment {
+                    DuoAccountTransactionDrillDown(institution: overview, account: investment.account,
+                                                   companyName: company.name, canEdit: canEdit) { openTransaction in
+                        PhoneInvestmentAccountView(institution: overview, account: investment.account,
+                            onBack: closePhoneAccount, onOpenDetails: institutionEditor(overview),
+                            backLabel: fromInstitution ? "Back to institution" : "Back to financial report",
+                            onOpenTransaction: openTransaction)
                     }
-                    if let cashAccount { phoneCashAccount(cashAccount, in: overview) }
+                    .id(investment.id)
+                } else if let cashAccount {
+                    phoneCashAccount(cashAccount, in: overview)
                 }
             } else if let selectedLoan {
                 let editable = canEditResource("loan", selectedLoan.id)
@@ -446,13 +467,14 @@ struct FinancialView: View {
         .frame(maxWidth: .infinity)
         .clipped()
         .background {
-            if showsPhoneFinancePanels && (showsReport || selectedLoan != nil) {
+            if showsPhoneFinancePanels && !usesExpandedDuoFinance &&
+                (duoLayout.isDuoDevice || showsReport || selectedLoan != nil) {
                 PhoneReportLightLeak()
                     .ignoresSafeArea()
             }
         }
         .onChange(of: vm.phoneInstitutionFromDashboard, initial: true) { _, id in
-            guard showsPhoneFinancePanels, let id, institutions.contains(where: { $0.id == id }) else { return }
+            guard !isContextualReport, showsPhoneFinancePanels, let id, institutions.contains(where: { $0.id == id }) else { return }
             phoneLoanID = nil
             phoneInstitution = PhoneInstitutionSelection(id: id, returnsToDashboard: true)
             vm.phoneInstitutionFromDashboard = nil
@@ -471,6 +493,11 @@ struct FinancialView: View {
             }
         }
         .modifier(PhoneCommandCenterContentWidth())
+    }
+
+    private func institutionEditor(_ bank: Institution) -> (() -> Void)? {
+        guard canEditResource("institution", bank.id) else { return nil }
+        return { editingInst = bank }
     }
 
     private func openPhoneInstitution(_ institution: Institution) {
@@ -497,11 +524,11 @@ struct FinancialView: View {
                 phoneInstitution = nil
                 if returnsToDashboard { vm.returnToDashboard() }
             },
-            onOpenCash: { account in
+            onOpenAccount: { account in
                 phoneInstitution?.fromInstitution = true
                 phoneInstitution?.accountID = account.id
             },
-            onOpenDetails: { editingInst = institution },
+            onOpenDetails: institutionEditor(institution),
             cardStack: { phoneStandaloneCardStack(relatedCards, institutionID: institution.id, showsBottomDivider: false) }
         )
         .id(institution.id)
@@ -514,27 +541,33 @@ struct FinancialView: View {
             }
         }
         let fromBank = phoneInstitution?.fromInstitution == true
-        return PhoneCashAccountPage(
-            institution: institution, account: account, companyName: company.name,
-            canReadCredentials: canAccessCredentials && institution.userId == appState.portfolioUserID,
-            backLabel: fromBank ? "Back to institution" : "Back to financial report",
-            onBack: {
-                if fromBank { phoneInstitution?.accountID = nil }
-                else { phoneInstitution = nil }
-            },
-            onDetails: { editingInst = institution }
-        ) {
-            if let linkedCard {
-                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
-                    Text("Linked debit card").phoneSectionHeading()
-                    PhoneInstitutionCardSection {
-                        phoneStandaloneCardStack([linkedCard], institutionID: institution.id)
-                            .accessibilityIdentifier("finance.cash.linkedCard")
+        return DuoAccountTransactionDrillDown(institution: institution, account: account,
+                                              companyName: company.name, canEdit: canEdit) { openTransaction in
+            PhoneCashAccountPage(
+                institution: institution, account: account, companyName: company.name,
+                canReadCredentials: canAccessCredentials && institution.userId == appState.portfolioUserID,
+                backLabel: fromBank ? "Back to institution" : "Back to financial report",
+                onBack: closePhoneAccount,
+                onDetails: institutionEditor(institution),
+                onOpenTransaction: openTransaction
+            ) {
+                if let linkedCard {
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                        Text("Linked debit card").phoneSectionHeading()
+                        PhoneInstitutionCardSection {
+                            phoneStandaloneCardStack([linkedCard], institutionID: institution.id)
+                                .accessibilityIdentifier("finance.cash.linkedCard")
+                        }
                     }
                 }
             }
         }
         .id("\(institution.id):\(account.id)")
+    }
+
+    private func closePhoneAccount() {
+        if phoneInstitution?.fromInstitution == true { phoneInstitution?.accountID = nil }
+        else { phoneInstitution = nil }
     }
 
     private var institutionDeck: some View {
@@ -551,7 +584,8 @@ struct FinancialView: View {
             onSelectCard: openCard,
             onEditInst: { if canEditResource("institution", $0.id) { editingInst = $0 } },
             onEditCard: { if canEditResource("card", $0.id) { editingCard = $0 } },
-            onEditLoan: { if canEditResource("loan", $0.id) { editingLoan = $0 } }
+            onEditLoan: { if canEditResource("loan", $0.id) { editingLoan = $0 } },
+            expandedInstId: $expandedDeckInstitutionID
         )
     }
 
@@ -685,14 +719,15 @@ struct FinancialView: View {
     }
 
     private func handleDeepLink(id: UUID?, proxy: ScrollViewProxy) {
-        guard let id = id else { return }
+        guard !isContextualReport, let id else { return }
         if let c = cards.first(where: { $0.id == id }) {
             openCard(c)
             vm.deepLinkModelId = nil
         } else if let i = institutions.first(where: { $0.id == id }) {
             if showsPhoneFinancePanels {
-                editingInst = i
+                if duoLayout.isDuoDevice { openPhoneInstitution(i) } else { editingInst = i }
             } else {
+                if duoLayout.isDuoDevice { expandedDeckInstitutionID = i.id }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                     withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) {
                         proxy.scrollTo(i.id, anchor: .center)
@@ -701,6 +736,11 @@ struct FinancialView: View {
             }
             vm.deepLinkModelId = nil
         } else if let l = loans.first(where: { $0.id == id }) {
+            if showsPhoneFinancePanels && duoLayout.isDuoDevice {
+                phoneLoanID = l.id
+                vm.deepLinkModelId = nil
+                return
+            }
             if isLoanPaidOff(l) {
                 paidOffStandaloneLoansExpanded = true
             } else {

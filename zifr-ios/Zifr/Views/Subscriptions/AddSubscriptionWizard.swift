@@ -48,7 +48,7 @@ struct AddSubscriptionWizard: View {
     var body: some View {
         NavigationStack {
             Group {
-                if layout.isStandardIPhone { phoneContent } else { legacyContent }
+                if layout.usesV3Appearance { phoneContent } else { legacyContent }
             }
             .disabled(isSaving)
             .navigationBarTitleDisplayMode(.inline)
@@ -64,13 +64,13 @@ struct AddSubscriptionWizard: View {
                 }
                 
                 ToolbarItem(placement: .topBarTrailing) {
-                    let canSave = layout.isStandardIPhone ? currentStep > 1 && hasServiceName : completedSteps.contains(1)
+                    let canSave = layout.usesV3Appearance ? currentStep > 1 && hasServiceName : completedSteps.contains(1)
                     Button(isSaving ? "Saving…" : "Save") {
                         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
                         save()
                     }
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(canSave ? Color(hex: layout.isStandardIPhone ? "#65A78D" : "#30D158") : Color.white.opacity(0.3))
+                    .foregroundStyle(canSave ? Color(hex: layout.usesV3Appearance ? "#65A78D" : "#30D158") : Color.white.opacity(0.3))
                     .disabled(!canSave || isSaving)
                 }
             }
@@ -83,65 +83,61 @@ struct AddSubscriptionWizard: View {
                 Text(saveError ?? "")
             }
             // HUDs
-            .sheet(isPresented: $showSubServiceHUD) {
-                SubServiceHUD(
-                    draft: $subDraft,
-                    isNew: isNewSubService,
-                    companyId: sub.companyId,
-                    institutions: institutions,
-                    cards: cards,
-                    onSave: {
-                        var services = sub.subServices
-                        if let subDraftID {
-                            guard let idx = services.firstIndex(where: { $0.id == subDraftID }) else {
-                                showSubServiceHUD = false
-                                return
-                            }
-                            services[idx] = subDraft
-                        } else {
-                            services.append(subDraft)
+        }
+        .serviceEditorHUD(isPresented: $showSubServiceHUD) {
+            SubServiceHUD(
+                draft: $subDraft,
+                isNew: isNewSubService,
+                parentServiceName: sub.name,
+                companyId: sub.companyId,
+                institutions: institutions,
+                cards: cards,
+                onSave: {
+                    var services = sub.subServices
+                    if let subDraftID {
+                        guard let idx = services.firstIndex(where: { $0.id == subDraftID }) else {
+                            showSubServiceHUD = false
+                            return
                         }
-                        sub.subServices = services
-                        showSubServiceHUD = false
-                    },
-                    onCancel: { showSubServiceHUD = false },
-                    onDelete: {
-                        if let subDraftID {
-                            sub.subServices.removeAll { $0.id == subDraftID }
-                        }
-                        showSubServiceHUD = false
+                        services[idx] = subDraft
+                    } else {
+                        services.append(subDraft)
                     }
-                )
-                .presentationDetents([.fraction(0.70), .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(24)
-            }
-            .sheet(isPresented: $showEmailHUD) {
-                LinkedEmailHUD(
-                    draft: $emailDraft,
-                    isNew: isNewEmail,
-                    onSave: {
-                        var emails = sub.linkedEmails
-                        if let idx = emailDraftIndex {
-                            emails[idx] = emailDraft
-                        } else {
-                            emails.append(emailDraft)
-                        }
-                        sub.linkedEmails = emails
-                        showEmailHUD = false
-                    },
-                    onCancel: { showEmailHUD = false },
-                    onDelete: {
-                        if let idx = emailDraftIndex {
-                            sub.linkedEmails.remove(at: idx)
-                        }
-                        showEmailHUD = false
+                    sub.subServices = services
+                    showSubServiceHUD = false
+                },
+                onCancel: { showSubServiceHUD = false },
+                onDelete: {
+                    if let subDraftID {
+                        sub.subServices.removeAll { $0.id == subDraftID }
                     }
-                )
-                .presentationDetents([.fraction(0.70), .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(24)
-            }
+                    showSubServiceHUD = false
+                }
+            )
+        }
+        .serviceEditorHUD(isPresented: $showEmailHUD) {
+            LinkedEmailHUD(
+                draft: $emailDraft,
+                isNew: isNewEmail,
+                parentServiceName: sub.name,
+                onSave: {
+                    var emails = sub.linkedEmails
+                    if let idx = emailDraftIndex {
+                        emails[idx] = emailDraft
+                    } else {
+                        emails.append(emailDraft)
+                    }
+                    sub.linkedEmails = emails
+                    showEmailHUD = false
+                },
+                onCancel: { showEmailHUD = false },
+                onDelete: {
+                    if let idx = emailDraftIndex {
+                        sub.linkedEmails.remove(at: idx)
+                    }
+                    showEmailHUD = false
+                }
+            )
         }
     }
 

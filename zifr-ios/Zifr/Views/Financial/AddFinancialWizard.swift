@@ -64,7 +64,7 @@ struct AddFinancialWizard: View {
     @State private var selectedInstitution: Institution?
     @State private var institutionDrafts: [UUID: InstitutionDraft] = [:]
 
-    private var phoneWizard: Bool { layout.isStandardIPhone && isCommandCenterContext }
+    private var phoneWizard: Bool { layout.usesV3Appearance && isCommandCenterContext }
     private var hasInstruments: Bool { !accounts.isEmpty || !cards.isEmpty || !loans.isEmpty }
     private var hasInstitution: Bool {
         guard !institution.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
@@ -186,7 +186,7 @@ struct AddFinancialWizard: View {
                     }
                     Button(action: saveAllAndDismiss) {
                         Group {
-                            if isSaving { ProgressView().tint(.white) } else { Text("Save").font(.headline) }
+                            if isSaving { MiloomLoadingIndicator() } else { Text("Save").font(.headline) }
                         }.frame(maxWidth: .infinity, minHeight: 54)
                     }
                     .buttonStyle(MiloomSecondaryButtonStyle())
@@ -395,7 +395,7 @@ struct AddFinancialWizard: View {
                             } label: {
                                 Group {
                                     if isSaving {
-                                        ProgressView().tint(.white)
+                                        MiloomLoadingIndicator()
                                     } else {
                                         Text("Save").font(.system(size: 16, weight: .bold))
                                     }

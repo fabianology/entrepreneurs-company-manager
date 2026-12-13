@@ -27,7 +27,7 @@ struct BusinessExpenseExportSheet: View {
     var body: some View {
         NavigationStack {
             Group {
-                if layout.isStandardIPhone { phoneExport } else { standardExport }
+                if layout.usesV3Appearance { phoneExport } else { standardExport }
             }
             .onAppear { companyId = initialCompanyId }
             .onChange(of: companyId) { _, _ in mutationId = UUID() }
@@ -54,7 +54,7 @@ struct BusinessExpenseExportSheet: View {
             }
             Section {
                 generateButton
-                if model.isBusy { ProgressView("Preparing export…") }
+                if model.isBusy { MiloomLoadingIndicator("Preparing export…") }
                 if !files.isEmpty { Button("Share generated files") { showShare = true } }
                 Text("Generating an export does not confirm delivery to an accountant. Later edits are marked Changed since export.").font(.caption).foregroundStyle(.secondary)
             }
@@ -120,7 +120,7 @@ struct BusinessExpenseExportSheet: View {
             }
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
                 generateButton.buttonStyle(PhoneReviewButtonStyle(primary: true))
-                if model.isBusy { ProgressView("Preparing export…") }
+                if model.isBusy { MiloomLoadingIndicator("Preparing export…") }
                 if !files.isEmpty {
                     Button("Share generated files") { showShare = true }.buttonStyle(PhoneReviewButtonStyle())
                     if let csv = files.first {

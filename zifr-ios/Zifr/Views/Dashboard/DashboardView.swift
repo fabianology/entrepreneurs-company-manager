@@ -52,7 +52,9 @@ struct DashboardView: View {
     private var isDuoDevice: Bool { duoLayout.isDuoDevice }
     private let duoControlSize: CGFloat = 48
     private let portraitBottomRowHeight: CGFloat = 52
-    private let bottomControlInset: CGFloat = 12
+    private var bottomControlInset: CGFloat {
+        duoLayout.raisedControlBottomInset ?? PhoneBentoSpacing.tileInset
+    }
     private let dashboardHeaderHeight: CGFloat = 52
     private let dashboardHeaderInsets = EdgeInsets(top: 3, leading: 0, bottom: 7, trailing: 0)
     #if DEBUG
@@ -170,7 +172,7 @@ struct DashboardView: View {
                                 Button("All Entities", action: vm.returnToDashboard)
                             }
                         } else {
-                            ProgressView("Loading entities…")
+                            MiloomLoadingIndicator("Loading entities…")
                         }
                     }
                     .id(vm.phoneReportRevision[section, default: 0])
@@ -312,9 +314,27 @@ struct DashboardView: View {
             let showsStackedToolbar = duoLayout.usesStackedLayout && vm.path.isEmpty
             let showsCustomToolbar = showsPortraitToolbar || showsStackedToolbar
             let portraitControlsTopInset = duoLayout.portraitToolbarInsets.dashboard
+            let showsDashboardRail = duoLayout.usesNativeSideToolbarGroups && vm.path.isEmpty
+                && !landscapeBriefingFillsPage
             Group {
                 if duoLayout.usesStackedLayout {
                     stackedDashboardTabs
+                } else if duoLayout.usesNativeSideToolbarGroups {
+                    dashboardSurface.modifier(DuoSideToolbar(
+                        usesSideToolbar: .constant(false),
+                        bottomControlCenterY: .constant(nil),
+                        bottomControlWindowCenterY: $adminCenterY,
+                        reportsDuoDevice: .constant(false),
+                        isActive: showsDashboardRail,
+                        admin: dashboardAdminControl,
+                        primaryAction: dashboardShareControl,
+                        add: dashboardAddControl,
+                        entities: EmptyView(),
+                        reservesCompactContentWidth: true,
+                        usesSystemItems: true,
+                        entityTabSelection: $vm.activeTab,
+                        dashboardSecondaryActions: AnyView(dashboardRailSecondaryActions)
+                    ))
                 } else {
                     dashboardSurface
                 }
@@ -327,12 +347,11 @@ struct DashboardView: View {
             }
             .allowsHitTesting(!isPortraitDrawerOpen)
             .accessibilityHidden(isPortraitDrawerOpen)
-            .toolbar(showsPortraitToolbar || landscapeBriefingFillsPage ? .hidden : .automatic, for: .navigationBar)
+            .toolbar(showsCustomToolbar || showsDashboardRail || landscapeBriefingFillsPage ? .hidden : .automatic,
+                     for: .navigationBar)
             .toolbar {
-                if isDuoDevice && vm.path.isEmpty && !showsCustomToolbar && !landscapeBriefingFillsPage {
-                    if duoLayout.usesLeftSplitToolbar {
-                        DuoLeftSplitToolbarClearance()
-                    }
+                if isDuoDevice && vm.path.isEmpty && !showsCustomToolbar
+                    && !duoLayout.usesNativeSideToolbarGroups && !landscapeBriefingFillsPage {
                     ToolbarItem(placement: .topBarTrailing) {
                         dashboardShareControl
                     }
@@ -342,59 +361,17 @@ struct DashboardView: View {
                         dashboardAddControl
                     }
                     .visibilityPriority(.high)
-                    if duoLayout.usesNativeSideToolbarGroups {
-                        ToolbarSpacer(.fixed, placement: .topBarTrailing)
-                            .axisBehavior(.verticalPreferred)
-                        if !usesDuoLandscapeDashboard {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    presentBriefing()
-                                } label: {
-                                    Label("Executive Briefing", systemImage: "receipt")
-                                }
-                            }
-                            .axisBehavior(.verticalPreferred)
-                            ToolbarSpacer(.fixed, placement: .topBarTrailing)
-                                .axisBehavior(.verticalPreferred)
-                        }
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button(action: openDashboardInbox) {
-                                dashboardInboxLabel
-                            }
-                            .badge(appState.unreadNotificationCount)
-                        }
-                        .axisBehavior(.verticalPreferred)
-                    }
                     ToolbarItem(placement: .bottomBar) {
-                        if duoLayout.usesNativeSideToolbarGroups {
-                            ZStack {
-                                Button(action: openDashboardAdmin) {
-                                    Label("Admin settings", systemImage: "person.crop.circle")
-                                        .labelStyle(.iconOnly)
-                                        .font(.system(size: 17, weight: .medium))
-                                        .frame(width: duoControlSize, height: duoControlSize)
-                                        .contentShape(Circle())
-                                        .glassEffect(.regular.interactive(), in: Circle())
-                                }
-                                .buttonStyle(.plain)
-                                .background {
-                                    DuoWindowVerticalMeasurement { adminCenterY = $0 }
-                                        .allowsHitTesting(false)
-                                }
-                            }
-                        } else {
-                            dashboardAdminControl
-                        }
+                        dashboardAdminControl
                     }
                     .axisBehavior(.verticalPreferred)
-                    .sharedBackgroundVisibility(duoLayout.usesNativeSideToolbarGroups ? .hidden : .automatic)
                 }
             }
             .overlay {
                 if showsPortraitToolbar {
                     MiloomDuoBriefingFile(isPresented: $showPortraitBriefing, tabTopInset: portraitControlsTopInset,
                         separatesControls: true,
+                        glassTintOpacity: DuoGlassReportStyle.portraitDrawerTintOpacity,
                         additionalControls: AnyView(notificationInboxButton)) {
                         inlineBriefingPanel(isActive: vm.path.isEmpty)
                     }
@@ -429,6 +406,23 @@ struct DashboardView: View {
 
     #if compiler(>=6.4)
     @available(iOS 27.1, *)
+    private var dashboardRailSecondaryActions: some View {
+        VStack(spacing: 0) {
+            if !usesDuoLandscapeDashboard {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    presentBriefing()
+                } label: {
+                    dashboardToolbarLabel("Executive Briefing", systemImage: "receipt")
+                }
+            }
+            notificationInboxButton
+        }
+        .padding(1)
+        .miloomControlGlass(.clear.interactive(), in: Capsule())
+    }
+
+    @available(iOS 27.1, *)
     private var stackedDashboardTabs: some View {
         TabView(selection: $stackedDashboardTab) {
             ForEach(StackedDashboardTab.allCases, id: \.self) { tab in
@@ -444,22 +438,19 @@ struct DashboardView: View {
                             bottomControlInset: bottomControlInset,
                             share: dashboardShareControl,
                             add: dashboardAddControl,
-                            admin: dashboardAdminControl
+                            admin: dashboardAdminControl,
+                            overflow: dashboardStackedOverflow
                         ))
-                        .background(Color.zifrBG.ignoresSafeArea())
+                        .background {
+                            if tab != .entities || duoLayout.usesStackedPortraitLayout {
+                                PhoneReportLightLeak().ignoresSafeArea()
+                            }
+                        }
                 }
                 .badge(tab == .inbox ? appState.unreadNotificationCount : 0)
             }
         }
         .tabViewStyle(.tabBarOnly)
-        .modifier(StackedDashboardNativeToolbar(
-            isActive: vm.path.isEmpty,
-            showsActions: stackedDashboardTab == .entities,
-            usesStackedPortrait: duoLayout.usesStackedPortraitLayout,
-            share: dashboardShareControl,
-            add: dashboardAddControl,
-            admin: dashboardAdminControl
-        ))
     }
 
     @available(iOS 27.1, *)
@@ -481,8 +472,7 @@ struct DashboardView: View {
     }
 
     @available(iOS 27.1, *)
-    private struct StackedDashboardBars<Share: View, Add: View, Admin: View>: ViewModifier {
-        @Environment(\.toolbarVerticalEdge) private var nativeBarEdge
+    private struct StackedDashboardBars<Share: View, Add: View, Admin: View, Overflow: View>: ViewModifier {
         @Binding var selection: StackedDashboardTab
         let isActive: Bool
         let showsActions: Bool
@@ -493,18 +483,19 @@ struct DashboardView: View {
         let share: Share
         let add: Add
         let admin: Admin
+        let overflow: (Bool) -> Overflow
 
         func body(content: Content) -> some View {
             let showsLeadingTabs = isActive && !usesStackedPortrait
             let showsTrailingTabs = isActive && usesStackedPortrait && !showsActions
-            let showsActionRail = isActive && showsActions && (usesStackedPortrait || nativeBarEdge == nil)
+            let showsActionRail = isActive && showsActions
             let trailingSpacing: CGFloat = showsActionRail && !usesStackedPortrait ? 8 : 0
             content
                 .toolbarVisibility(isActive ? .hidden : .automatic, for: .tabBar)
                 .safeAreaInset(edge: .leading, spacing: showsLeadingTabs ? 8 : 0) {
                     if showsLeadingTabs {
                         tabRail
-                            .frame(maxHeight: .infinity, alignment: nativeBarEdge == nil ? .top : .bottom)
+                            .frame(maxHeight: .infinity, alignment: .top)
                             .padding(.leading, 22)
                             .padding(.vertical, 12)
                     }
@@ -514,11 +505,27 @@ struct DashboardView: View {
                         Group {
                             if showsActionRail {
                                 VStack(spacing: 0) {
-                                    actionGroup
-                                    if usesStackedPortrait {
-                                        Spacer(minLength: 12)
-                                        admin.frame(height: bottomRowHeight)
+                                    ViewThatFits(in: .vertical) {
+                                        VStack(spacing: 8) {
+                                            DuoToolbarActionPair(share: share, add: add)
+                                            if usesStackedPortrait { tabRail }
+                                        }
+                                        .fixedSize(horizontal: false, vertical: true)
+
+                                        if usesStackedPortrait {
+                                            VStack(spacing: 8) {
+                                                overflow(false)
+                                                tabRail
+                                            }
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        }
+
+                                        overflow(usesStackedPortrait)
                                     }
+                                    .frame(maxHeight: .infinity, alignment: .top)
+
+                                    admin.frame(height: bottomRowHeight)
+                                        .layoutPriority(1)
                                 }
                             } else {
                                 tabRail
@@ -528,7 +535,7 @@ struct DashboardView: View {
                         .frame(width: 52)
                         .frame(maxHeight: .infinity, alignment: showsActionRail ? .top : .bottom)
                         .padding(.trailing, 22)
-                        .padding(.top, 12)
+                        .padding(.top, showsActionRail ? 12 + MiloomDuoLayoutState.stackedActionTopSpacing : 12)
                         .padding(.bottom, bottomControlInset)
                     }
                 }
@@ -541,9 +548,10 @@ struct DashboardView: View {
                         selection = .entities
                     }
                     .labelStyle(.iconOnly)
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.circle)
-                    .controlSize(.large)
+                    .font(.system(size: 17, weight: .medium))
+                    .frame(width: 50, height: 50)
+                    .contentShape(Circle())
+                    .miloomControlGlass(.clear.interactive(), in: Circle())
                     .accessibilityLabel(selection == .inbox ? Text("Close Inbox") : Text("Close Briefing"))
                 }
                 DuoTabBar(
@@ -551,58 +559,17 @@ struct DashboardView: View {
                     tabs: [.briefing, .inbox],
                     title: { Text($0.title) }, icon: { $0.icon },
                     badge: { $0 == .inbox ? unreadCount : 0 },
-                    verticalInset: usesStackedPortrait || nativeBarEdge == nil ? 1 : 2,
-                    separatesButtons: usesStackedPortrait
+                    verticalInset: 1,
+                    usesMiloomTabStyle: true
                 )
                 .buttonStyle(.plain)
             }
             .frame(width: 52)
         }
 
-        private var actionGroup: some View {
-            VStack(spacing: 8) {
-                share.glassEffect(.regular.interactive(), in: Circle())
-                add.glassEffect(.regular.interactive(), in: Circle())
-                if !usesStackedPortrait {
-                    admin.glassEffect(.regular.interactive(), in: Circle())
-                }
-            }
-        }
-    }
-
-    @available(iOS 27.1, *)
-    private struct StackedDashboardNativeToolbar<Share: View, Add: View, Admin: View>: ViewModifier {
-        @Environment(\.toolbarVerticalEdge) private var nativeBarEdge
-        let isActive: Bool
-        let showsActions: Bool
-        let usesStackedPortrait: Bool
-        let share: Share
-        let add: Add
-        let admin: Admin
-
-        func body(content: Content) -> some View {
-            let usesCustomBars = usesStackedPortrait || nativeBarEdge == nil
-            content
-                .toolbarVisibility(isActive && usesCustomBars ? .hidden : .automatic, for: .navigationBar)
-                .toolbar {
-                    if isActive && !usesCustomBars && showsActions {
-                        ToolbarItem(placement: .topBarTrailing) { share }
-                            .axisBehavior(.verticalPreferred)
-                        ToolbarSpacer(.fixed, placement: .topBarTrailing)
-                            .axisBehavior(.verticalPreferred)
-                        ToolbarItem(placement: .topBarTrailing) { add }
-                            .axisBehavior(.verticalPreferred)
-                            .visibilityPriority(.high)
-                        ToolbarSpacer(.fixed, placement: .topBarTrailing)
-                            .axisBehavior(.verticalPreferred)
-                        ToolbarItem(placement: .topBarTrailing) { admin }
-                            .axisBehavior(.verticalPreferred)
-                            .visibilityPriority(.low)
-                    }
-                }
-        }
 
     }
+
     #endif
 
     private var usesDuoPortraitDashboard: Bool {
@@ -613,17 +580,14 @@ struct DashboardView: View {
     private var portraitDashboardToolbar: some View {
         VStack(spacing: 0) {
             if isDuoDevice {
-                VStack(spacing: 8) {
-                    dashboardShareControl.glassEffect(.regular.interactive(), in: Circle())
-                    dashboardAddControl.glassEffect(.regular.interactive(), in: Circle())
-                }
+                DuoToolbarActionPair(share: dashboardShareControl, add: dashboardAddControl)
             } else {
                 VStack(spacing: 0) {
                     dashboardShareControl
                     dashboardAddControl
                 }
                 .padding(1)
-                .glassEffect(.regular.interactive(), in: Capsule())
+                .miloomControlGlass(.regular.interactive(), in: Capsule())
             }
             if duoLayout.usesPadSplit {
                 VStack(spacing: 0) {
@@ -631,7 +595,7 @@ struct DashboardView: View {
                     notificationInboxButton
                 }
                 .padding(1)
-                .glassEffect(.regular.interactive(), in: Capsule())
+                .miloomControlGlass(.regular.interactive(), in: Capsule())
                 .padding(.top, 12)
             }
             Spacer(minLength: 24)
@@ -646,32 +610,50 @@ struct DashboardView: View {
 
     @ViewBuilder
     private func dashboardToolbarLabel(_ title: LocalizedStringKey, systemImage: String) -> some View {
-        if usesDuoPortraitDashboard || duoLayout.usesPadSplit || duoLayout.usesStackedLayout {
-            Label(title, systemImage: systemImage)
-                .labelStyle(.iconOnly)
-                .font(.system(size: 21.5, weight: .medium))
-                .foregroundStyle(.white)
-                .frame(width: duoControlSize, height: duoControlSize)
-                .contentShape(Rectangle())
+        if usesDuoPortraitDashboard || duoLayout.usesPadSplit || duoLayout.usesStackedLayout || duoLayout.usesNativeSideToolbarGroups {
+            DuoEntityToolbarLabel(title: title, icon: systemImage)
         } else {
             Label(title, systemImage: systemImage)
         }
     }
 
     private var dashboardAddControl: some View {
-        Button {
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            requestAddCompany()
-        } label: {
+        Button(action: addDashboardEntity) {
             dashboardToolbarLabel("Add entity", systemImage: "plus")
         }
+    }
+
+    private func addDashboardEntity() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        requestAddCompany()
+    }
+
+    @available(iOS 26.0, *)
+    private func dashboardStackedOverflow(_ includesTabs: Bool) -> some View {
+        Menu {
+            Button("Add entity", systemImage: "plus", action: addDashboardEntity)
+            if !shareableDuoCompanies.isEmpty {
+                dashboardSharingChoices
+            }
+            if includesTabs {
+                Button("Executive Briefing", systemImage: "receipt") { presentBriefing() }
+                Button("Inbox", systemImage: StackedDashboardTab.inbox.icon) {
+                    stackedDashboardTab = .inbox
+                }
+            }
+        } label: {
+            dashboardToolbarLabel("More actions", systemImage: "ellipsis")
+        }
+        .accessibilityLabel("More actions")
+        .accessibilityIdentifier("duo.dashboard.overflow")
+        .miloomControlGlass(.clear.interactive(), in: Circle())
     }
 
     private var dashboardAdminControl: some View {
         Button(action: openDashboardAdmin) {
             let label = dashboardToolbarLabel("Admin settings", systemImage: "person.crop.circle")
-            if #available(iOS 26.0, *), usesDuoPortraitDashboard || duoLayout.usesPadSplit || duoLayout.usesStackedPortraitLayout {
-                label.glassEffect(.regular.interactive(), in: Circle())
+            if #available(iOS 26.0, *), usesDuoPortraitDashboard || duoLayout.usesPadSplit || duoLayout.usesStackedLayout {
+                label.padding(1).miloomControlGlass(.clear.interactive(), in: Circle())
             } else {
                 label
             }
@@ -737,7 +719,7 @@ struct DashboardView: View {
     private var dashboardSurface: some View {
             ZStack(alignment: .top) {
                 if !duoLayout.usesStackedPortraitLayout {
-                    if duoLayout.isStandardIPhone {
+                    if duoLayout.usesV3Appearance {
                         PhoneReportLightLeak().ignoresSafeArea()
                     } else {
                         Color.zifrBG.ignoresSafeArea()
@@ -752,7 +734,7 @@ struct DashboardView: View {
                     }
                     portfolioPanels
                 }
-                .safeAreaInset(edge: .bottom, spacing: duoLayout.usesStackedPortraitLayout ? 0 : nil) {
+                .floatingFooterOnDuo(duoLayout.isDuoDevice, spacing: duoLayout.usesStackedPortraitLayout ? 0 : nil) {
                     if duoLayout.isStandardIPhone {
                         if !usesDashboardCommandBar {
                             phoneDashboardControls
@@ -764,6 +746,7 @@ struct DashboardView: View {
                     }
                 }
             } // End ZStack
+            .ignoresSafeArea(.container, edges: duoLayout.isDuoDevice ? .bottom : [])
             .coordinateSpace(name: "dashboard")
             // ── Real onboarding spotlights (needsEntity / needsAssistant) ──
             .overlayPreferenceValue(SpotlightBoundsKey.self) { anchors in
@@ -983,21 +966,7 @@ struct DashboardView: View {
                 }
                 .frame(maxWidth: .infinity)
                 Button(action: openDashboardAssistant) {
-                    HStack(spacing: PhoneBentoSpacing.item) {
-                        Image(systemName: "sparkles")
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(Color.miloomGold)
-                            .accessibilityHidden(true)
-                        Text("Assistant")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                    }
-                    .padding(.horizontal, 18)
-                    .frame(minHeight: 44)
-                    .overlay { DashboardAssistantOutline().allowsHitTesting(false).accessibilityHidden(true) }
-                    .contentShape(Capsule())
+                    dashboardAssistantLabel(horizontalPadding: 18)
                 }
                 .layoutPriority(1)
                 .accessibilityHint("Opens Gemini Live")
@@ -1104,12 +1073,27 @@ struct DashboardView: View {
             } else if !isDuoDevice && !duoLayout.usesPadSideNavigation {
                 dashboardAdminButton
             }
-            if assistantFirst {
-                dashboardAssistantButton
-            }
-            dashboardSearchButton
-            if !assistantFirst {
-                dashboardAssistantButton
+            if duoLayout.isDuoDevice {
+                let assistant = Button(action: openDashboardAssistant) {
+                    dashboardAssistantLabel(horizontalPadding: usesDuoLandscapeDashboard ? 40 : 32)
+                        .background {
+                            if #available(iOS 26.0, *) {
+                                Color.clear.miloomControlGlass(.clear.interactive(), in: Capsule())
+                            } else {
+                                Capsule().fill(Color(white: 0.045))
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .spotlightTarget(isActive: onboardingState.isSpotlightingAssistant)
+                .background { tutorialControlFrame($tutorialAssistantFrame) }
+                if assistantFirst { assistant }
+                dashboardSearchButton
+                if !assistantFirst { assistant }
+            } else {
+                if assistantFirst { dashboardAssistantButton }
+                dashboardSearchButton
+                if !assistantFirst { dashboardAssistantButton }
             }
             if !isDuoDevice && !duoLayout.usesPhoneAndPadGlassNavigation {
                 legacyPlusCommandMenu
@@ -1126,6 +1110,16 @@ struct DashboardView: View {
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 4)
+            } else if duoLayout.isDuoDevice {
+                Image("miloom_dashboard_wordmark")
+                    .renderingMode(.original)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 202, maxHeight: 32)
+                    .frame(maxWidth: .infinity, minHeight: dashboardHeaderHeight)
+                    .padding(dashboardHeaderInsets)
+                    .accessibilityLabel("MILOOM")
+                    .accessibilityAddTraits(.isHeader)
             } else {
                 headerSection
                     .padding(dashboardHeaderInsets)
@@ -1230,6 +1224,24 @@ struct DashboardView: View {
                 )
         )
         .shadow(color: Color.black.opacity(0.4), radius: 6, x: 0, y: 3)
+        .contentShape(Capsule())
+    }
+
+    private func dashboardAssistantLabel(horizontalPadding: CGFloat) -> some View {
+        HStack(spacing: PhoneBentoSpacing.item) {
+            Image(systemName: "sparkles")
+                .font(.body.weight(.medium))
+                .foregroundStyle(Color.miloomGold)
+                .accessibilityHidden(true)
+            Text("Assistant")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .padding(.horizontal, horizontalPadding)
+        .frame(minHeight: isDuoDevice ? 50 : 44)
+        .overlay { DashboardAssistantOutline().allowsHitTesting(false).accessibilityHidden(true) }
         .contentShape(Capsule())
     }
 
@@ -1469,7 +1481,7 @@ struct DashboardView: View {
                     showSharedWithMe = currentUserId != nil
                 }
             }) {
-                NotificationInboxView(vm: vm, onOpenSharedItems: duoLayout.isStandardIPhone && currentUserId != nil ? {
+                NotificationInboxView(vm: vm, onOpenSharedItems: duoLayout.usesV3Appearance && currentUserId != nil ? {
                     openSharedItemsAfterInbox = true
                     showNotificationInbox = false
                 } : nil) { route in
@@ -1602,8 +1614,6 @@ struct DashboardView: View {
                         LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
                             .frame(height: headerHeight)
                         Color.black
-                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                            .frame(height: footerHeight)
                     }
                 }
                 .overlay(alignment: .top) {
@@ -1663,8 +1673,7 @@ struct DashboardView: View {
         let sideInset = PhoneCommandCenterContentWidth.sideInset
         return List {
                         if companies.isEmpty && !appState.hasLoadedCompanies && appState.portfolioLoadIssue == nil && !onboardingState.isTutorialActive {
-                            ProgressView("Loading your companies…")
-                                .tint(Color.zifrGold)
+                            MiloomLoadingIndicator("Loading your companies…")
                                 .font(.system(size: 14, weight: .medium))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 48)
@@ -1780,7 +1789,7 @@ struct DashboardView: View {
             .scrollContentBackground(.hidden)
             .background(Color.clear)
             .scrollIndicators(.hidden)
-            .refreshable {
+            .miloomRefreshable {
                 await DataRepository.shared.fetchAllData(appState: appState, force: true)
             }
     }
@@ -1812,12 +1821,11 @@ struct DashboardView: View {
     private func bottomControlGlass<S: Shape>(_ shape: S) -> some View {
         if #available(iOS 26.0, *) {
             Color.clear
-                .glassEffect(
+                .miloomControlGlass(
                     .clear
                         .tint(Color.zifrTabBarFill.opacity(0.28))
                         .interactive(),
-                    in: shape
-                )
+                    in: shape)
         } else {
             shape
                 .fill(.ultraThinMaterial)
@@ -2165,7 +2173,7 @@ struct DashboardView: View {
     }
 
     private func dashboardHeaderShortcut(_ symbol: String, headerOpacity: Double = 1) -> some View {
-        let sideControl = usesDuoPortraitDashboard || duoLayout.usesPadSplit
+        let sideControl = usesDuoPortraitDashboard || duoLayout.usesPadSplit || duoLayout.usesNativeSideToolbarGroups
         let size: CGFloat = sideControl ? duoControlSize : 40
         return Image(systemName: symbol)
             .font(.system(size: sideControl ? 21.5 : 17,
@@ -2215,7 +2223,8 @@ struct DashboardView: View {
                             badge: { $0 == .inbox ? appState.unreadNotificationCount : 0 },
                             verticalInset: 1,
                             axis: .horizontal,
-                            separatesButtons: true
+                            separatesButtons: true,
+                            usesMiloomTabStyle: true
                         )
                         .buttonStyle(.plain)
                     }
@@ -2274,13 +2283,16 @@ struct DashboardView: View {
             onTapDocuments: { navigateAction(.documents) },
             onTapMain: { navigateAction(.financial) },
             usesCompactLayout: compact,
-            institutions: duoLayout.isStandardIPhone ? companyInstitutions : [],
+            institutions: duoLayout.usesV3Appearance ? companyInstitutions : [],
             onOpenInstitution: { institution in
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                if duoLayout.isStandardIPhone && !onboardingState.isTutorialActive {
+                if duoLayout.usesV3Appearance && !onboardingState.isTutorialActive {
                     vm.activeTab = .financial
                     vm.openCompany(company)
                     vm.phoneInstitutionFromDashboard = institution.id
+                } else if duoLayout.usesNativeSideToolbarGroups {
+                    vm.deepLinkModelId = institution.id
+                    navigateAction(.financial)
                 } else {
                     selectedInstitution = institution
                 }
@@ -2438,11 +2450,13 @@ import SwiftUI
 #if compiler(>=6.4)
 @available(iOS 27.1, *)
 private struct DuoLeftSplitToolbarClearance: ToolbarContent {
+    static let height: CGFloat = 78
+
     var body: some ToolbarContent {
         // The native right pane starts below the status area. Reserve the same space on the left.
         ToolbarItem(placement: .topBarTrailing) {
             Color.clear
-                .frame(width: 1, height: 78)
+                .frame(width: 1, height: Self.height)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -2456,6 +2470,7 @@ private struct DuoLeftSplitToolbarClearance: ToolbarContent {
 struct DuoSideToolbar<Admin: View, PrimaryAction: View, Add: View, Entities: View>: ViewModifier {
     @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.usesSharedEntityBackdrop) private var usesSharedEntityBackdrop
     @Binding var usesSideToolbar: Bool
     @Binding var bottomControlCenterY: CGFloat?
     @Binding var bottomControlWindowCenterY: CGFloat?
@@ -2470,10 +2485,16 @@ struct DuoSideToolbar<Admin: View, PrimaryAction: View, Add: View, Entities: Vie
     var reservesCompactContentWidth = false
     var usesSystemItems = false
     let entityTabSelection: Binding<EntityHomeTab>
+    var onSelectEntityTab: ((EntityHomeTab) -> Void)? = nil
     var onStackedVaultCenterChange: ((CGFloat?) -> Void)?
     var nativeReportMenu: AnyView? = nil
+    var back: AnyView? = nil
+    var actionOverflow: AnyView? = nil
+    var stackedNavigationOverflow: AnyView? = nil
+    var dashboardSecondaryActions: AnyView? = nil
 
     @State private var compactStatusAreaBottom: CGFloat?
+    @State private var railTopInWindow: CGFloat?
 
     private let toolbarWidth: CGFloat = 52
     private let toolbarTrailingPadding: CGFloat = 22
@@ -2500,7 +2521,13 @@ struct DuoSideToolbar<Admin: View, PrimaryAction: View, Add: View, Entities: Vie
             .padding(.leading, reservesGestureMargin ? 28 : 0)
             .padding(railPaddingEdge, usesFixedWidthRail ? toolbarWidth + toolbarTrailingPadding : 0)
             .background {
-                if usesFixedWidthRail { Color.zifrBG.ignoresSafeArea() }
+                if usesFixedWidthRail {
+                    if layout.usesStackedLayout && usesSharedEntityBackdrop {
+                        PhoneReportLightLeak().ignoresSafeArea()
+                    } else {
+                        Color.zifrBG.ignoresSafeArea()
+                    }
+                }
             }
             .overlay(alignment: railOnLeadingEdge ? .leading : .trailing) {
                 if usesFixedWidthRail {
@@ -2548,6 +2575,13 @@ struct DuoSideToolbar<Admin: View, PrimaryAction: View, Add: View, Entities: Vie
                         ToolbarItem(placement: .topBarTrailing) { add }
                             .axisBehavior(.verticalPreferred)
                             .visibilityPriority(.high)
+                        if let back {
+                            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                                .axisBehavior(.verticalPreferred)
+                            ToolbarItem(placement: .topBarTrailing) { back }
+                                .axisBehavior(.verticalPreferred)
+                                .visibilityPriority(.high)
+                        }
                         ToolbarItemGroup(placement: .topBarTrailing) {
                             entities
                             admin
@@ -2588,15 +2622,21 @@ struct DuoSideToolbar<Admin: View, PrimaryAction: View, Add: View, Entities: Vie
             entities
                 .labelStyle(.iconOnly)
                 .padding(1)
-                .glassEffect(.regular.interactive(), in: Circle())
-            DuoTabBar(
-                selection: entityTabSelection, tabs: EntityHomeTab.allCases,
-                title: { Text($0.rawValue) }, icon: { $0.icon },
-                horizontalInset: 3,
-                onBottomTabCenterChange: onStackedVaultCenterChange
-            )
+                .miloomControlGlass(.regular.interactive(), in: Circle())
+            entityTabs
         }
         .fixedSize()
+    }
+
+    private var entityTabs: some View {
+        DuoTabBar(
+            selection: entityTabSelection, tabs: EntityHomeTab.allCases,
+            title: { Text($0.rawValue) }, icon: { $0.icon },
+            horizontalInset: 3,
+            usesMiloomTabStyle: layout.isDuoDevice,
+            onSelect: onSelectEntityTab,
+            onBottomTabCenterChange: onStackedVaultCenterChange
+        )
     }
 
     @ViewBuilder
@@ -2605,55 +2645,93 @@ struct DuoSideToolbar<Admin: View, PrimaryAction: View, Add: View, Entities: Vie
             GeometryReader { geometry in
                 let toolbarTop = geometry.frame(in: .global).minY
                 let clearance = max(0, (compactStatusAreaBottom ?? toolbarTop) - toolbarTop)
-                toolbarContents(topInset: clearance + compactStatusAreaGap, isClosed: true)
+                let topInset = max(clearance + compactStatusAreaGap, splitActionsTopInset)
+                toolbarContents(topInset: topInset, isClosed: true)
             }
             .frame(width: toolbarWidth + toolbarTrailingPadding)
+            .background {
+                if layout.usesSideBySideLayout {
+                    DuoWindowVerticalMeasurement(measure: DuoWindowVerticalMeasurement.top) { railTopInWindow = $0 }
+                }
+            }
         } else {
             toolbarContents(topInset: portraitActionsTopInset, isClosed: isClosed)
         }
     }
 
+    private var splitActionsTopInset: CGFloat {
+        guard layout.usesSideBySideLayout else { return 0 }
+        if dashboardSecondaryActions == nil,
+           let dashboardTop = layout.splitDashboardActionsTop[layout.splitPane], let railTopInWindow {
+            return dashboardTop - railTopInWindow
+        }
+        // Reserve room for the split status area before the Dashboard rail lays out.
+        return layout.usesLeftSplitToolbar ? DuoLeftSplitToolbarClearance.height + compactStatusAreaGap : 0
+    }
+
     private func toolbarContents(topInset: CGFloat, isClosed: Bool) -> some View {
         VStack(spacing: layout.usesStackedLayout ? 4 : 16) {
             if usesSystemItems {
-                if layout.usesNativeSideToolbarGroups {
-                    VStack(spacing: 8) {
-                        VStack(spacing: 0) {
-                            primaryAction
-                            add
-                        }
-                        .padding(1)
-                        .glassEffect(.regular.interactive(), in: Capsule())
-                        if let nativeReportMenu {
-                            nativeReportMenu.glassEffect(.regular.interactive(), in: Circle())
-                        }
-                    }
-                    Spacer(minLength: 8)
-                    entityNavigation
-                } else if layout.usesExpandedPortrait {
-                    primaryActionGroup
-                    Spacer(minLength: 0)
-                } else if layout.usesStackedLayout {
-                    if layout.usesStackedPortraitLayout {
-                        primaryActionGroup
-                        if let nativeReportMenu {
-                            nativeReportMenu
-                                .padding(1)
-                                .glassEffect(.regular.interactive(), in: Circle())
-                        }
-                    } else {
-                        ScrollView {
-                            VStack(spacing: 4) {
-                                primaryActionGroup
-                                measuredAdmin.glassEffect(.regular.interactive(), in: Circle())
+                if let dashboardSecondaryActions {
+                    let actions = VStack(spacing: 8) {
+                        pairedActions.background {
+                            if layout.usesSideBySideLayout {
+                                let splitPane = layout.splitPane
+                                DuoWindowVerticalMeasurement(measure: DuoWindowVerticalMeasurement.top) { top in
+                                    if let top { layout.splitDashboardActionsTop[splitPane] = top }
+                                }
+                                .id(splitPane)
                             }
                         }
-                        .scrollIndicators(.never)
-                        .scrollBounceBehavior(.basedOnSize)
+                        dashboardSecondaryActions
                     }
-                    Spacer(minLength: 4)
-                    entityNavigation
-                        .layoutPriority(1)
+                    ViewThatFits(in: .vertical) {
+                        actions.fixedSize(horizontal: false, vertical: true)
+                        ScrollView { actions }
+                            .scrollIndicators(.never)
+                            .scrollBounceBehavior(.basedOnSize)
+                    }
+                    .frame(maxHeight: .infinity, alignment: .top)
+
+                    measuredAdmin
+                        .padding(1)
+                        .miloomControlGlass(.clear.interactive(), in: Circle())
+                } else if layout.usesNativeSideToolbarGroups {
+                    VStack(spacing: 8) {
+                        ViewThatFits(in: .vertical) {
+                            entityToolbarActions
+                                .fixedSize(horizontal: false, vertical: true)
+                            compactEntityToolbarActions
+                                .fixedSize(horizontal: false, vertical: true)
+                            ScrollView {
+                                compactEntityToolbarActions
+                            }
+                            .scrollIndicators(.never)
+                        }
+                        .frame(maxHeight: .infinity, alignment: .top)
+
+                        entityNavigation
+                            .layoutPriority(1)
+                    }
+                } else if layout.usesExpandedPortrait {
+                    entityToolbarActions
+                    Spacer(minLength: 0)
+                } else if layout.usesStackedLayout {
+                    ViewThatFits(in: .vertical) {
+                        if let stackedNavigationOverflow {
+                            stackedEntityRail {
+                                VStack(spacing: 8) {
+                                    pairedActions
+                                    stackedNavigationOverflow.miloomControlGlass(.clear.interactive(), in: Circle())
+                                }
+                            }
+                        }
+                        if let actionOverflow {
+                            stackedEntityRail {
+                                actionOverflow.miloomControlGlass(.clear.interactive(), in: Circle())
+                            }
+                        }
+                    }
                 } else {
                     primaryActionGroup
                     Spacer(minLength: 24)
@@ -2662,7 +2740,7 @@ struct DuoSideToolbar<Admin: View, PrimaryAction: View, Add: View, Entities: Vie
                         measuredAdmin
                     }
                     .padding(1)
-                    .glassEffect(.regular.interactive(), in: Capsule())
+                    .miloomControlGlass(.regular.interactive(), in: Capsule())
                 }
             } else {
                 if showsPrimaryActions {
@@ -2676,18 +2754,67 @@ struct DuoSideToolbar<Admin: View, PrimaryAction: View, Add: View, Entities: Vie
         }
         .buttonStyle(.plain)
         .frame(width: toolbarWidth)
-        .padding(.top, showsPrimaryActions ? topInset : 12)
-        .padding(.bottom, layout.usesNativeSideToolbarGroups ? 10 : (isClosed ? 0 : 12))
+        .padding(.top, showsPrimaryActions
+                 ? topInset + (layout.usesStackedLayout ? MiloomDuoLayoutState.stackedActionTopSpacing : 0)
+                 : 12)
+        .padding(.bottom, layout.raisedControlBottomInset ?? (layout.usesNativeSideToolbarGroups ? 10 : (isClosed ? 0 : 12)))
         .padding(railPaddingEdge, toolbarTrailingPadding)
         .frame(maxHeight: .infinity)
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(isClosed ? "duo.closedToolbar" : "duo.portraitToolbar")
+        .accessibilityIdentifier(dashboardSecondaryActions != nil ? "duo.dashboardToolbar" :
+                                 isClosed ? "duo.closedToolbar" : "duo.portraitToolbar")
+    }
+
+    private func stackedEntityRail<Actions: View>(@ViewBuilder actions: () -> Actions) -> some View {
+        VStack(spacing: 4) {
+            actions()
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            entityTabs
+        }
+    }
+
+    private var pairedActions: some View {
+        DuoToolbarActionPair(share: primaryAction, add: add)
+    }
+
+    private var entityToolbarActions: some View {
+        VStack(spacing: 8) {
+            entityPrimaryActions
+            reportButton
+        }
+    }
+
+    @ViewBuilder
+    private var entityPrimaryActions: some View {
+        pairedActions
+        if let back {
+            back.miloomControlGlass(.regular.interactive(), in: Circle())
+        }
+    }
+
+    @ViewBuilder
+    private var reportButton: some View {
+        if let nativeReportMenu {
+            nativeReportMenu.miloomControlGlass(.regular.interactive(), in: Circle())
+        }
+    }
+
+    private var compactEntityToolbarActions: some View {
+        VStack(spacing: 8) {
+            if let back {
+                back.miloomControlGlass(.regular.interactive(), in: Circle())
+            }
+            if let actionOverflow {
+                actionOverflow.miloomControlGlass(.regular.interactive(), in: Circle())
+            }
+        }
     }
 
     private var primaryActionGroup: some View {
         VStack(spacing: 8) {
-            primaryAction.glassEffect(.regular.interactive(), in: Circle())
-            add.glassEffect(.regular.interactive(), in: Circle())
+            primaryAction.miloomControlGlass(.regular.interactive(), in: Circle())
+            add.miloomControlGlass(.regular.interactive(), in: Circle())
         }
     }
 
@@ -2705,6 +2832,21 @@ struct DuoSideToolbar<Admin: View, PrimaryAction: View, Add: View, Entities: Vie
 #endif
 
 @available(iOS 26.0, *)
+private struct DuoToolbarActionPair<Share: View, Add: View>: View {
+    let share: Share
+    let add: Add
+
+    var body: some View {
+        VStack(spacing: 0) {
+            share
+            add
+        }
+        .padding(1)
+        .miloomControlGlass(.clear.interactive(), in: Capsule())
+    }
+}
+
+@available(iOS 26.0, *)
 struct DuoTabBar<Tab: Hashable>: View {
     @Binding var selection: Tab
     let tabs: [Tab]
@@ -2717,7 +2859,9 @@ struct DuoTabBar<Tab: Hashable>: View {
     var separatesButtons = false
     var glass: Glass = .regular
     var selectionFill = Color(hex: "#00613F")
+    var usesMiloomTabStyle = false
     var revealsTitlesOnHold = false
+    var onSelect: ((Tab) -> Void)? = nil
     var onBottomTabCenterChange: ((CGFloat?) -> Void)?
 
     @State private var heldTab: Tab?
@@ -2729,7 +2873,8 @@ struct DuoTabBar<Tab: Hashable>: View {
             ForEach(tabs, id: \.self) { tab in
                 let count = badge(tab)
                 let button = Button {
-                    selection = tab
+                    if let onSelect { onSelect(tab) }
+                    else { selection = tab }
                 } label: {
                     VStack(spacing: 2) {
                         Image(systemName: icon(tab))
@@ -2747,7 +2892,7 @@ struct DuoTabBar<Tab: Hashable>: View {
                         .frame(width: separatesButtons ? 48 : 44, height: 48)
                         .background {
                             if selection == tab {
-                                Capsule().fill(selectionFill)
+                                Capsule().fill(usesMiloomTabStyle ? .zifrGreen : selectionFill)
                             }
                         }
                         .overlay(alignment: .topTrailing) {
@@ -2772,7 +2917,7 @@ struct DuoTabBar<Tab: Hashable>: View {
                 }
 
                 if separatesButtons {
-                    button.glassEffect(glass.interactive(), in: Circle())
+                    button.miloomControlGlass(glass.interactive(), in: Circle())
                 } else if revealsTitlesOnHold {
                     button.buttonStyle(TabHoldStyle { isHeld in
                         if isHeld {
@@ -2788,7 +2933,7 @@ struct DuoTabBar<Tab: Hashable>: View {
         }
         .padding(.horizontal, horizontalInset)
         .padding(.vertical, verticalInset)
-        .glassEffect(separatesButtons ? .identity : glass.interactive(), in: Capsule())
+        .modifier(DuoTabRailGlass(separatesButtons: separatesButtons, usesMiloomTabStyle: usesMiloomTabStyle, glass: glass))
     }
 
     private struct TabHoldStyle: ButtonStyle {
@@ -2813,6 +2958,22 @@ struct DuoTabBar<Tab: Hashable>: View {
     }
 }
 
+@available(iOS 26.0, *)
+private struct DuoTabRailGlass: ViewModifier {
+    let separatesButtons: Bool
+    let usesMiloomTabStyle: Bool
+    let glass: Glass
+
+    func body(content: Content) -> some View {
+        if separatesButtons {
+            content
+        } else {
+            let material = usesMiloomTabStyle ? Glass.clear : glass
+            content.miloomControlGlass(material.interactive(), in: Capsule())
+        }
+    }
+}
+
 /// Native controls and SwiftUI content can have different global coordinate roots.
 /// Measure within their common window after UIKit lays out its controls.
 struct DuoWindowVerticalMeasurement: UIViewRepresentable {
@@ -2820,6 +2981,11 @@ struct DuoWindowVerticalMeasurement: UIViewRepresentable {
         view.convert(view.bounds, to: window).midY
     }
     let onChange: (CGFloat?) -> Void
+
+    static func top(_ view: UIView, in window: UIWindow) -> CGFloat? {
+        guard view.bounds.height > 0 else { return nil }
+        return view.convert(view.bounds, to: window).minY
+    }
 
     func makeUIView(context: Context) -> MeasurementView {
         let view = MeasurementView()
@@ -2873,6 +3039,7 @@ struct SharedWithMeView: View {
     @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.duoAdminDetailClose) private var duoAdminDetailClose
     
     // Grouped data structure
     struct SharedItem: Identifiable {
@@ -2928,7 +3095,7 @@ struct SharedWithMeView: View {
     }
 
     var body: some View {
-        if layout.isStandardIPhone {
+        if layout.usesV3Appearance {
             phoneInbox
         } else {
             legacyInbox
@@ -2943,7 +3110,7 @@ struct SharedWithMeView: View {
                     .font(.callout.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button { dismiss() } label: {
+                Button { duoAdminDetailClose?() ?? dismiss() } label: {
                     Text("Done").font(PhoneBentoStyle.rowTitle)
                         .padding(.horizontal, PhoneBentoSpacing.panelInset)
                         .padding(.vertical, PhoneBentoSpacing.item)
@@ -2986,10 +3153,10 @@ struct SharedWithMeView: View {
                 .padding(.bottom, PhoneBentoSpacing.section)
             }
             .scrollIndicators(.never)
-            .refreshable { await DataRepository.shared.fetchAllData(appState: appState) }
+            .miloomRefreshable { await DataRepository.shared.fetchAllData(appState: appState) }
         }
         .foregroundStyle(.white)
-        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .background { if duoAdminDetailClose == nil { PhoneReportLightLeak().ignoresSafeArea() } }
         .toolbar(.hidden, for: .navigationBar)
     }
 
@@ -3018,7 +3185,7 @@ struct SharedWithMeView: View {
                     }
                     .padding(20)
                 }
-                .refreshable {
+                .miloomRefreshable {
                     await DataRepository.shared.fetchAllData(appState: appState)
                 }
             }
@@ -3026,7 +3193,7 @@ struct SharedWithMeView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Done") { dismiss() }
+                    Button("Done") { duoAdminDetailClose?() ?? dismiss() }
                 }
             }
         }
@@ -3042,7 +3209,7 @@ struct MiloomFolderView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if layout.isStandardIPhone { phoneFolder } else { legacyFolder }
+        if layout.usesV3Appearance { phoneFolder } else { legacyFolder }
     }
 
     private func toggleFolder() {

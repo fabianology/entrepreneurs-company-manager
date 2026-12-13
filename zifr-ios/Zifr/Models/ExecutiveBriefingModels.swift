@@ -1069,13 +1069,13 @@ struct DuoDashboardChromeFrames: Equatable {
             let footerY = min(size.height - max(0, footerHeight - 12) / 2, max(headerHeight, proposedY))
             return Self(
                 cards: CGRect(x: panels.cards.minX, y: headerHeight,
-                              width: panels.cards.width, height: max(0, footerY - headerHeight)),
+                              width: panels.cards.width, height: max(0, size.height - headerHeight)),
                 receipt: panels.receipt,
                 header: CGRect(x: panels.cards.minX, y: 0, width: panels.cards.width, height: headerHeight),
                 footer: CGRect(x: panels.cards.minX, y: footerY, width: panels.cards.width, height: footerHeight)
             )
         }
-        let bodySize = CGSize(width: size.width, height: max(0, size.height - headerHeight - footerHeight))
+        let bodySize = CGSize(width: size.width, height: max(0, size.height - headerHeight))
         let bodyDivision = division?.offsetBy(dx: 0, dy: -headerHeight)
         let panels = DuoDashboardPanelFrames.resolve(size: bodySize, expanded: expanded, division: bodyDivision)
         return Self(

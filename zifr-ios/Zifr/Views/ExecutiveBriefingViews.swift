@@ -59,6 +59,7 @@ struct OwnerHealthBriefingDashboard: View {
                 showsLoadingArtwork: (UIDevice.current.userInterfaceIdiom != .phone || duoLayout.isDuoDevice)
                     && appState.isLoading && !snapshot.isLoaded
             )
+            .environment(\.dashboardBriefingAppearance, duoLayout.isDuoDevice ? .duo : .receipt)
         }
         .onAppear { keepScopeAvailable() }
         .onChange(of: appState.companies) { _, _ in keepScopeAvailable() }
@@ -171,7 +172,26 @@ enum BriefingReceiptTheme {
     static let gold = Color(hex: "#918457")
 }
 
+private enum DashboardBriefingAppearance {
+    case receipt, duo
+
+    var paper: Color { self == .duo ? Color(hex: "#101A21") : BriefingReceiptTheme.paper }
+    var ink: Color { self == .duo ? .white : BriefingReceiptTheme.ink }
+    var fadedInk: Color { self == .duo ? .white.opacity(0.68) : BriefingReceiptTheme.fadedInk }
+    var gold: Color { self == .duo ? .miloomGold : BriefingReceiptTheme.gold }
+    var headingFill: Color { self == .duo ? PhoneBentoStyle.inactiveReportTile : Color(hex: "#3A3A3C") }
+    var fontDesign: Font.Design { self == .duo ? .default : .monospaced }
+    var panelShape: AnyShape {
+        self == .duo ? AnyShape(RoundedRectangle(cornerRadius: 24)) : AnyShape(ReceiptPaperShape())
+    }
+}
+
+private extension EnvironmentValues {
+    @Entry var dashboardBriefingAppearance: DashboardBriefingAppearance = .receipt
+}
+
 private struct ExecutiveBriefingReceipt: View {
+    @Environment(\.dashboardBriefingAppearance) private var appearance
     let snapshot: ExecutiveBriefingSnapshot
     let health: OwnerHealthSnapshot
     let notices: [ExecutiveUrgentNotice]
@@ -221,8 +241,8 @@ private struct ExecutiveBriefingReceipt: View {
                     .frame(maxWidth: .infinity)
             }
             Text(snapshot.coverage)
-                .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(BriefingReceiptTheme.fadedInk)
+                .font(.system(.caption, design: appearance.fontDesign))
+                .foregroundStyle(appearance.fadedInk)
                 .fixedSize(horizontal: false, vertical: true)
 
             receiptSection(title: "FINANCIAL", icon: "chart.bar.xaxis", highlighted: true) {
@@ -263,33 +283,33 @@ private struct ExecutiveBriefingReceipt: View {
                 Text("BASED ON SAVED RECORDS")
                 Text("BALANCES AND CONNECTIONS REMAIN UNCHANGED")
             }
-            .font(.system(.caption2, design: .monospaced).weight(.medium))
-            .foregroundStyle(BriefingReceiptTheme.fadedInk)
+            .font(.system(.caption2, design: appearance.fontDesign).weight(.medium))
+            .foregroundStyle(appearance.fadedInk)
             .frame(maxWidth: .infinity)
             .padding(.top, 4)
         }
         .padding(22)
-        .background(BriefingReceiptTheme.paper)
-        .clipShape(ReceiptPaperShape())
+        .background(appearance.paper)
+        .clipShape(appearance.panelShape)
         .overlay {
-            ReceiptPaperShape()
-                .stroke(BriefingReceiptTheme.ink.opacity(0.14), lineWidth: 1)
+            appearance.panelShape
+                .stroke(appearance.ink.opacity(0.14), lineWidth: 1)
         }
-        .foregroundStyle(BriefingReceiptTheme.ink)
+        .foregroundStyle(appearance.ink)
         .shadow(color: .black.opacity(0.12), radius: 12, y: 6)
     }
 
     private var receiptHeader: some View {
         VStack(spacing: 5) {
             Text("EXECUTIVE BRIEFING")
-                .font(.system(.headline, design: .monospaced).weight(.bold))
+                .font(.system(.headline, design: appearance.fontDesign).weight(.bold))
                 .foregroundStyle(Color.white)
                 .padding(.horizontal, expansion == nil ? 10 : 44)
                 .frame(maxWidth: .infinity, minHeight: expansion == nil ? 34 : 44)
-                .background(Color(hex: "#3A3A3C"))
+                .background(appearance.headingFill)
             Text(now.formatted(date: .numeric, time: .shortened))
-                .font(.system(.caption2, design: .monospaced))
-                .foregroundStyle(BriefingReceiptTheme.fadedInk)
+                .font(.system(.caption2, design: appearance.fontDesign))
+                .foregroundStyle(appearance.fadedInk)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
@@ -587,21 +607,21 @@ private struct ExecutiveBriefingReceipt: View {
                     HStack(spacing: 8) {
                         Text(title)
                         Text("\(services.count) \(services.count == 1 ? "ITEM" : "ITEMS")")
-                            .foregroundStyle(BriefingReceiptTheme.fadedInk)
+                            .foregroundStyle(appearance.fadedInk)
                         Spacer(minLength: 8)
                         Text(receiptAmounts(monthlyEquivalentTotals(for: services), empty: "—") + "/MO")
                             .multilineTextAlignment(.trailing)
                         DisclosureStateChevron(isExpanded: isExpanded)
                             .font(.caption2.weight(.bold))
                     }
-                    .font(.system(.caption2, design: .monospaced).weight(.bold))
-                    .foregroundStyle(BriefingReceiptTheme.ink)
+                    .font(.system(.caption2, design: appearance.fontDesign).weight(.bold))
+                    .foregroundStyle(appearance.ink)
                     .padding(.horizontal, 10)
                     .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(BriefingReceiptTheme.paper, in: RoundedRectangle(cornerRadius: 7))
+                    .background(appearance.paper, in: RoundedRectangle(cornerRadius: 7))
                     .overlay {
                         RoundedRectangle(cornerRadius: 7)
-                            .stroke(BriefingReceiptTheme.gold.opacity(0.75), lineWidth: 1)
+                            .stroke(appearance.gold.opacity(0.75), lineWidth: 1)
                     }
                     .contentShape(Rectangle())
                 }
@@ -625,7 +645,7 @@ private struct ExecutiveBriefingReceipt: View {
             .padding(.horizontal, 10)
             .overlay {
                 RoundedRectangle(cornerRadius: 8)
-                    .stroke(BriefingReceiptTheme.ink.opacity(0.15), lineWidth: 1)
+                    .stroke(appearance.ink.opacity(0.15), lineWidth: 1)
             }
         }
     }
@@ -668,7 +688,7 @@ private struct ExecutiveBriefingReceipt: View {
     private var attentionContent: some View {
         if notices.isEmpty {
             Label("No urgent notices", systemImage: "checkmark.circle.fill")
-                .font(.system(.caption, design: .monospaced).weight(.semibold))
+                .font(.system(.caption, design: appearance.fontDesign).weight(.semibold))
                 .foregroundStyle(Color.zifrGreen)
                 .frame(minHeight: 44)
         } else {
@@ -679,16 +699,16 @@ private struct ExecutiveBriefingReceipt: View {
                             .foregroundStyle(Color.red)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(notice.title.uppercased())
-                                .font(.system(.caption, design: .monospaced).weight(.bold))
+                                .font(.system(.caption, design: appearance.fontDesign).weight(.bold))
                             Text("\(notice.entityName) · \(notice.detail)")
-                                .font(.system(.caption2, design: .monospaced))
-                                .foregroundStyle(BriefingReceiptTheme.fadedInk)
+                                .font(.system(.caption2, design: appearance.fontDesign))
+                                .foregroundStyle(appearance.fadedInk)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 4)
                         Image(systemName: "chevron.right")
                     }
-                    .foregroundStyle(BriefingReceiptTheme.ink)
+                    .foregroundStyle(appearance.ink)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
                 }
@@ -703,15 +723,15 @@ private struct ExecutiveBriefingReceipt: View {
                 Image(systemName: coverageIcon(group.status))
                     .foregroundStyle(coverageColor(group.status))
                 Text(group.sourceName)
-                    .font(.system(.caption, design: .monospaced).weight(.semibold))
+                    .font(.system(.caption, design: appearance.fontDesign).weight(.semibold))
                 Spacer(minLength: 6)
                 Text(coverageTitle(group.status))
-                    .font(.system(.caption2, design: .monospaced).weight(.bold))
+                    .font(.system(.caption2, design: appearance.fontDesign).weight(.bold))
                     .foregroundStyle(coverageColor(group.status))
             }
             Text(coverageDetail(group))
-                .font(.system(.caption2, design: .monospaced))
-                .foregroundStyle(BriefingReceiptTheme.fadedInk)
+                .font(.system(.caption2, design: appearance.fontDesign))
+                .foregroundStyle(appearance.fadedInk)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 5)
@@ -768,31 +788,36 @@ private struct ExecutiveBriefingReceipt: View {
         }
     }
 
+    @ViewBuilder
     private var dashedDivider: some View {
-        Text(String(repeating: "- ", count: 45))
-            .font(.system(.caption2, design: .monospaced))
-            .foregroundStyle(BriefingReceiptTheme.fadedInk)
-            .lineLimit(1)
-            .accessibilityHidden(true)
+        if appearance == .duo {
+            Rectangle().fill(appearance.ink.opacity(0.14)).frame(height: 1)
+        } else {
+            Text(String(repeating: "- ", count: 45))
+                .font(.system(.caption2, design: appearance.fontDesign))
+                .foregroundStyle(appearance.fadedInk)
+                .lineLimit(1)
+                .accessibilityHidden(true)
+        }
     }
 
     private func receiptSubheading(_ text: String) -> some View {
         Text(text)
-            .font(.system(.caption2, design: .monospaced).weight(.bold))
+            .font(.system(.caption2, design: appearance.fontDesign).weight(.bold))
             .tracking(0.7)
-            .foregroundStyle(BriefingReceiptTheme.fadedInk)
+            .foregroundStyle(appearance.fadedInk)
             .padding(.top, 3)
             .accessibilityAddTraits(.isHeader)
     }
 
     private func highlightedReceiptSubheading(_ text: String) -> some View {
         Text(text)
-            .font(.system(.caption2, design: .monospaced).weight(.bold))
+            .font(.system(.caption2, design: appearance.fontDesign).weight(.bold))
             .tracking(0.7)
             .foregroundStyle(Color.white)
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-            .background(Color(hex: "#3A3A3C"))
+            .background(appearance.headingFill)
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -805,11 +830,11 @@ private struct ExecutiveBriefingReceipt: View {
             }
             if let detail {
                 Text(detail)
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(BriefingReceiptTheme.fadedInk)
+                    .font(.system(.caption2, design: appearance.fontDesign))
+                    .foregroundStyle(appearance.fadedInk)
             }
         }
-        .font(.system(.caption, design: .monospaced))
+        .font(.system(appearance == .duo ? .subheadline : .caption, design: appearance.fontDesign))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -819,10 +844,10 @@ private struct ExecutiveBriefingReceipt: View {
             Spacer(minLength: 8)
             Text(value).multilineTextAlignment(.trailing)
         }
-        .font(.system(.caption, design: .monospaced).weight(.bold))
+        .font(.system(.caption, design: appearance.fontDesign).weight(.bold))
         .padding(.vertical, 7)
-        .overlay(alignment: .top) { Rectangle().frame(height: 1).foregroundStyle(BriefingReceiptTheme.ink) }
-        .overlay(alignment: .bottom) { Rectangle().frame(height: 1).foregroundStyle(BriefingReceiptTheme.ink) }
+        .overlay(alignment: .top) { Rectangle().frame(height: 1).foregroundStyle(appearance.ink) }
+        .overlay(alignment: .bottom) { Rectangle().frame(height: 1).foregroundStyle(appearance.ink) }
     }
 
     private func receiptResourceRow(
@@ -838,18 +863,18 @@ private struct ExecutiveBriefingReceipt: View {
                     Text(label)
                     if let detail {
                         Text(detail)
-                            .font(.system(.caption2, design: .monospaced))
-                            .foregroundStyle(BriefingReceiptTheme.fadedInk)
+                            .font(.system(.caption2, design: appearance.fontDesign))
+                            .foregroundStyle(appearance.fadedInk)
                     }
                 }
                 Spacer(minLength: 8)
                 Text(value).fontWeight(.semibold).multilineTextAlignment(.trailing)
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.bold))
-                    .foregroundStyle(BriefingReceiptTheme.gold)
+                    .foregroundStyle(appearance.gold)
             }
-            .font(.system(.caption, design: .monospaced))
-            .foregroundStyle(BriefingReceiptTheme.ink)
+            .font(.system(.caption, design: appearance.fontDesign))
+            .foregroundStyle(appearance.ink)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
@@ -858,8 +883,8 @@ private struct ExecutiveBriefingReceipt: View {
 
     private func receiptNote(_ text: String) -> some View {
         Text(text)
-            .font(.system(.caption2, design: .monospaced))
-            .foregroundStyle(BriefingReceiptTheme.fadedInk)
+            .font(.system(.caption2, design: appearance.fontDesign))
+            .foregroundStyle(appearance.fadedInk)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -901,6 +926,7 @@ struct ReceiptPaperShape: Shape {
 }
 
 struct ReceiptMarkerSectionHeader: View {
+    @Environment(\.dashboardBriefingAppearance) private var appearance
     let title: String
     let icon: String
     let highlighted: Bool
@@ -911,14 +937,14 @@ struct ReceiptMarkerSectionHeader: View {
             Image(systemName: icon)
             Text(title)
         }
-        .font(.system(.subheadline, design: .monospaced).weight(.bold))
+        .font(.system(.subheadline, design: appearance.fontDesign).weight(.bold))
         .padding(.horizontal, highlighted ? 7 : 0)
         .padding(.vertical, 3)
         .background(alignment: .leading) {
             if highlighted {
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(Color(hex: "#FFF09A").opacity(0.72))
-                    .rotationEffect(.degrees(-0.8))
+                    .fill(appearance == .duo ? appearance.gold.opacity(0.22) : Color(hex: "#FFF09A").opacity(0.72))
+                    .rotationEffect(.degrees(appearance == .duo ? 0 : -0.8))
                     .scaleEffect(x: isRevealed ? 1 : 0.02, y: 1, anchor: .leading)
             }
         }
@@ -933,34 +959,36 @@ struct ReceiptMarkerSectionHeader: View {
 }
 
 private struct ReceiptPickerLabel: View {
+    @Environment(\.dashboardBriefingAppearance) private var appearance
     let label: String
     let value: String
 
     var body: some View {
         HStack(spacing: 10) {
             Text(label)
-                .font(.system(.caption2, design: .monospaced).weight(.bold))
-                .foregroundStyle(BriefingReceiptTheme.fadedInk)
+                .font(.system(.caption2, design: appearance.fontDesign).weight(.bold))
+                .foregroundStyle(appearance.fadedInk)
             Text(value.uppercased())
-                .font(.system(.caption, design: .monospaced).weight(.bold))
-                .foregroundStyle(BriefingReceiptTheme.ink)
+                .font(.system(.caption, design: appearance.fontDesign).weight(.bold))
+                .foregroundStyle(appearance.ink)
             Spacer(minLength: 6)
             Image(systemName: "chevron.up.chevron.down")
                 .font(.caption2.weight(.bold))
-                .foregroundStyle(BriefingReceiptTheme.gold)
+                .foregroundStyle(appearance.gold)
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, minHeight: 44)
-        .background(BriefingReceiptTheme.paper, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(appearance.paper, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(BriefingReceiptTheme.gold.opacity(0.75), lineWidth: 1)
+                .stroke(appearance.gold.opacity(0.75), lineWidth: 1)
         }
         .contentShape(Rectangle())
     }
 }
 
 private struct ReceiptActionButton: View {
+    @Environment(\.dashboardBriefingAppearance) private var appearance
     let title: String
     let detail: String?
     let icon: String
@@ -973,10 +1001,10 @@ private struct ReceiptActionButton: View {
                 Image(systemName: icon).frame(width: 18)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(.caption2, design: .monospaced).weight(.bold))
+                        .font(.system(.caption2, design: appearance.fontDesign).weight(.bold))
                     if let detail, !detail.isEmpty {
                         Text(detail)
-                            .font(.system(.caption2, design: .monospaced))
+                            .font(.system(.caption2, design: appearance.fontDesign))
                             .foregroundStyle(Color.white.opacity(0.68))
                     }
                 }
@@ -984,16 +1012,16 @@ private struct ReceiptActionButton: View {
                 if enabled {
                     Image(systemName: "chevron.right")
                         .font(.caption2.weight(.bold))
-                        .foregroundStyle(BriefingReceiptTheme.gold)
+                        .foregroundStyle(appearance.gold)
                 }
             }
             .foregroundStyle(Color.white)
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-            .background(BriefingReceiptTheme.ink, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(appearance == .duo ? appearance.headingFill : appearance.ink, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(BriefingReceiptTheme.gold.opacity(0.7), lineWidth: 1)
+                    .stroke(appearance.gold.opacity(0.7), lineWidth: 1)
             }
             .contentShape(Rectangle())
         }
@@ -1594,6 +1622,7 @@ enum BriefingFormat {
 /// Only mounted by the hinge-aware Duo dashboard. The legacy sheet above keeps
 /// its existing presentation, scope, loading and rendering behavior.
 struct DuoInlineBriefingView: View {
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(AppState.self) private var appState
     @Environment(\.scenePhase) private var scenePhase
     @Bindable var vm: AppViewModel
@@ -1657,6 +1686,7 @@ struct DuoInlineBriefingView: View {
                             onOpenUrgent: openUrgent,
                             preparedFinancials: report.financials, expansion: expansion
                         )
+                        .environment(\.dashboardBriefingAppearance, layout.isDuoDevice ? .duo : .receipt)
                         .modifier(DuoReceiptReveal(store: store))
                         if store.isRefreshing {
                             Text("Updating saved records…")
@@ -1817,6 +1847,7 @@ private struct DuoBriefingExpansionButton: View {
 }
 
 struct DuoBriefingPlaceholder: View {
+    private var appearance: DashboardBriefingAppearance { expansion == nil ? .receipt : .duo }
     let message: String
     var isLoading = false
     var animate = true
@@ -1827,27 +1858,27 @@ struct DuoBriefingPlaceholder: View {
     var body: some View {
         VStack(spacing: 16) {
             Text("EXECUTIVE BRIEFING")
-                .font(.system(.headline, design: .monospaced).weight(.bold))
+                .font(.system(.headline, design: appearance.fontDesign).weight(.bold))
             Divider()
             if isLoading { ReportLoadingArtwork(active: animate) }
             Text(message)
-                .font(.system(.callout, design: .monospaced))
+                .font(.system(.callout, design: appearance.fontDesign))
                 .multilineTextAlignment(.center)
             if !isLoading {
                 Button(actionTitle, action: action)
-                    .font(.system(.callout, design: .monospaced).weight(.semibold))
-                    .tint(BriefingReceiptTheme.gold)
+                    .font(.system(.callout, design: appearance.fontDesign).weight(.semibold))
+                    .tint(appearance.gold)
             }
         }
-        .foregroundStyle(BriefingReceiptTheme.ink)
+        .foregroundStyle(appearance.ink)
         .padding(22)
         .frame(maxWidth: .infinity, minHeight: 220)
-        .background(BriefingReceiptTheme.paper)
-        .clipShape(ReceiptPaperShape())
+        .background(appearance.paper)
+        .clipShape(appearance.panelShape)
         .overlay(alignment: .topTrailing) {
             if let expansion {
                 DuoBriefingExpansionButton(expanded: expansion)
-                    .foregroundStyle(BriefingReceiptTheme.ink)
+                    .foregroundStyle(appearance.ink)
             }
         }
         .padding(.horizontal, expansion == nil ? 20 : 4)
@@ -1892,6 +1923,9 @@ struct DuoDashboardPanels<Cards: View, Receipt: View, Header: View, Footer: View
     let expanded: Bool
     let briefingFillsPage: Bool
     let bottomControlCenterY: CGFloat?
+    @Environment(MiloomDuoLayoutState.self) private var layout
+    @Environment(\.duoFloatingFooterHeight) private var enclosingFooterHeight
+    @State private var footerHeight: CGFloat = 0
     let cards: (Bool) -> Cards
     let receipt: () -> Receipt
     let header: () -> Header
@@ -1926,10 +1960,18 @@ struct DuoDashboardPanels<Cards: View, Receipt: View, Header: View, Footer: View
             let landscape = expanded && !portrait
             let localBottomControlCenterY = bottomControlCenterY.map { $0 - geometry.frame(in: .global).minY }
             let fullPage = landscape && briefingFillsPage
-            DuoDashboardPanelLayout(expanded: expanded, briefingFillsPage: fullPage, division: division,
+            // The toolbar narrows the content proposal. Center the briefing against the full display.
+            let screenCenter = layout.expandedWindowWidth / 2 - geometry.frame(in: .global).minX
+            let dashboardDivision = landscape && screenCenter > 0 && screenCenter < geometry.size.width
+                ? CGRect(x: screenCenter, y: 0, width: 12, height: geometry.size.height)
+                : division
+            DuoDashboardPanelLayout(expanded: expanded, briefingFillsPage: fullPage, division: dashboardDivision,
                                     footerControlCenterY: landscape ? localBottomControlCenterY : nil) {
                 ZStack {
-                    if !fullPage { cards(expanded) }
+                    if !fullPage {
+                        cards(expanded)
+                            .contentMargins(.bottom, landscape ? footerHeight : enclosingFooterHeight, for: .scrollContent)
+                    }
                 }
                 .clipped()
                 ZStack {
@@ -1943,7 +1985,9 @@ struct DuoDashboardPanels<Cards: View, Receipt: View, Header: View, Footer: View
                 }
                 .frame(height: landscape ? nil : 0)
                 ZStack {
-                    if landscape && !fullPage { footer() }
+                    if landscape && !fullPage {
+                        footer().onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
+                    }
                 }
                 .frame(height: landscape ? nil : 0)
             }

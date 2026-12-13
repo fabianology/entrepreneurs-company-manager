@@ -3,6 +3,13 @@ import UIKit
 
 private enum DuoEntityReport: Hashable {
     case financial, subscriptions
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .financial: "Spending breakdown"
+        case .subscriptions: "Payment sources"
+        }
+    }
 }
 
 private enum DuoEntitySection: String, CaseIterable, Hashable {
@@ -27,6 +34,13 @@ private enum DuoPortraitSheet: Identifiable {
         case .reports(.subscriptions): return EntityHomeTab.subscriptions.icon
         }
     }
+    var accessibilityTitle: LocalizedStringKey {
+        switch self {
+        case .transactions: "Transactions"
+        case .reports(let report): report.title
+        }
+    }
+
     var id: String {
         switch self {
         case .transactions: return "transactions"
@@ -193,7 +207,7 @@ private struct MiloomEntityMenuItems: View {
     }
 }
 
-private struct DuoEntityToolbarLabel: View {
+struct DuoEntityToolbarLabel: View {
     @Environment(MiloomDuoLayoutState.self) private var layout
     let title: LocalizedStringKey
     let icon: String
@@ -237,9 +251,8 @@ struct MiloomCircularToolbarLabel<Icon: View>: View {
     @ViewBuilder
     private var controlGlass: some View {
         if #available(iOS 26.0, *) {
-            Color.clear.glassEffect(
-                .clear.tint(Color.zifrTabBarFill.opacity(0.28)).interactive(), in: Circle()
-            )
+            Color.clear.miloomControlGlass(
+                .clear.tint(Color.zifrTabBarFill.opacity(0.28)).interactive(), in: Circle())
         } else {
             Circle().fill(.ultraThinMaterial)
                 .overlay(Circle().fill(Color.zifrTabBarFill.opacity(0.35)))
@@ -292,7 +305,6 @@ private struct DuoEntityPanels<Page: View, Panel: View>: View {
                     .accessibilityIdentifier("duo.entityPanel")
                 }
         }
-        .background(Color.zifrBG.ignoresSafeArea())
     }
 }
 
@@ -549,6 +561,14 @@ struct PhoneCommandBar<AddControl: View>: View {
 }
 
 struct CompanyDetailView: View {
+    private struct ShareTarget: Identifiable {
+        let resourceId: UUID
+        let resourceType: String
+        let title: String
+
+        var id: String { "\(resourceType):\(resourceId.uuidString)" }
+    }
+
     private enum AddResource: String, Identifiable {
         case institution, card, loan, subscription, document
 
@@ -670,7 +690,7 @@ struct CompanyDetailView: View {
 
     @State private var showsAccountDetailBackdrop = false
     @State private var showEditCompany = false
-    @State private var sharingScope: EntitySharingScope?
+    @State private var shareTarget: ShareTarget?
     @State private var swipeHandled = false
     #if compiler(>=6.4)
     @State private var duoSideGestures = DuoSideGestures()
@@ -693,14 +713,18 @@ struct CompanyDetailView: View {
     @State private var selectedCardID: UUID?
     @State private var editingPhoneCard: FinancialCard?
     @State private var cardOrigin: WalletCardOrigin?
+    @State private var cardCloseRequest = 0
+    @State private var sidebarDetailBack: DuoSidebarBackAction?
     @State private var cardReturn: WalletCardReturn?
     @State private var walletTop: CGFloat = 0
     @State private var showPhoneAddUnavailable = false
-    @State private var showEntityCashFlow = false
     @State private var duoReport: DuoEntityReport?
     @State private var duoSection: DuoEntitySection = .cashFlow
     @State private var duoVaultCategory = "All"
+    @State private var duoVaultDocumentID: UUID?
+    @State private var duoSectionHomeRevision: [EntityHomeTab: Int] = [:]
     @State private var duoPortraitSheet: DuoPortraitSheet?
+    @State private var duoFinancialMonth: CashFlowMonth = .current
     @State private var duoBinderProgress: CGFloat = 0
     @State private var duoBinderIsDragging = false
     @State private var duoBinderDragStart: CGFloat = 0
@@ -727,7 +751,7 @@ struct CompanyDetailView: View {
     private var isDuoDevice: Bool { duoLayout.isDuoDevice }
 
     var body: some View {
-        let selectedCard = selectedCardID.flatMap { id in cards.first { $0.id == id } }
+        let fullPageCard = usesDuoSidebarBack ? nil : selectedCard
         let restingTop = walletTop
         commandCenterSurface
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { top in
@@ -735,37 +759,19 @@ struct CompanyDetailView: View {
             }
             // Hiding the navigation bar changes the safe area. Keep the pocket in place under the card.
             .visualEffect { content, geometry in
-                content.offset(y: selectedCard == nil ? 0 : restingTop - geometry.frame(in: .global).minY)
+                content.offset(y: fullPageCard == nil ? 0 : restingTop - geometry.frame(in: .global).minY)
             }
             .environment(\.presentedWalletCardID, selectedCard?.id)
             .environment(\.walletCardReturn, cardReturn)
-            .allowsHitTesting(selectedCard == nil)
-            .accessibilityHidden(selectedCard != nil)
+            .allowsHitTesting(fullPageCard == nil)
+            .accessibilityHidden(fullPageCard != nil)
             .overlay {
-                if let selectedCard {
-                    let canEditCard = usesPhoneFinanceChrome && AppViewModel.resourceAllowsEdit(
-                        appState.resourceShares, actorID: appState.portfolioUserID,
-                        ownerID: company.userId, companyID: company.id,
-                        resourceType: "card", resourceID: selectedCard.id, ownerCanEdit: canEditCompany
-                    )
-                    FinancialCardDetailPanel(card: selectedCard, canAccessCredentials: canAccessCompanyCredentials,
-                                             phoneFinanceLayout: usesPhoneFinanceChrome,
-                                             onEdit: canEditCard ? { editingPhoneCard = selectedCard } : nil,
-                                             origin: cardOrigin, onReturn: { cardReturn = $0 }) {
-                        selectCard(nil)
-                    }
-                    .overlay(alignment: .bottom) {
-                        if usesPhoneFinanceChrome {
-                            phoneReportBar
+                if let fullPageCard {
+                    cardDetail(fullPageCard, inLandscapePane: false)
+                        .overlay(alignment: .bottom) {
+                            if usesPhoneFinanceChrome { phoneReportBar }
                         }
-                    }
-                    .sheet(item: $editingPhoneCard) { card in
-                        EditCardSheet(card: card, vm: vm, institutions: institutions, cards: cards, isNew: false,
-                                      allowsEmptyInstitution: (card.institutionName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                    .id(selectedCard.id)
-                    .toolbar(.hidden, for: .navigationBar, .tabBar)
-                    .transition(.identity)
+                        .toolbar(.hidden, for: .navigationBar, .tabBar)
                 }
             }
             .onChange(of: company.id) { selectedCardID = nil }
@@ -773,10 +779,87 @@ struct CompanyDetailView: View {
             .onDisappear { selectedCardID = nil }
     }
 
+    private var selectedCard: FinancialCard? {
+        cards.first { $0.id == selectedCardID }
+    }
+
+    private func cardDetail(_ card: FinancialCard, inLandscapePane: Bool) -> some View {
+        let v3Card = usesPhoneFinanceChrome || (isDuoDevice && !onboardingState.isTutorialActive)
+        let canEditCard = v3Card && AppViewModel.resourceAllowsEdit(
+            appState.resourceShares, actorID: appState.portfolioUserID,
+            ownerID: company.userId, companyID: company.id,
+            resourceType: "card", resourceID: card.id, ownerCanEdit: canEditCompany
+        )
+        return FinancialCardDetailPanel(card: card, canAccessCredentials: canAccessCompanyCredentials,
+            phoneFinanceLayout: v3Card, isInLandscapePane: inLandscapePane, closeRequest: cardCloseRequest,
+            onEdit: canEditCard ? { editingPhoneCard = card } : nil,
+            origin: cardOrigin, onReturn: { cardReturn = $0 }) {
+            selectCard(nil)
+        }
+        .sheet(item: $editingPhoneCard) { card in
+            EditCardSheet(card: card, vm: vm, institutions: institutions, cards: cards, isNew: false,
+                          allowsEmptyInstitution: (card.institutionName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .id(card.id)
+        .transition(.identity)
+    }
+
+    private var usesDuoSidebarBack: Bool {
+        isDuoDevice && (duoLayout.usesClosedStyleLayout || duoLayout.usesExpandedDuoDesign) &&
+            !onboardingState.isTutorialActive
+    }
+
+    private var showsDuoSidebarBack: Bool {
+        usesDuoSidebarBack && (selectedCard != nil || sidebarDetailBack != nil)
+    }
+
+    private func duoSidebarBack(inMenu: Bool = false) -> some View {
+        let detail = sidebarDetailBack
+        let closesDocument = vm.activeTab == .documents && duoLayout.usesExpandedDuoDesign && detail != nil
+        let title: LocalizedStringKey = if closesDocument {
+            "Close document"
+        } else if selectedCard != nil {
+            "Back to Financials"
+        } else {
+            detail?.label ?? "Back"
+        }
+        return Button {
+            if selectedCard != nil {
+                cardCloseRequest += 1
+            } else {
+                detail?.perform()
+            }
+        } label: {
+            let label = Label(title, systemImage: closesDocument ? "xmark" : "chevron.backward")
+            if inMenu {
+                label
+            } else {
+                label
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: 20, weight: .semibold))
+                    .frame(width: 52, height: 52)
+            }
+        }
+        .accessibilityIdentifier(closesDocument ? "duo.sidebar.closeDocument" : "duo.sidebar.back")
+    }
+
     private func selectCard(_ id: UUID?, from origin: WalletCardOrigin? = nil) {
         cardReturn = nil
         if id != nil { cardOrigin = origin }
         selectedCardID = id
+    }
+
+    private func selectDuoSectionHome(_ tab: EntityHomeTab) {
+        selectCard(nil)
+        vm.deepLinkModelId = nil
+        vm.phoneInstitutionFromDashboard = nil
+        if tab == .documents {
+            duoVaultCategory = "All"
+            duoVaultDocumentID = nil
+        }
+        // Reset only the tapped section, including its detail and scroll state.
+        duoSectionHomeRevision[tab, default: 0] &+= 1
+        vm.activeTab = tab
     }
 
     @ViewBuilder
@@ -840,6 +923,8 @@ struct CompanyDetailView: View {
         #if compiler(>=6.4)
         if #available(iOS 27.1, *) {
             companyWithLeftPanel
+                .environment(\.usesDuoSidebarBack, usesDuoSidebarBack)
+                .onPreferenceChange(DuoSidebarBackPreference.self) { sidebarDetailBack = $0 }
                 .modifier(DuoSideToolbar(
                 usesSideToolbar: .constant(false),
                 bottomControlCenterY: .constant(nil),
@@ -854,20 +939,25 @@ struct CompanyDetailView: View {
                 reservesCompactContentWidth: true,
                 usesSystemItems: true,
                 entityTabSelection: $vm.activeTab,
+                onSelectEntityTab: selectDuoSectionHome,
                 onStackedVaultCenterChange: { customVaultCenterY = $0 },
-                nativeReportMenu: duoLayout.usesExpandedLandscape && activeDuoReport != nil
-                    ? nil : AnyView(duoToolbarReportsMenu)
+                nativeReportMenu: showsDuoToolbarReports ? AnyView(duoToolbarReportsMenu) : nil,
+                back: showsDuoSidebarBack ? AnyView(duoSidebarBack()) : nil,
+                actionOverflow: AnyView(duoToolbarActionOverflow()),
+                stackedNavigationOverflow: duoLayout.usesStackedLayout
+                    ? AnyView(duoToolbarActionOverflow(includesPrimaryActions: false)) : nil
             ))
+                .environment(\.usesSharedEntityBackdrop, usesSharedDuoBackdrop)
                 .overlay(alignment: .bottomTrailing) {
                     if usesDuoPortraitLayout {
                         VStack(spacing: 8) {
                             duoToolbarControl(entitiesControlMenu, anchor: .entities)
-                                .glassEffect(.regular.interactive(), in: Circle())
+                                .miloomControlGlass(.regular.interactive(), in: Circle())
                             portraitTabBar
                         }
                         .buttonStyle(.plain)
                         .padding(.trailing, 22)
-                        .padding(.bottom, 10)
+                        .padding(.bottom, duoLayout.raisedControlBottomInset ?? 10)
                     }
                 }
                 .allowsHitTesting(duoPortraitSheet == nil || !usesDuoPortraitLayout)
@@ -877,6 +967,7 @@ struct CompanyDetailView: View {
                         contextualReportOverlay
                     }
                 }
+                .ignoresSafeArea(.container, edges: isDuoDevice ? .bottom : [])
 
         } else {
             companySurface()
@@ -894,12 +985,12 @@ struct CompanyDetailView: View {
                 duoAddControl
             }
             .padding(1)
-            .glassEffect(.regular.interactive(), in: Capsule())
+            .miloomControlGlass(.regular.interactive(), in: Capsule())
             if duoLayout.usesPadSplit {
-                duoToolbarReportsMenu.glassEffect(.regular.interactive(), in: Circle())
+                duoToolbarReportsMenu.miloomControlGlass(.regular.interactive(), in: Circle())
             }
             Spacer(minLength: 8)
-            entitiesControlMenu.glassEffect(.regular.interactive(), in: Circle())
+            entitiesControlMenu.miloomControlGlass(.regular.interactive(), in: Circle())
             portraitTabBar
         }
         .buttonStyle(.plain)
@@ -910,6 +1001,14 @@ struct CompanyDetailView: View {
 
     private var usesInlineEntityPanel: Bool {
         duoLayout.usesExpandedLandscape || duoLayout.usesPadSplit
+    }
+
+    private var usesSharedDuoBackdrop: Bool {
+        duoLayout.usesExpandedDuoDesign && !onboardingState.isTutorialActive
+    }
+
+    private var usesLandscapeVault: Bool {
+        duoLayout.usesExpandedLandscape && !onboardingState.isTutorialActive
     }
 
     private var usesDuoVaultSplit: Bool {
@@ -954,7 +1053,9 @@ struct CompanyDetailView: View {
 
     private var vaultPanel: some View {
         DocumentListView(company: company, documents: documents, vm: vm, hideActionBar: true,
-            canEdit: canEditCompany, presentation: .attachments, categorySelection: $duoVaultCategory)
+            canEdit: canEditCompany, presentation: usesLandscapeVault ? .detail : .attachments,
+            categorySelection: $duoVaultCategory, landscapeSelection: usesLandscapeVault ? $duoVaultDocumentID : nil)
+            .id(duoSectionHomeRevision[.documents, default: 0])
     }
 
     private var activeDuoReport: DuoEntityReport? {
@@ -983,7 +1084,9 @@ struct CompanyDetailView: View {
                 // Keep one report mounted while the open Duo changes orientation.
                 if let report = activeDuoReport, landscape || portrait {
                     MiloomDuoPortraitSheet(title: DuoPortraitSheet.reports(report).title,
-                        onClose: { settlePortraitFile(open: false) }, showsCard: false, isInline: landscape) {
+                        onClose: { settlePortraitFile(open: false) }, showsCard: false,
+                        isInline: landscape,
+                        glassTintOpacity: portrait ? DuoGlassReportStyle.portraitDrawerTintOpacity : 0) {
                         contextualReport(report)
                     }
                     .id(company.id)
@@ -996,7 +1099,7 @@ struct CompanyDetailView: View {
                     .allowsHitTesting(visible)
                     .accessibilityHidden(!visible)
                 }
-                if portrait && duoPortraitSheet == nil, let report = activeDuoReport {
+                if portrait && duoPortraitSheet == nil && selectedCard == nil && sidebarDetailBack == nil, let report = activeDuoReport {
                     MiloomDuoReportIconBar {
                         portraitReportButton(.reports(report))
                     }
@@ -1029,24 +1132,36 @@ struct CompanyDetailView: View {
     }
     #endif
 
-    @ViewBuilder private func contextualReport(_ report: DuoEntityReport) -> some View {
-        let banks = allInstitutions.filter { $0.companyId == company.id }
-        let entityCards = allCards.filter { $0.companyId == company.id }
-        let services = allSubscriptions.filter { $0.companyId == company.id }
-        Group {
-            switch report {
-            case .financial:
-                FinancialReceiptView(company: company, institutions: banks, cards: entityCards,
-                    loans: allLoans.filter { $0.companyId == company.id }, subscriptions: services,
-                    isEmbedded: true, usesGlassSummaryStyle: true, cashFlowViewModel: vm)
-                    .accessibilityIdentifier("duo.entityFinancialReport")
-            case .subscriptions:
-                SubscriptionReceiptView(company: company, subscriptions: services, institutions: banks,
-                    cards: entityCards, isEmbedded: true, usesGlassSummaryStyle: true, showsChargeHistory: true)
-                    .accessibilityIdentifier("duo.entitySubscriptionReport")
-            }
+    @ViewBuilder
+    private func contextualReport(_ report: DuoEntityReport) -> some View {
+        switch report {
+        case .financial:
+            PortfolioTransactionCenterView(vm: vm, embeddedCompanyID: company.id,
+                embeddedSection: .spendingCategories, reportMonth: $duoFinancialMonth,
+                usesPhoneFinanceStyle: true)
+                .accessibilityIdentifier("duo.entitySpendingCategories")
+        case .subscriptions:
+            SubscriptionReceiptView(company: company, subscriptions: subscriptions, institutions: institutions,
+                cards: cards, isEmbedded: true, usesGlassSummaryStyle: true,
+                showsOnlyPaymentSources: true)
+                .accessibilityIdentifier("duo.entityPaymentSources")
         }
-        .scrollIndicators(.hidden)
+    }
+
+    private func stackedReport(_ report: DuoEntityReport, isPresented: Binding<Bool>) -> some View {
+        NavigationStack {
+            contextualReport(report)
+                .background { PhoneReportLightLeak().ignoresSafeArea() }
+                .navigationTitle(report.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { isPresented.wrappedValue = false }
+                    }
+                }
+        }
+        .preferredColorScheme(.dark)
+        .presentationDragIndicator(.visible)
     }
 
     private var duoLeftPanel: some View {
@@ -1180,7 +1295,7 @@ struct CompanyDetailView: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(sheet.title)
+        .accessibilityLabel(duoLayout.usesExpandedPortrait ? sheet.accessibilityTitle : LocalizedStringKey(sheet.title))
 
         #if compiler(>=6.4)
         duoToolbarControl(button, anchor: .report(sheet.id))
@@ -1249,7 +1364,7 @@ struct CompanyDetailView: View {
     }
 
     private func presentReport(_ report: DuoEntityReport) {
-        if isDuoDevice && (duoLayout.usesExpandedLandscape || duoLayout.usesExpandedPortrait) {
+        if duoLayout.usesExpandedLandscape || duoLayout.usesExpandedPortrait {
             vm.activeTab = report == .financial ? .financial : .subscriptions
             if duoLayout.usesExpandedPortrait { togglePortraitFile(.reports(report)) }
         } else if usesInlineEntityPanel && !usesDuoVaultSplit {
@@ -1279,13 +1394,15 @@ struct CompanyDetailView: View {
     private func companySurface(duoContentWidth: CGFloat? = nil) -> some View {
         GeometryReader { geometry in
         ZStack(alignment: .top) {
-            if usesPhoneFinanceChrome && showsAccountDetailBackdrop {
+            if usesSharedDuoBackdrop {
+                if !duoLayout.usesStackedLayout { Color.black.ignoresSafeArea() }
+            } else if isDuoDevice || (usesPhoneFinanceChrome && showsAccountDetailBackdrop) {
                 PhoneReportLightLeak().ignoresSafeArea()
             } else {
                 (usesPhoneReportSurface ? PhoneBentoStyle.canvas : Color.zifrBG).ignoresSafeArea()
             }
 
-            if !usesPhoneReportSurface {
+            if !isDuoDevice && !usesPhoneReportSurface {
                 AnimatedHeaderBackground()
                     .ignoresSafeArea(edges: .top)
             }
@@ -1298,10 +1415,10 @@ struct CompanyDetailView: View {
         .sheet(isPresented: $showEditCompany) {
             NewEntitySheet(vm: vm, company: company) { _ in }
         }
-        .sheet(item: $sharingScope) { scope in
+        .sheet(item: $shareTarget) { target in
             ShareEntitySheet(
-                resourceId: company.id, resourceType: scope.rawValue,
-                resourceTitle: scope == .company ? company.name : scope.title
+                resourceId: target.resourceId, resourceType: target.resourceType,
+                resourceTitle: target.title
             )
         }
         .sheet(item: $newSub) { sub in
@@ -1330,26 +1447,32 @@ struct CompanyDetailView: View {
             EditLoanSheet(loan: l, vm: vm, isNew: true, institutions: institutions, cards: cards)
         }
         .sheet(isPresented: $showFinancialReport) {
-            FinancialReceiptView(
-                company: company,
-                institutions: institutions,
-                cards: cards,
-                loans: loans,
-                subscriptions: subscriptions
-            )
+            if duoLayout.usesStackedLayout {
+                stackedReport(.financial, isPresented: $showFinancialReport)
+            } else {
+                FinancialReceiptView(company: company, institutions: institutions, cards: cards,
+                    loans: loans, subscriptions: subscriptions)
+            }
         }
         .sheet(isPresented: $showSubscriptionReport) {
-            SubscriptionReceiptView(
-                company: company,
-                subscriptions: subscriptions,
-                institutions: institutions,
-                cards: cards
-            )
+            if duoLayout.usesStackedLayout {
+                stackedReport(.subscriptions, isPresented: $showSubscriptionReport)
+            } else {
+                SubscriptionReceiptView(company: company, subscriptions: subscriptions,
+                    institutions: institutions, cards: cards)
+            }
         }
         .onChange(of: vm.activeTab) { oldTab, _ in
             if oldTab == .documents && (duoLayout.isDuoDevice || duoLayout.usesPadSideNavigation) {
                 duoVaultCategory = "All"
+                duoVaultDocumentID = nil
             }
+        }
+        .onChange(of: usesLandscapeVault) { _, landscape in
+            if !landscape { duoVaultDocumentID = nil }
+        }
+        .onChange(of: duoLayout.usesExpandedDuoDesign) { _, expanded in
+            if !expanded && duoVaultCategory == "Health" { duoVaultCategory = "All" }
         }
         .onChange(of: usesDuoPortraitLayout) { _, portrait in
             if !portrait {
@@ -1358,20 +1481,6 @@ struct CompanyDetailView: View {
                 duoBinderProgress = 0
                 duoPortraitSheet = nil
             }
-        }
-        .sheet(isPresented: $showEntityCashFlow) {
-            NavigationStack {
-                PortfolioTransactionCenterView(vm: vm, embeddedCompanyID: company.id,
-                    embeddedSection: .all, usesGlassSummaryStyle: true)
-                    .navigationTitle("Cash Flow & Transactions")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showEntityCashFlow = false }
-                        }
-                    }
-            }
-            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showTransactionCenter) {
             PortfolioTransactionCenterView(vm: vm)
@@ -1482,16 +1591,27 @@ struct CompanyDetailView: View {
     private func adaptiveEntityPages(duoContentWidth: CGFloat?) -> some View {
         #if compiler(>=6.4)
         if #available(iOS 27.1, *), duoLayout.isDuoDevice {
-            TabView(selection: $vm.activeTab) {
-                ForEach(EntityHomeTab.allCases, id: \.self) { tab in
-                    Tab(tab.rawValue, systemImage: tab.icon, value: tab) {
-                        duoEntityPage(for: tab, widthLimit: duoContentWidth)
-                            .background(Color.zifrBG.ignoresSafeArea())
-                            .toolbarVisibility(hidesManagedEntityTabBar ? .hidden : .automatic, for: .tabBar)
+            let selection = hidesManagedEntityTabBar ? $vm.activeTab
+                : Binding(get: { vm.activeTab }, set: selectDuoSectionHome)
+            Group {
+                if duoLayout.usesStackedLayout {
+                    // The stacked rail owns navigation and the window backdrop.
+                    duoEntityPage(for: vm.activeTab, widthLimit: duoContentWidth)
+                        .id(vm.activeTab)
+                        .toolbarVisibility(.hidden, for: .tabBar)
+                } else {
+                    TabView(selection: selection) {
+                        ForEach(EntityHomeTab.allCases, id: \.self) { tab in
+                            Tab(tab.rawValue, systemImage: tab.icon, value: tab) {
+                                duoEntityPage(for: tab, widthLimit: duoContentWidth)
+                                    .toolbarVisibility(hidesManagedEntityTabBar ? .hidden : .automatic, for: .tabBar)
+                            }
+                        }
                     }
+                    .tabViewStyle(.tabBarOnly)
                 }
             }
-            .tabViewStyle(.tabBarOnly)
+            .ignoresSafeArea(.container, edges: .bottom)
             .onChange(of: vm.activeTab, initial: true) { _, tab in
                 duoSideGestures.tab = tab
             }
@@ -1525,8 +1645,7 @@ struct CompanyDetailView: View {
             }
 
             if !appState.hasLoadedCompanyContent && appState.isLoading {
-                ProgressView("Loading company details…")
-                    .tint(Color.zifrGold)
+                MiloomLoadingIndicator("Loading company details…")
                     .font(.system(size: 12, weight: .medium))
                     .padding(.vertical, 8)
             }
@@ -1545,7 +1664,7 @@ struct CompanyDetailView: View {
                     }
                 }
         }
-        .safeAreaInset(edge: .bottom, spacing: phoneSection == nil ? nil : 0) {
+        .floatingFooterOnDuo(isDuoDevice, spacing: phoneSection == nil ? nil : 0) {
             if phoneSection == nil && !usesPhoneReportChrome { bottomBarInset }
             else if onboardingState.isTutorialActive {
                 Color.clear.frame(height: 0)
@@ -1566,7 +1685,9 @@ struct CompanyDetailView: View {
             selection: $vm.activeTab, tabs: EntityHomeTab.allCases,
             title: { Text($0.rawValue) }, icon: { $0.icon },
             horizontalInset: 3,
-            glass: .clear, selectionFill: .black.opacity(0.18), revealsTitlesOnHold: true,
+            glass: .clear, selectionFill: .black.opacity(0.18),
+            usesMiloomTabStyle: isDuoDevice, revealsTitlesOnHold: true,
+            onSelect: isDuoDevice ? selectDuoSectionHome : nil,
             onBottomTabCenterChange: { customVaultCenterY = $0 }
         )
         .buttonStyle(.plain)
@@ -1583,21 +1704,41 @@ struct CompanyDetailView: View {
             let frame = DuoEntityPanelFrames.resolve(in: geometry, isSplit: usesInlineEntityPanel,
                                                      isPortrait: usesDuoPortraitLayout,
                                                      widthLimit: widthLimit).page
-            entityPage(selection: .constant(tab))
-                .frame(width: frame.width, height: frame.height)
-                .background {
-                    if vm.activeTab == tab {
-                        DuoSideGestureMarker(
-                            gestures: duoSideGestures,
-                            anchor: .page,
-                            layout: duoGestureLayout,
-                            isActive: duoPortraitSheet == nil && !onboardingState.isTutorialActive,
-                            onSwipe: selectDuoTab
-                        )
-                    }
+            ZStack(alignment: .topLeading) {
+                let sharesBackdrop = tab == vm.activeTab && usesSharedDuoBackdrop
+                let paneCard = tab == .financial && usesDuoSidebarBack ? selectedCard : nil
+                if (sharesBackdrop && !duoLayout.usesStackedLayout) || (paneCard != nil && !usesSharedDuoBackdrop) {
+                    PhoneReportLightLeak().ignoresSafeArea()
                 }
-                .offset(x: frame.minX, y: frame.minY)
+                entityPage(selection: .constant(tab))
+                    .id(duoSectionHomeRevision[tab, default: 0])
+                    .transformEnvironment(\.usesDuoSidebarBack) { if paneCard != nil { $0 = false } }
+                    .opacity(paneCard == nil ? 1 : 0)
+                    .allowsHitTesting(paneCard == nil)
+                    .accessibilityHidden(paneCard != nil)
+                    .frame(width: frame.width, height: frame.height)
+                    .overlay {
+                        if let paneCard {
+                            cardDetail(paneCard, inLandscapePane: true)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .clipped()
+                        }
+                    }
+                    .background {
+                        if vm.activeTab == tab {
+                            DuoSideGestureMarker(
+                                gestures: duoSideGestures,
+                                anchor: .page,
+                                layout: duoGestureLayout,
+                                isActive: duoPortraitSheet == nil && !onboardingState.isTutorialActive,
+                                onSwipe: selectDuoTab
+                            )
+                        }
+                    }
+                    .offset(x: frame.minX, y: frame.minY)
+            }
         }
+        .ignoresSafeArea(.container, edges: duoLayout.extendsContentToBottomEdge ? .bottom : [])
     }
 
     private var duoGestureLayout: DuoSideSwipe.Layout {
@@ -1650,9 +1791,11 @@ struct CompanyDetailView: View {
             compactTopSpacing: false,
             tabSelectorHeaderHeight: duoLayout.isDuoDevice && showsCompanyHeader ? max(0, tutFrameHeader.height - companyHeaderTopInset) : nil,
             tabSelectorBottomInset: duoLayout.isDuoDevice && showsCompanyHeader ? companyHeaderVerticalPadding : nil,
-            vaultPresentation: usesInlineEntityPanel ? .categories : (duoLayout.usesStackedLayout ? .scrolling : .combined),
+            vaultPresentation: usesInlineEntityPanel && !usesLandscapeVault ? .categories : (duoLayout.usesStackedLayout ? .scrolling : .combined),
             vaultCategorySelection: (duoLayout.isDuoDevice || duoLayout.usesPadSplit) ? $duoVaultCategory : nil,
+            vaultLandscapeSelection: usesLandscapeVault ? $duoVaultDocumentID : nil,
             vaultTopContentInset: showsCompanyHeader ? nil : 12,
+            financialReportMonth: duoLayout.usesExpandedDuoDesign ? $duoFinancialMonth : nil,
             phoneReportShare: usesPhoneReportChrome ? AnyView(entityShareControl(isInline: true)) : nil,
             phoneReportNavigation: usesPhoneReportChrome && selection.wrappedValue != .financial ? AnyView(phoneReportBar) : nil
         )
@@ -1768,12 +1911,11 @@ struct CompanyDetailView: View {
     private func bottomControlGlass<S: Shape>(_ shape: S) -> some View {
         if #available(iOS 26.0, *) {
             Color.clear
-                .glassEffect(
+                .miloomControlGlass(
                     .clear
                         .tint(Color.zifrTabBarFill.opacity(0.28))
                         .interactive(),
-                    in: shape
-                )
+                    in: shape)
         } else {
             shape
                 .fill(.ultraThinMaterial)
@@ -1800,7 +1942,7 @@ struct CompanyDetailView: View {
     private var bottomBarSurface: some View {
         alignedBottomBarRow
             .padding(.horizontal, 20)
-            .padding(.bottom, usesInlineEntityPanel ? 0 : 12)
+            .padding(.bottom, duoLayout.raisedControlBottomInset ?? (usesInlineEntityPanel ? 0 : 12))
     }
 
     @ViewBuilder
@@ -2008,7 +2150,7 @@ struct CompanyDetailView: View {
                         if vm.activeTab == .financial && !usesInlineEntityPanel && !duoLayout.usesStackedLayout {
                             transactionHeaderButton
                         }
-                        headerActionMenu
+                        if !duoLayout.usesStackedLayout { headerActionMenu }
                     }
                 }
 
@@ -2089,42 +2231,87 @@ struct CompanyDetailView: View {
         reportMenuItems
     }
 
+    private var showsDuoToolbarReports: Bool {
+        duoLayout.usesNativeSideToolbarGroups && !duoLayout.usesExpandedLandscape
+    }
+
+    @ViewBuilder
+    private var duoToolbarReportItems: some View {
+        if duoLayout.usesClosedStyleLayout || duoLayout.usesPhoneAndPadGlassNavigation {
+            Button(action: openAllTransactions) {
+                Label("All transactions", systemImage: "list.bullet.rectangle.portrait")
+            }
+        }
+        reportMenuItems
+    }
+
+    private func duoToolbarActionOverflow(includesPrimaryActions: Bool = true) -> some View {
+        Menu {
+            if duoLayout.usesStackedLayout && showsDuoSidebarBack {
+                duoSidebarBack(inMenu: true)
+            }
+            if includesPrimaryActions {
+                switch vm.activeTab {
+                case .financial:
+                    Menu {
+                        financialAddChoices
+                    } label: {
+                        Label("Add financial item", systemImage: "plus")
+                    }
+                    .disabled(!canAddInActiveTab)
+                case .subscriptions:
+                    Button(action: addService) {
+                        Label("Add service", systemImage: "plus")
+                    }
+                    .disabled(!canAddInActiveTab)
+                case .documents:
+                    Button(action: addDocument) {
+                        Label("Add document", systemImage: "plus")
+                    }
+                    .disabled(!canAddInActiveTab)
+                }
+                sharingMenuItems
+            }
+            if duoLayout.usesStackedLayout {
+                if vm.activeTab != .documents {
+                    Menu("Reports", systemImage: "receipt") {
+                        reportMenuItems
+                    }
+                }
+                Menu("Jump to Entity", systemImage: "circle.grid.3x3.fill") {
+                    MiloomEntityMenuItems(vm: vm, selectedCompanyID: company.id, isPhoneCommandCenter: false,
+                                          onOpenAdmin: nil, onShowAllEntities: showAllEntities)
+                }
+            } else if showsDuoToolbarReports {
+                Section("Entity reports") {
+                    duoToolbarReportItems
+                }
+            }
+        } label: {
+            DuoEntityToolbarLabel(title: "More actions", icon: "ellipsis")
+        }
+        .accessibilityLabel("More actions")
+        .accessibilityIdentifier("duo.toolbar.overflow")
+    }
+
     private var duoToolbarReportsMenu: some View {
         Menu {
-            if duoLayout.usesClosedStyleLayout || duoLayout.usesPhoneAndPadGlassNavigation {
-                Button(action: openAllTransactions) {
-                    Label("All transactions", systemImage: "list.bullet.rectangle.portrait")
-                }
-            } else if duoLayout.usesStackedPortraitLayout {
-                stackedCashFlowReportButton
-            }
-            reportMenuItems
+            duoToolbarReportItems
         } label: {
             DuoEntityToolbarLabel(title: "Entity reports", icon: "receipt")
         }
         .accessibilityLabel("Entity reports")
-        .accessibilityHint(duoLayout.usesClosedStyleLayout || duoLayout.usesStackedPortraitLayout
+        .accessibilityHint(duoLayout.usesClosedStyleLayout
                            ? "Choose a report or view transactions" : "Choose a report")
     }
 
     private var headerActionMenu: some View {
         Menu {
             if !isDuoDevice { sharingMenuItems }
-            if duoLayout.usesStackedLayout {
-                stackedCashFlowReportButton
-            }
             reportMenuItems
         } label: { headerReportIcon }
         .accessibilityLabel(isDuoDevice ? "Entity reports" : "Entity actions")
         .accessibilityHint(!isDuoDevice && canManageSharing ? "Sharing scopes and reports" : "Entity reports")
-    }
-
-    private var stackedCashFlowReportButton: some View {
-        Button {
-            showEntityCashFlow = true
-        } label: {
-            Label("Cash Flow & Transactions", systemImage: "list.bullet.rectangle.portrait")
-        }
     }
 
     private var reportMenuItems: some View {
@@ -2132,12 +2319,14 @@ struct CompanyDetailView: View {
             Button {
                 presentReport(.financial)
             } label: {
-                Label("Financial Report", systemImage: "dollarsign.circle")
+                Label(duoLayout.usesExpandedDuoDesign ? DuoEntityReport.financial.title : "Financial Report",
+                    systemImage: "dollarsign.circle")
             }
             Button {
                 presentReport(.subscriptions)
             } label: {
-                Label("Subscription Report", systemImage: "arrow.triangle.2.circlepath")
+                Label(duoLayout.usesExpandedDuoDesign ? DuoEntityReport.subscriptions.title : "Subscription Report",
+                    systemImage: "arrow.triangle.2.circlepath")
             }
         }
     }
@@ -2154,14 +2343,86 @@ struct CompanyDetailView: View {
     @ViewBuilder
     private var sharingMenuItems: some View {
         if canManageSharing {
-            Section("Share Access") {
-                ForEach(EntitySharingScope.allCases) { scope in
-                    Button {
-                        sharingScope = scope
-                    } label: {
-                        Label(scope.title, systemImage: scope.icon)
+            if isDuoDevice {
+                duoSharingMenuItems
+            } else {
+                Section("Share Access") {
+                    ForEach(EntitySharingScope.allCases) { scope in
+                        shareScopeButton(scope)
                     }
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var duoSharingMenuItems: some View {
+        switch vm.activeTab {
+        case .financial:
+            Section("Share Financials") {
+                shareScopeButton(.financials)
+                shareScopeButton(.institutions)
+                shareRecordMenu("Institution", icon: "building.columns", kind: .institution,
+                                records: allInstitutions.filter { $0.companyId == company.id && $0.userId == company.userId },
+                                name: \.name)
+                shareRecordMenu("Card", icon: "creditcard", kind: .card,
+                                records: allCards.filter { $0.companyId == company.id && $0.userId == company.userId },
+                                name: \.name)
+                shareRecordMenu("Loan", icon: "banknote", kind: .loan,
+                                records: allLoans.filter { $0.companyId == company.id && $0.userId == company.userId },
+                                name: \.name)
+            }
+        case .subscriptions:
+            Section("Share Services") {
+                shareScopeButton(.services)
+                shareRecordMenu("Service", icon: "square.3.layers.3d", kind: .subscription,
+                                records: allSubscriptions.filter { $0.companyId == company.id && $0.userId == company.userId },
+                                name: \.name)
+            }
+        case .documents:
+            Section("Share Vault") {
+                shareScopeButton(.documents)
+                shareRecordMenu("Document", icon: "doc.text", kind: .document, records: allDocuments.filter {
+                    $0.companyId == company.id && $0.userId == company.userId && $0.visibility != "owner_private"
+                }, name: \.name)
+            }
+        }
+        Section {
+            shareScopeButton(.company)
+        }
+    }
+
+    private func shareScopeButton(_ scope: EntitySharingScope) -> some View {
+        Button {
+            shareTarget = ShareTarget(
+                resourceId: company.id, resourceType: scope.rawValue,
+                title: scope == .company ? company.name : scope.title
+            )
+        } label: {
+            Label(scope.title, systemImage: scope.icon)
+        }
+    }
+
+    @ViewBuilder
+    private func shareRecordMenu<Record: Identifiable>(
+        _ title: String, icon: String, kind: ResourceKind,
+        records: [Record], name: KeyPath<Record, String>
+    ) -> some View where Record.ID == UUID {
+        if !records.isEmpty {
+            let targets = records.map { record in
+                let recordName = record[keyPath: name].trimmingCharacters(in: .whitespacesAndNewlines)
+                return ShareTarget(
+                    resourceId: record.id, resourceType: kind.rawValue,
+                    title: recordName.isEmpty ? title : recordName
+                )
+            }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+
+            Menu {
+                ForEach(targets) { target in
+                    Button(target.title) { shareTarget = target }
+                }
+            } label: {
+                Label(title, systemImage: icon)
             }
         }
     }

@@ -20,7 +20,7 @@ struct EditLoanSheet: View {
     @State private var showPhoneTerms = false
     @State private var showPhoneBreakdown = false
     @State private var borrowerText = ""
-    private var usesPhoneEditor: Bool { layout.isStandardIPhone }
+    private var usesPhoneEditor: Bool { layout.usesV3Appearance }
 
     private var isViewer: Bool {
         !AppViewModel.resourceAllowsEdit(

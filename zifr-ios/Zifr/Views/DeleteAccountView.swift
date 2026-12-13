@@ -2,6 +2,7 @@ import SwiftUI
 
 struct DeleteAccountView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.duoAdminDetailClose) private var duoAdminDetailClose
     @Environment(AuthViewModel.self) private var authVM
     
     @State private var confirmationText: String = ""
@@ -10,14 +11,14 @@ struct DeleteAccountView: View {
     
     var body: some View {
         ZStack(alignment: .top) {
-            Color(hex: "#141414").ignoresSafeArea()
+            if duoAdminDetailClose == nil { Color(hex: "#141414").ignoresSafeArea() }
             
             VStack(spacing: 24) {
                 // Header
                 HStack {
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        dismiss()
+                        duoAdminDetailClose?() ?? dismiss()
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 20, weight: .semibold))
@@ -122,8 +123,7 @@ struct DeleteAccountView: View {
                         } label: {
                             HStack {
                                 if isDeleting {
-                                    ProgressView()
-                                        .tint(.white)
+                                    MiloomLoadingIndicator()
                                 } else {
                                     Text("Permanently Delete Account")
                                         .font(.system(size: 16, weight: .bold))

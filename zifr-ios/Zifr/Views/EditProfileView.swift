@@ -4,6 +4,7 @@ import Supabase
 
 struct EditProfileView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.duoAdminDetailClose) private var duoAdminDetailClose
     @Environment(AuthViewModel.self) private var authVM
     
     @Environment(MiloomDuoLayoutState.self) private var duoLayout
@@ -22,7 +23,7 @@ struct EditProfileView: View {
 
     var body: some View {
         Group {
-            if duoLayout.isStandardIPhone { phoneEditor }
+            if duoLayout.usesV3Appearance { phoneEditor }
             else { legacyEditor }
         }
         .presentationDetents([.large])
@@ -45,14 +46,14 @@ struct EditProfileView: View {
 
     private var phoneEditor: some View {
         ZStack {
-            PhoneReportLightLeak().ignoresSafeArea()
+            if duoAdminDetailClose == nil { PhoneReportLightLeak().ignoresSafeArea() }
             VStack(spacing: 0) {
                 HStack {
                     Text("EDIT PROFILE")
                         .font(.callout.weight(.semibold))
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Button("Done") { dismiss() }
+                    Button("Done") { duoAdminDetailClose?() ?? dismiss() }
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 17)
                         .frame(minHeight: 44)
@@ -79,7 +80,7 @@ struct EditProfileView: View {
                                     }
                                     Spacer(minLength: 4)
                                     if isLoading {
-                                        ProgressView().tint(.white)
+                                        MiloomLoadingIndicator()
                                     } else {
                                         Image(systemName: "pencil").foregroundStyle(PhoneBentoStyle.secondaryInk)
                                     }
@@ -113,7 +114,7 @@ struct EditProfileView: View {
                                     Task { await saveEmail() }
                                 } label: {
                                     HStack(spacing: PhoneBentoSpacing.item) {
-                                        if isLoading { ProgressView().tint(.white) }
+                                        if isLoading { MiloomLoadingIndicator() }
                                         Text(isLoading ? "Saving…" : "Save Changes")
                                             .font(PhoneBentoStyle.rowTitle)
                                     }
@@ -195,8 +196,7 @@ struct EditProfileView: View {
                                     .padding(.bottom, 18)
 
                                     if isLoading {
-                                        ProgressView()
-                                            .tint(.white)
+                                        MiloomLoadingIndicator()
                                             .padding(12)
                                             .background(Color.black.opacity(0.45))
                                             .clipShape(Circle())
@@ -228,8 +228,7 @@ struct EditProfileView: View {
                                 } label: {
                                     HStack(spacing: 8) {
                                         if isLoading {
-                                            ProgressView()
-                                                .tint(Color(hex: "#171914"))
+                                            MiloomLoadingIndicator()
                                         }
                                         Text(isLoading ? "Saving…" : "Save Changes")
                                             .font(.system(size: 14, weight: .bold))
@@ -266,7 +265,7 @@ struct EditProfileView: View {
                         .foregroundStyle(Color.miloomGold)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                    Button("Done") { duoAdminDetailClose?() ?? dismiss() }
                         .fontWeight(.semibold)
                         .foregroundStyle(.white)
                         .disabled(isLoading)
@@ -295,7 +294,7 @@ struct EditProfileView: View {
                 default:
                     ZStack {
                         Color.zifrTabBarFill.opacity(0.70)
-                        ProgressView().tint(Color.miloomGold)
+                        MiloomLoadingIndicator()
                     }
                 }
             }
@@ -306,13 +305,13 @@ struct EditProfileView: View {
 
     private var profilePhotoPlaceholder: some View {
         ZStack {
-            if duoLayout.isStandardIPhone { Color.white.opacity(0.14) }
+            if duoLayout.usesV3Appearance { Color.white.opacity(0.14) }
             else { Color.zifrTabBarFill.opacity(0.70) }
             Image(systemName: "person.crop.circle.fill")
                 .resizable()
                 .scaledToFit()
-                .frame(width: duoLayout.isStandardIPhone ? 33 : 82, height: duoLayout.isStandardIPhone ? 33 : 82)
-                .foregroundStyle(.white.opacity(duoLayout.isStandardIPhone ? 0.83 : 0.18))
+                .frame(width: duoLayout.usesV3Appearance ? 33 : 82, height: duoLayout.usesV3Appearance ? 33 : 82)
+                .foregroundStyle(.white.opacity(duoLayout.usesV3Appearance ? 0.83 : 0.18))
         }
     }
     private func saveEmail() async {
@@ -323,7 +322,7 @@ struct EditProfileView: View {
             try await authVM.updateEmail(newEmail)
             userEmail = newEmail
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            dismiss()
+            duoAdminDetailClose?() ?? dismiss()
         } catch {
             errorMessage = error.localizedDescription
             UINotificationFeedbackGenerator().notificationOccurred(.error)

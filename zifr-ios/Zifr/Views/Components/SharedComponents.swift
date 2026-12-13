@@ -45,6 +45,7 @@ enum PhoneBentoStyle {
 
 /// Standard iPhone v3 spacing in points. Use the same relationships in mockups.
 enum PhoneBentoSpacing {
+    static let smallTileMinHeight: CGFloat = 60
     static let label: CGFloat = 4
     static let item: CGFloat = 8
     static let tileInset: CGFloat = 12
@@ -72,6 +73,47 @@ private struct PhoneSectionHeading: ViewModifier {
     }
 }
 
+struct DuoSidebarBackAction: Equatable {
+    let source: Namespace.ID
+    let label: LocalizedStringKey
+    let perform: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.source == rhs.source && lhs.label == rhs.label
+    }
+}
+
+struct DuoSidebarBackPreference: PreferenceKey {
+    static let defaultValue: DuoSidebarBackAction? = nil
+    static func reduce(value: inout DuoSidebarBackAction?, nextValue: () -> DuoSidebarBackAction?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var usesDuoSidebarBack = false
+}
+
+/// The screen supplies its existing back action, and the Duo rail supplies the button.
+struct DuoBackSlot<Label: View>: View {
+    let title: LocalizedStringKey
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+    @Environment(\.usesDuoSidebarBack) private var usesSidebar
+    @Namespace private var source
+
+    var body: some View {
+        if usesSidebar {
+            Color.clear.frame(width: 44, height: 1)
+                .accessibilityHidden(true)
+                .preference(key: DuoSidebarBackPreference.self,
+                            value: DuoSidebarBackAction(source: source, label: title, perform: action))
+        } else {
+            label()
+        }
+    }
+}
+
 struct PhoneDetailHeader<Title: View, Subtitle: View>: View {
     let backLabel: LocalizedStringKey
     let editLabel: LocalizedStringKey
@@ -79,17 +121,24 @@ struct PhoneDetailHeader<Title: View, Subtitle: View>: View {
     let onEdit: (() -> Void)?
     let logoWebsite: String?
     let logoInitial: String
+    var showsBackButton = true
     @ViewBuilder let title: () -> Title
     @ViewBuilder let subtitle: () -> Subtitle
 
     var body: some View {
         VStack(spacing: PhoneBentoSpacing.label) {
             HStack(spacing: 2) {
-                Button(action: onBack) {
-                    Image(systemName: "arrow.backward").foregroundStyle(.secondary)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                if showsBackButton {
+                    DuoBackSlot(title: backLabel, action: onBack) {
+                        Button(action: onBack) {
+                            Image(systemName: "arrow.backward").foregroundStyle(.secondary)
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).accessibilityLabel(backLabel)
+                    }
+                } else {
+                    Color.clear.frame(width: 44, height: 1).accessibilityHidden(true)
                 }
-                .buttonStyle(.plain).accessibilityLabel(backLabel)
 
                 HStack(spacing: PhoneBentoSpacing.item) {
                     if let logoWebsite {
@@ -122,6 +171,18 @@ struct PhoneDetailHeader<Title: View, Subtitle: View>: View {
 
 extension EnvironmentValues {
     @Entry var phoneMetricFill: Color = PhoneBentoStyle.tile
+}
+
+extension EnvironmentValues {
+    @Entry var usesSharedEntityBackdrop = false
+}
+
+struct EntityReportBackdrop: View {
+    @Environment(\.usesSharedEntityBackdrop) private var usesSharedBackdrop
+
+    var body: some View {
+        if !usesSharedBackdrop { PhoneReportLightLeak().ignoresSafeArea() }
+    }
 }
 
 struct PhoneReportLightLeak: View {
@@ -300,8 +361,11 @@ struct PhoneReportSectionGlass: View {
 
 /// The heading, controls, and glass surface shared by the two iPhone review sheets.
 struct PhoneReviewSheet<Actions: View, Content: View>: View {
+    @Environment(\.duoAdminDetailClose) private var duoAdminDetailClose
+
     let title: LocalizedStringKey
     let subtitle: String?
+    var isEmbedded = false
     @ViewBuilder let actions: () -> Actions
     @ViewBuilder let content: () -> Content
 
@@ -314,6 +378,17 @@ struct PhoneReviewSheet<Actions: View, Content: View>: View {
     }
 
     var body: some View {
+        if isEmbedded {
+            reviewScrollView
+        } else {
+            reviewScrollView
+                .background { if duoAdminDetailClose == nil { PhoneReportLightLeak().ignoresSafeArea() } }
+                .toolbar(.hidden, for: .navigationBar)
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    private var reviewScrollView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
                 ViewThatFits(in: .horizontal) {
@@ -330,14 +405,12 @@ struct PhoneReviewSheet<Actions: View, Content: View>: View {
                 content()
             }
             .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
-            .padding(.vertical, PhoneBentoSpacing.section)
+            .padding(.top, PhoneBentoSpacing.section)
+            .padding(.bottom, isEmbedded ? 104 : PhoneBentoSpacing.section)
         }
         .foregroundStyle(.white)
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
-        .background { PhoneReportLightLeak().ignoresSafeArea() }
-        .toolbar(.hidden, for: .navigationBar)
-        .presentationDragIndicator(.visible)
     }
 }
 
@@ -381,6 +454,7 @@ struct PhoneReviewField<Content: View>: View {
 struct PhoneReviewButtonStyle: ButtonStyle {
     var primary = false
     var compact = false
+    var backgroundFill: Color? = nil
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
@@ -390,7 +464,7 @@ struct PhoneReviewButtonStyle: ButtonStyle {
             .foregroundStyle(.white)
             .padding(.horizontal, 14).padding(.vertical, 8)
             .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? 34 : 40)
-            .background(primary ? PhoneBentoStyle.activeReportTile : Color.white.opacity(0.10), in: shape)
+            .background(backgroundFill ?? (primary ? PhoneBentoStyle.activeReportTile : Color.white.opacity(0.10)), in: shape)
             .overlay { if primary { shape.strokeBorder(PhoneBentoStyle.selectedReportOutline, lineWidth: 1) } }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
@@ -461,7 +535,11 @@ struct PhoneReportHeader: View {
     let title: LocalizedStringKey
     let companyName: String
     let share: AnyView?
+    @Environment(MiloomDuoLayoutState.self) private var layout
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .callout) private var titleSize: CGFloat = 16
+
+    private var companyIsInline: Bool { layout.usesExpandedDuoDesign && !dynamicTypeSize.isAccessibilitySize }
 
     var body: some View {
         HStack(spacing: PhoneBentoSpacing.item) {
@@ -469,20 +547,39 @@ struct PhoneReportHeader: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(Date.now.formatted(date: .abbreviated, time: .omitted))
                         .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
-                    Text(title)
-                        .font(.system(size: titleSize, weight: .semibold))
-                        .textCase(.uppercase)
-                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("report.header.date")
+                    if companyIsInline {
+                        HStack(alignment: .firstTextBaseline, spacing: PhoneBentoSpacing.tileInset) {
+                            pageTitle.fixedSize(horizontal: true, vertical: false)
+                            entityName.font(.subheadline.weight(.semibold)).lineLimit(1)
+                        }
+                    } else {
+                        pageTitle
+                    }
                 }
-                if share != nil {
-                    Text(companyName)
-                        .font(.headline).foregroundStyle(Color.zifrGold).textCase(.uppercase)
+                if !companyIsInline && (share != nil || layout.isDuoDevice) {
+                    entityName.font(.headline)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let share { share }
         }
         .padding(.horizontal, PhoneBentoSpacing.panelInset)
+    }
+
+    private var pageTitle: some View {
+        Text(title)
+            .font(.system(size: titleSize, weight: .semibold))
+            .textCase(.uppercase)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("report.header.title")
+    }
+
+    private var entityName: some View {
+        Text(companyName)
+            .foregroundStyle(Color.zifrGold)
+            .textCase(.uppercase)
+            .accessibilityIdentifier("report.header.company")
     }
 }
 
@@ -1315,6 +1412,7 @@ struct ZifrAutocompleteField: View {
     var keyboardType: UIKeyboardType = .default
     var textContentType: UITextContentType? = nil
     var suggestions: [String] = []
+    var usesV3Appearance = false
     
     @FocusState private var isFocused: Bool
     
@@ -1337,28 +1435,38 @@ struct ZifrAutocompleteField: View {
             }
     }
     
+    private var entryField: some View {
+        TextField(placeholder, text: $text)
+            .keyboardType(keyboardType)
+            .textContentType(textContentType)
+            .textInputAutocapitalization(keyboardType == .URL || keyboardType == .emailAddress ? .never : .sentences)
+            .autocorrectionDisabled()
+            .focused($isFocused)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if !label.isEmpty {
-                Text(label)
-                    .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(Color.white.opacity(0.45))
-                    .textCase(.uppercase)
+            if usesV3Appearance {
+                PhoneReviewField(label.isEmpty ? nil : LocalizedStringKey(label)) {
+                    entryField.accessibilityLabel(Text(label))
+                }
+            } else {
+                if !label.isEmpty {
+                    Text(label)
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(Color.white.opacity(0.45))
+                        .textCase(.uppercase)
+                }
+
+                entryField
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .frame(height: 44)
+                    .background(Color(hex: "#2C2C2E"))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.06), lineWidth: 1))
             }
-            
-            TextField(placeholder, text: $text)
-                .keyboardType(keyboardType)
-                .textContentType(textContentType)
-                .textInputAutocapitalization(keyboardType == .URL || keyboardType == .emailAddress ? .never : .sentences)
-                .autocorrectionDisabled()
-                .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .frame(height: 44)
-                .background(Color(hex: "#2C2C2E"))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.06), lineWidth: 1))
-                .focused($isFocused)
             
             if isFocused && !filteredSuggestions.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
@@ -1375,7 +1483,7 @@ struct ZifrAutocompleteField: View {
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 12)
-                            .background(Color(hex: "#1a1a1a"))
+                            .background(usesV3Appearance ? PhoneBentoStyle.panel : Color(hex: "#1a1a1a"))
                         }
                         .buttonStyle(.plain)
                         

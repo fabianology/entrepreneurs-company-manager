@@ -21,6 +21,7 @@ struct FinancialReceiptView: View {
     var isEmbedded = false
     var usesHolographicStyle = false
     var usesGlassSummaryStyle = false
+    var detailsOnly = false
     var cashFlowViewModel: AppViewModel?
     @State private var showsAccountDetails = false
     
@@ -58,7 +59,8 @@ struct FinancialReceiptView: View {
 
     @ViewBuilder
     var body: some View {
-        if isEmbedded {
+        if detailsOnly { accountDetailsDisclosure }
+        else if isEmbedded {
             if usesGlassSummaryStyle { glassScroll }
             else if usesHolographicStyle { holographicScroll }
             else { receiptScroll }
@@ -87,16 +89,20 @@ struct FinancialReceiptView: View {
                     embeddedSection: .cashFlow, usesGlassSummaryStyle: true)
             }
 
-            DuoGlassReportDisclosure(title: "Account details") {
-                VStack(alignment: .leading, spacing: 16) {
-                    accountDetails
-                    LabeledContent("Total debt", value: DuoGlassReportStyle.amount(totalDebt))
+            accountDetailsDisclosure
+        }
+    }
+
+    private var accountDetailsDisclosure: some View {
+        DuoGlassReportDisclosure(title: "Account details") {
+            VStack(alignment: .leading, spacing: 16) {
+                accountDetails
+                LabeledContent("Total debt", value: DuoGlassReportStyle.amount(totalDebt))
+                    .font(.subheadline)
+                if credit.limit > 0 {
+                    let ratio = min(1, totalDebt / credit.limit)
+                    LabeledContent("Debt-to-credit ratio", value: ratio.formatted(.percent.precision(.fractionLength(0))))
                         .font(.subheadline)
-                    if credit.limit > 0 {
-                        let ratio = min(1, totalDebt / credit.limit)
-                        LabeledContent("Debt-to-credit ratio", value: ratio.formatted(.percent.precision(.fractionLength(0))))
-                            .font(.subheadline)
-                    }
                 }
             }
         }

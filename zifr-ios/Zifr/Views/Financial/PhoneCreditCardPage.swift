@@ -144,9 +144,11 @@ struct PhoneFinancialCardPage: View {
     let paidFrom: String
     let cardInFlight: Bool
     let onEdit: (() -> Void)?
+    var isInLandscapePane = false
     let dismiss: () -> Void
 
     @Environment(AppState.self) private var appState
+    @Environment(MiloomDuoLayoutState.self) private var duoLayout
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var period = CardSpendingPeriod.week
     @State private var selectedCurrency: String?
@@ -226,9 +228,12 @@ struct PhoneFinancialCardPage: View {
             .padding(.top, PhoneBentoSpacing.item)
             .padding(.bottom, 104)
         }
+        .ignoresSafeArea(.container, edges: isInLandscapePane && duoLayout.extendsContentToBottomEdge ? .bottom : [])
         .frame(maxWidth: .infinity)
         .scrollIndicators(.hidden)
-        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .background {
+            if !isInLandscapePane { PhoneReportLightLeak().ignoresSafeArea() }
+        }
         .foregroundStyle(.white)
     }
 
@@ -238,7 +243,7 @@ struct PhoneFinancialCardPage: View {
         return PhoneDetailHeader(backLabel: "Close card detail", editLabel: "Edit card details",
                                  onBack: dismiss, onEdit: onEdit,
                                  logoWebsite: name.isEmpty ? nil : institution?.loginUrl ?? "",
-                                 logoInitial: String(name.prefix(1))) {
+                                 logoInitial: String(name.prefix(1)), showsBackButton: !isInLandscapePane) {
             if name.isEmpty { cardTitle } else { Text(name) }
         } subtitle: {
             if !name.isEmpty { cardTitle }
@@ -472,6 +477,7 @@ struct PhoneStackCardTransition<Content: View>: View {
     let canAccessCredentials: Bool
     let showsNumberOnFace: Bool
     let stackOrigin: WalletCardOrigin?
+    var closeRequest = 0
     let dismiss: () -> Void
     @ViewBuilder let content: (Bool, @escaping () -> Void) -> Content
 
@@ -504,11 +510,12 @@ struct PhoneStackCardTransition<Content: View>: View {
             .allowsHitTesting(!cardInFlight)
             .accessibilityHidden(cardInFlight)
             .accessibilityAction(.escape, closeCard)
+            .onChange(of: closeRequest) { closeCard() }
     }
 
     private func closeCard() {
         guard stackOrigin != nil, !reduceMotion else { return dismiss() }
-        guard cardPhase != .returning else { return }
+        guard cardPhase == .detail else { return }
         cardPhase = .returning
     }
 

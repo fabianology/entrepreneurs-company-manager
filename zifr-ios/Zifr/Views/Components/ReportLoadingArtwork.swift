@@ -96,6 +96,25 @@ private struct ReportLoadingReel: View {
 #if canImport(UIKit)
 import UIKit
 
+@MainActor
+private func installLoadingArtwork(in control: UIRefreshControl, moving: Bool) -> UIView {
+    let graphic = UIHostingConfiguration {
+        ReportLoadingArtwork(width: 56, active: moving)
+    }.margins(.all, 0).makeContentView()
+    graphic.backgroundColor = .clear
+    graphic.isUserInteractionEnabled = false
+    graphic.accessibilityElementsHidden = true
+    graphic.translatesAutoresizingMaskIntoConstraints = false
+    control.addSubview(graphic)
+    NSLayoutConstraint.activate([
+        graphic.centerXAnchor.constraint(equalTo: control.centerXAnchor),
+        graphic.centerYAnchor.constraint(equalTo: control.centerYAnchor),
+        graphic.widthAnchor.constraint(equalToConstant: 56),
+        graphic.heightAnchor.constraint(equalToConstant: 36)
+    ])
+    return graphic
+}
+
 /// Keeps the native pull threshold, haptic and release behavior, with the same loading
 /// artwork that appears during the initial fetch.
 struct CashFlowPullToRefresh: UIViewRepresentable {
@@ -189,20 +208,7 @@ struct CashFlowPullToRefresh: UIViewRepresentable {
 
         private func showArtwork(moving: Bool) {
             artwork?.removeFromSuperview()
-            let graphic = UIHostingConfiguration {
-                ReportLoadingArtwork(width: 56, active: moving)
-            }.margins(.all, 0).makeContentView()
-            graphic.backgroundColor = .clear
-            graphic.isUserInteractionEnabled = false
-            graphic.translatesAutoresizingMaskIntoConstraints = false
-            control.addSubview(graphic)
-            NSLayoutConstraint.activate([
-                graphic.centerXAnchor.constraint(equalTo: control.centerXAnchor),
-                graphic.centerYAnchor.constraint(equalTo: control.centerYAnchor),
-                graphic.widthAnchor.constraint(equalToConstant: 56),
-                graphic.heightAnchor.constraint(equalToConstant: 36)
-            ])
-            artwork = graphic
+            artwork = installLoadingArtwork(in: control, moving: moving)
         }
 
         @objc private func refresh() {
@@ -218,3 +224,126 @@ struct CashFlowPullToRefresh: UIViewRepresentable {
     }
 }
 #endif
+
+/// Uses the report reel at status-message size or inside a button without changing its hit target.
+struct MiloomLoadingIndicator: View {
+    private let title: LocalizedStringKey?
+
+    init(_ title: LocalizedStringKey? = nil) { self.title = title }
+
+    var body: some View {
+        if let title {
+            VStack(spacing: 6) {
+                ReportLoadingArtwork()
+                Text(title)
+            }
+            .accessibilityElement(children: .combine)
+        } else {
+            ReportLoadingArtwork(width: 36)
+                .accessibilityRepresentation { Text("Loading") }
+        }
+    }
+}
+
+extension View {
+    func miloomRefreshable(action: @escaping @Sendable () async -> Void) -> some View {
+        modifier(MiloomRefreshModifier(action: action))
+    }
+}
+
+private struct MiloomRefreshModifier: ViewModifier {
+    let action: @Sendable () async -> Void
+    @State private var refreshing = false
+
+    func body(content: Content) -> some View {
+        content
+            .refreshable {
+                refreshing = true
+                defer { refreshing = false }
+                await action()
+            }
+            .background { NativeRefreshArtwork(moving: refreshing).allowsHitTesting(false) }
+    }
+}
+
+/// Decorate the existing refresh control. SwiftUI still owns the gesture, action and completion.
+private struct NativeRefreshArtwork: UIViewRepresentable {
+    let moving: Bool
+
+    func makeUIView(context: Context) -> Marker { Marker() }
+    func updateUIView(_ marker: Marker, context: Context) {
+        marker.moving = moving
+        marker.scheduleUpdate()
+    }
+
+    static func dismantleUIView(_ marker: Marker, coordinator: ()) { marker.detach() }
+
+    final class Marker: UIView {
+        var moving = false
+        private weak var control: UIRefreshControl?
+        private var previousTint: UIColor?
+        private var artwork: UIView?
+        private var animated: Bool?
+        private var scheduled = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { detach() } else { scheduleUpdate() }
+        }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            scheduleUpdate()
+        }
+
+        func scheduleUpdate() {
+            guard window != nil, !scheduled else { return }
+            scheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                scheduled = false
+                updateArtwork()
+            }
+        }
+
+        private func updateArtwork() {
+            guard let window, !bounds.isEmpty else { return }
+            if control?.window !== window || control == nil {
+                // A SwiftUI background is a sibling of the list or scroll view. Look
+                // in its nearest container and match its viewport to avoid adjacent panes.
+                let center = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: window)
+                func find(in view: UIView) -> UIRefreshControl? {
+                    guard !view.isHidden, view.alpha > 0,
+                          view.bounds.contains(view.convert(center, from: window)) else { return nil }
+                    if let scroll = view as? UIScrollView, let refresh = scroll.refreshControl { return refresh }
+                    for child in view.subviews.reversed() {
+                        if let refresh = find(in: child) { return refresh }
+                    }
+                    return nil
+                }
+                var ancestor = superview
+                while let container = ancestor, container !== window {
+                    if let found = find(in: container) {
+                        detach()
+                        control = found
+                        previousTint = found.tintColor
+                        break
+                    }
+                    ancestor = container.superview
+                }
+            }
+            guard let control, animated != moving else { return }
+            artwork?.removeFromSuperview()
+            control.tintColor = .clear
+            artwork = installLoadingArtwork(in: control, moving: moving)
+            animated = moving
+        }
+
+        func detach() {
+            control?.tintColor = previousTint
+            artwork?.removeFromSuperview()
+            artwork = nil
+            control = nil
+            animated = nil
+        }
+    }
+}

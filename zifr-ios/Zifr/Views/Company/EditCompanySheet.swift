@@ -119,13 +119,13 @@ struct NewEntitySheet: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                if layout.isStandardIPhone { PhoneReportLightLeak().ignoresSafeArea().contentShape(Rectangle()).onTapGesture { isNameFocused = false } }
+                if layout.usesV3Appearance { PhoneReportLightLeak().ignoresSafeArea().contentShape(Rectangle()).onTapGesture { isNameFocused = false } }
                 else { newEntityBackground }
 
                 VStack(spacing: 0) {
-                    if company == nil || !layout.isStandardIPhone {
+                    if company == nil || !layout.usesV3Appearance {
                         Group {
-                            if layout.isStandardIPhone { phoneProgress }
+                            if layout.usesV3Appearance { phoneProgress }
                             else { flowProgress }
                         }
                         .padding(.horizontal, 20)
@@ -137,7 +137,7 @@ struct NewEntitySheet: View {
                         Group {
                             switch step {
                             case .identity:
-                                if layout.isStandardIPhone { phoneIdentityStep }
+                                if layout.usesV3Appearance { phoneIdentityStep }
                                 else { identityStep }
                             case .connect:
                                 connectStep
@@ -150,17 +150,17 @@ struct NewEntitySheet: View {
                             removal: .opacity.combined(with: .move(edge: .leading))
                         ))
                         .padding(.horizontal, 20)
-                        .padding(.top, layout.isStandardIPhone && company != nil ? PhoneBentoSpacing.panelInset : 0)
+                        .padding(.top, layout.usesV3Appearance && company != nil ? PhoneBentoSpacing.panelInset : 0)
                         .padding(.bottom, 28)
                     }
-                    .scrollIndicators(layout.isStandardIPhone ? .hidden : .automatic)
+                    .scrollIndicators(layout.usesV3Appearance ? .hidden : .automatic)
                     .scrollDismissesKeyboard(.interactively)
                 }
             }
             .navigationTitle(company == nil ? "New Entity" : "Edit Entity")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if layout.isStandardIPhone {
+                if layout.usesV3Appearance {
                     ToolbarItem(placement: .principal) {
                         Text(company == nil ? "NEW ENTITY" : "EDIT ENTITY")
                             .font(.callout.weight(.semibold))
@@ -201,7 +201,7 @@ struct NewEntitySheet: View {
                             saveIdentity(destination: .finish)
                         }
                         .fontWeight(.semibold)
-                        .tint(canSaveIdentity ? (layout.isStandardIPhone ? PhoneBentoStyle.activeReportTile : .green) : nil)
+                        .tint(canSaveIdentity ? (layout.usesV3Appearance ? PhoneBentoStyle.activeReportTile : .green) : nil)
                         .disabled(!canSaveIdentity)
                     }
                 }
@@ -312,7 +312,7 @@ struct NewEntitySheet: View {
                     Image(systemName: "camera.fill")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(Color(hex: "#121212"))
-                        .frame(width: layout.isStandardIPhone ? 21 : 28, height: layout.isStandardIPhone ? 21 : 28)
+                        .frame(width: layout.usesV3Appearance ? 21 : 28, height: layout.usesV3Appearance ? 21 : 28)
                         .background(Color.miloomGold, in: Circle())
                         .overlay(Circle().stroke(Color.black.opacity(0.45), lineWidth: 1))
                         .offset(x: 4, y: 4)
@@ -456,7 +456,7 @@ struct NewEntitySheet: View {
                 Button { saveIdentity(destination: .accounts) } label: {
                     ZStack(alignment: .trailing) {
                         Group {
-                            if isSavingEntity { ProgressView().tint(.white) }
+                            if isSavingEntity { MiloomLoadingIndicator() }
                             else { Text("Add Accounts").font(PhoneBentoStyle.rowTitle) }
                         }
                         .frame(maxWidth: .infinity)
@@ -588,7 +588,7 @@ struct NewEntitySheet: View {
             Button { saveIdentity(destination: .accounts) } label: {
                 HStack(spacing: 8) {
                     if isSavingEntity {
-                        ProgressView().tint(.white)
+                        MiloomLoadingIndicator()
                     } else {
                         Text("Add Accounts")
                         Image(systemName: "arrow.right")
@@ -624,10 +624,10 @@ struct NewEntitySheet: View {
     }
 
     private var entityMark: some View {
-        let size: CGFloat = layout.isStandardIPhone ? 48 : 70
-        let shape = RoundedRectangle(cornerRadius: layout.isStandardIPhone ? 13 : 18, style: .continuous)
+        let size: CGFloat = layout.usesV3Appearance ? 48 : 70
+        let shape = RoundedRectangle(cornerRadius: layout.usesV3Appearance ? 13 : 18, style: .continuous)
         return ZStack {
-            RoundedRectangle(cornerRadius: layout.isStandardIPhone ? 13 : 22, style: .continuous)
+            RoundedRectangle(cornerRadius: layout.usesV3Appearance ? 13 : 22, style: .continuous)
                 .fill(Color(hex: colorHex))
 
             if let logoData, let image = UIImage(data: logoData) {
@@ -772,7 +772,7 @@ struct NewEntitySheet: View {
             Button { saveSelectedAccounts() } label: {
                 HStack(spacing: 8) {
                     if isFinalizing {
-                        ProgressView().tint(.white)
+                        MiloomLoadingIndicator()
                     } else {
                         Image(systemName: "checkmark.circle.fill")
                         Text("Add \(selectedAccounts.count) account\(selectedAccounts.count == 1 ? "" : "s")")
@@ -1722,6 +1722,66 @@ private func phoneSection<Content: View>(_ title: String, @ViewBuilder content: 
     }
 }
 
+struct DuoShareScopeSummary: View {
+    let resourceType: String
+    let resourceTitle: String
+    let entityName: String?
+
+    private var type: String { resourceType.lowercased() }
+    private var scope: EntitySharingScope? { EntitySharingScope(rawValue: type) }
+
+    static func title(for type: String, named title: String) -> String {
+        if let scope = EntitySharingScope(rawValue: type.lowercased()), scope != .company {
+            return scope.title
+        }
+        return title
+    }
+
+    private var context: String? {
+        if scope == .company { return EntitySharingScope.company.title }
+        guard let entityName, !entityName.isEmpty else { return nil }
+        switch type {
+        case "institution": return "Institution · \(entityName)"
+        case "card": return "Card · \(entityName)"
+        case "loan": return "Loan · \(entityName)"
+        case "subscription": return "Service · \(entityName)"
+        case "document": return "Document · \(entityName)"
+        default: return entityName
+        }
+    }
+
+    private var icon: String {
+        if let scope { return scope.icon }
+        switch type {
+        case "institution": return "building.columns"
+        case "card": return "creditcard"
+        case "loan": return "banknote"
+        case "subscription": return "square.3.layers.3d"
+        default: return iconForResourceType(type)
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: PhoneBentoSpacing.tileInset) {
+            Image(systemName: icon)
+                .font(.title3.weight(.medium))
+                .foregroundStyle(Color.miloomGold)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                Text(Self.title(for: type, named: resourceTitle))
+                    .font(PhoneBentoStyle.detailTitle)
+                    .foregroundStyle(.white)
+                if let context {
+                    Text(context)
+                        .font(.subheadline)
+                        .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct ShareEntitySheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(MiloomDuoLayoutState.self) private var layout
@@ -1739,6 +1799,40 @@ struct ShareEntitySheet: View {
     @State private var warningMessage: String?
     @State private var errorMessage: String?
     @State private var showingPremiumUpgrade = false
+    @State private var delivery: InvitationDelivery?
+
+    private struct InvitationDelivery {
+        let email: String
+        let role: String
+        let result: ShareInviteResult
+
+        var title: LocalizedStringKey {
+            switch result {
+            case .sharedDirectly: return "Access granted"
+            case .invitationEmailSent: return "Invitation pending"
+            case .invitationCreatedEmailFailed: return "Invitation saved"
+            }
+        }
+
+        var message: LocalizedStringKey {
+            switch result {
+            case .sharedDirectly:
+                return "This person can access the shared scope now."
+            case .invitationEmailSent:
+                return "The email was sent. Access starts when the recipient accepts. Manage the invitation in Collaborators & Sharing."
+            case .invitationCreatedEmailFailed:
+                return "The email couldn’t be delivered. The invitation is still pending in Collaborators & Sharing."
+            }
+        }
+
+        var symbol: String {
+            switch result {
+            case .sharedDirectly: return "checkmark.circle.fill"
+            case .invitationEmailSent: return "envelope.badge"
+            case .invitationCreatedEmailFailed: return "exclamationmark.circle.fill"
+            }
+        }
+    }
 
     private var containingCompanyId: UUID? {
         switch resourceType.lowercased() {
@@ -1757,6 +1851,15 @@ struct ShareEntitySheet: View {
         default:
             return nil
         }
+    }
+
+    private var companyName: String? {
+        guard let id = containingCompanyId else { return nil }
+        return appState.companies.first { $0.id == id }?.name
+    }
+
+    private var duoScopeSummary: DuoShareScopeSummary {
+        DuoShareScopeSummary(resourceType: resourceType, resourceTitle: resourceTitle, entityName: companyName)
     }
 
     private var isDelegatedAdmin: Bool {
@@ -1784,8 +1887,14 @@ struct ShareEntitySheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: layout.isStandardIPhone ? PhoneBentoSpacing.section : 20) {
-                    if layout.isStandardIPhone { phoneForm } else { legacyForm }
+                VStack(alignment: .leading, spacing: layout.usesV3Appearance ? PhoneBentoSpacing.section : 20) {
+                    if layout.isDuoDevice, let delivery {
+                        deliveryReceipt(delivery)
+                    } else if layout.usesV3Appearance {
+                        phoneForm.disabled(layout.isDuoDevice && isSending)
+                    } else {
+                        legacyForm
+                    }
 
                     if let error = errorMessage {
                         shareStatusBanner(
@@ -1811,7 +1920,7 @@ struct ShareEntitySheet: View {
                         )
                     }
                 }
-                .padding(.horizontal, layout.isStandardIPhone ? PhoneCommandCenterContentWidth.sideInset : 20)
+                .padding(.horizontal, layout.usesV3Appearance ? PhoneCommandCenterContentWidth.sideInset : 20)
                 .padding(.top, 16)
                 .padding(.bottom, 40)
                 .contentShape(Rectangle())
@@ -1820,18 +1929,19 @@ struct ShareEntitySheet: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .scrollIndicators(layout.isStandardIPhone ? .hidden : .automatic)
+            .scrollIndicators(layout.usesV3Appearance ? .hidden : .automatic)
             .background {
-                if layout.isStandardIPhone { PhoneReportLightLeak().ignoresSafeArea() }
+                if layout.usesV3Appearance { PhoneReportLightLeak().ignoresSafeArea() }
                 else { Color(hex: "#1C1C1E").ignoresSafeArea() }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color(hex: "#1C1C1E"), for: .navigationBar)
-            .toolbarBackground(layout.isStandardIPhone ? .hidden : .automatic, for: .navigationBar)
+            .toolbarBackground(layout.usesV3Appearance ? .hidden : .automatic, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    if layout.isStandardIPhone {
-                        Text("SHARE").font(.callout.weight(.semibold)).foregroundStyle(.white)
+                    if layout.usesV3Appearance {
+                        Text(layout.isDuoDevice ? "SHARE ACCESS" : "SHARE")
+                            .font(.callout.weight(.semibold)).foregroundStyle(.white)
                             .accessibilityAddTraits(.isHeader)
                     } else {
                         Text("Share \(resourceTitle)")
@@ -1841,28 +1951,35 @@ struct ShareEntitySheet: View {
                     }
                 }
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        dismiss()
+                    if delivery == nil {
+                        Button("Cancel") { dismiss() }
+                            .disabled(layout.isDuoDevice && isSending)
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        sendInvite()
-                    } label: {
-                        if isSending {
-                            ProgressView()
-                                .tint(layout.isStandardIPhone ? Color.white : .green)
-                        } else {
-                            Text("Send")
-                                .fontWeight(.semibold)
+                    if delivery != nil {
+                        Button("Done") { dismiss() }.fontWeight(.semibold)
+                    } else {
+                        Button {
+                            sendInvite()
+                        } label: {
+                            if isSending {
+                                MiloomLoadingIndicator()
+                                    .tint(layout.usesV3Appearance ? Color.white : .green)
+                            } else {
+                                Text(layout.isDuoDevice ? "Send invite" : "Send")
+                                    .fontWeight(.semibold)
+                            }
                         }
+                        .tint(canSend && !isSending ? (layout.usesV3Appearance ? PhoneBentoStyle.activeReportTile : .green) : nil)
+                        .disabled(!canSend || isSending)
+                        .accessibilityIdentifier("share.invite.send")
                     }
-                    .tint(canSend && !isSending ? (layout.isStandardIPhone ? PhoneBentoStyle.activeReportTile : .green) : nil)
-                    .disabled(!canSend || isSending)
                 }
             }
         }
-        .preferredColorScheme(layout.isStandardIPhone ? .dark : nil)
+        .interactiveDismissDisabled(layout.isDuoDevice && isSending)
+        .preferredColorScheme(layout.usesV3Appearance ? .dark : nil)
         .sheet(isPresented: $showingPremiumUpgrade) {
             PremiumUpgradeView(gate: accessController.pendingGate)
         }
@@ -1871,21 +1988,27 @@ struct ShareEntitySheet: View {
     @ViewBuilder
     private var phoneForm: some View {
         VStack(alignment: .leading, spacing: PhoneBentoSpacing.tileInset) {
-            HStack(alignment: .center, spacing: PhoneBentoSpacing.tileInset) {
-                Image(systemName: iconForResourceType(resourceType))
-                    .font(.title3.weight(.medium))
-                    .foregroundStyle(Color.miloomGold)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
-                    Text(resourceTitle).font(PhoneBentoStyle.detailTitle).foregroundStyle(.white)
-                    if let scope = EntitySharingScope(rawValue: resourceType), scope != .company,
-                       let entity = appState.companies.first(where: { $0.id == resourceId }) {
-                        Text("In \(entity.name)").font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            if layout.isDuoDevice {
+                duoScopeSummary
+            } else {
+                HStack(alignment: .center, spacing: PhoneBentoSpacing.tileInset) {
+                    Image(systemName: iconForResourceType(resourceType))
+                        .font(.title3.weight(.medium))
+                        .foregroundStyle(Color.miloomGold)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                        Text(resourceTitle).font(PhoneBentoStyle.detailTitle).foregroundStyle(.white)
+                        if let scope = EntitySharingScope(rawValue: resourceType), scope != .company,
+                           let entity = appState.companies.first(where: { $0.id == resourceId }) {
+                            Text("In \(entity.name)").font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        }
                     }
                 }
             }
-            Text(invitationGuidance)
-                .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            if !layout.isDuoDevice || isDelegatedAdmin {
+                Text(invitationGuidance)
+                    .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            }
             if let scope = EntitySharingScope(rawValue: resourceType) {
                 Text(scope.explanation).font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
             }
@@ -1913,6 +2036,22 @@ struct ShareEntitySheet: View {
                 .font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private func deliveryReceipt(_ delivery: InvitationDelivery) -> some View {
+        PhoneReviewPanel(title: Text(delivery.title)) {
+            Label(delivery.message, systemImage: delivery.symbol)
+                .font(.subheadline)
+                .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Divider()
+            duoScopeSummary
+            Divider()
+            LabeledContent("Recipient", value: delivery.email)
+            LabeledContent("Access level", value: delivery.role)
+        }
+        .foregroundStyle(.white)
+        .accessibilityIdentifier("share.invite.receipt")
     }
 
     private var invitationGuidance: LocalizedStringKey {
@@ -2037,8 +2176,10 @@ struct ShareEntitySheet: View {
     }
     
     private func sendInvite() {
+        guard canSend, !isSending, delivery == nil else { return }
         let cleanedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !cleanedEmail.isEmpty else { return }
+        let submittedRole = role
+        let delegated = isDelegatedAdmin
         guard accessController.request(
             .guestCollaboration,
             source: "share_invitation",
@@ -2056,7 +2197,7 @@ struct ShareEntitySheet: View {
         Task {
             do {
                 let result: ShareInviteResult
-                if isDelegatedAdmin {
+                if delegated {
                     result = try await DataRepository.shared.inviteViewerAsEntityAdmin(
                         email: cleanedEmail,
                         resourceId: resourceId,
@@ -2065,7 +2206,7 @@ struct ShareEntitySheet: View {
                 } else {
                     result = try await DataRepository.shared.inviteUser(
                         email: cleanedEmail,
-                        role: role,
+                        role: submittedRole,
                         resourceId: resourceId,
                         resourceType: resourceType
                     )
@@ -2092,6 +2233,16 @@ struct ShareEntitySheet: View {
                 await MainActor.run {
                     isSending = false
                     let generator = UINotificationFeedbackGenerator()
+
+                    if layout.isDuoDevice {
+                        delivery = InvitationDelivery(email: cleanedEmail, role: submittedRole, result: result)
+                        if case .invitationCreatedEmailFailed = result {
+                            generator.notificationOccurred(.warning)
+                        } else {
+                            generator.notificationOccurred(.success)
+                        }
+                        return
+                    }
 
                     switch result {
                     case .sharedDirectly:

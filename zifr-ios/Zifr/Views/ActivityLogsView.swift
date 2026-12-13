@@ -877,6 +877,7 @@ struct NotificationInboxView: View {
     let onOpenRoute: (NotificationRoute) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.duoAdminDetailClose) private var duoAdminDetailClose
     @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(AppState.self) private var appState
     @Environment(\.timeZone) private var timeZone
@@ -895,6 +896,8 @@ struct NotificationInboxView: View {
     @State private var incomingInvitations: [IncomingResourceInvitation] = []
     @State private var invitationInProgress: UUID?
     @State private var decliningInvitation: IncomingResourceInvitation?
+    @State private var reviewingInvitation: IncomingResourceInvitation?
+    @State private var openedRecord: DuoInboxRecord?
     @AccessibilityFocusState private var headingFocused: Bool
 
     private var alertCalendar: Calendar {
@@ -936,12 +939,12 @@ struct NotificationInboxView: View {
         }
     }
 
-    private var isPhoneSheet: Bool { presentation == .sheet && layout.isStandardIPhone }
+    private var usesV3Inbox: Bool { layout.isDuoDevice || (presentation == .sheet && layout.isStandardIPhone) }
 
     @ViewBuilder
     private func inboxGroup<Rows: View>(_ title: String? = nil, legacyHeading: Bool = true,
                                         fullWidthRows: Bool = false, @ViewBuilder rows: () -> Rows) -> some View {
-        if isPhoneSheet {
+        if usesV3Inbox {
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
                 if let title { Text(title).phoneSectionHeading() }
                 VStack(alignment: .leading, spacing: 0, content: rows)
@@ -965,7 +968,7 @@ struct NotificationInboxView: View {
                 inboxGroup("Needs attention", fullWidthRows: true) {
                     ForEach(timeline.reconnect) { bank in
                         bankIssueRow(bank)
-                            .padding(.horizontal, isPhoneSheet ? PhoneBentoSpacing.panelInset : 0)
+                            .padding(.horizontal, usesV3Inbox ? PhoneBentoSpacing.panelInset : 0)
                     }
                     alertRows(timeline.attention)
                 }
@@ -1036,7 +1039,7 @@ struct NotificationInboxView: View {
                     }
                 ))
             }
-            .padding(.top, isPhoneSheet ? 0 : 8)
+            .padding(.top, usesV3Inbox ? 0 : 8)
             if expandedHistory.contains(tab) {
                 ForEach(groups) { group in
                     inboxGroup(group.topic.rawValue, fullWidthRows: tab != .invitations) { rows(group.rows) }
@@ -1048,7 +1051,9 @@ struct NotificationInboxView: View {
     private func invitationOutcomes(_ outcomes: [InboxInvitationOutcome]) -> some View {
         ForEach(outcomes) { outcome in
             VStack(alignment: .leading, spacing: 4) {
-                Text(outcome.subject)
+                Text(layout.isDuoDevice
+                     ? DuoShareScopeSummary.title(for: outcome.resourceType, named: outcome.subject)
+                     : outcome.subject)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                 let details = [outcome.outcome.topic.rawValue, outcome.role, outcome.inviterEmail]
@@ -1127,7 +1132,7 @@ struct NotificationInboxView: View {
         let unreadCount = unreadCount(for: timeline)
         Group {
             switch presentation {
-            case .sheet where isPhoneSheet:
+            case .sheet where usesV3Inbox:
                 phoneInbox(timeline, unreadCount: unreadCount)
                     .presentationDragIndicator(.visible)
                     .presentationBackground(.black)
@@ -1146,7 +1151,8 @@ struct NotificationInboxView: View {
                             .background(.regularMaterial)
                     }
             case .duoDrawer:
-                reportInbox(timeline, unreadCount: unreadCount)
+                if usesV3Inbox { phoneInbox(timeline, unreadCount: unreadCount) }
+                else { reportInbox(timeline, unreadCount: unreadCount) }
             }
         }
         .onAppear { headingFocused = true }
@@ -1155,6 +1161,8 @@ struct NotificationInboxView: View {
             inboxContext = nil
             inboxActivity = nil
             incomingInvitations = []
+            reviewingInvitation = nil
+            openedRecord = nil
             localOutcomes = []
             expandedHistory = []
             await refreshInbox()
@@ -1164,6 +1172,14 @@ struct NotificationInboxView: View {
             if phase == .active {
                 currentDate = Date()
                 Task { await refreshInbox() }
+            }
+        }
+        .sheet(item: $openedRecord) { target in
+            DuoInboxRecordSheet(target: target, vm: vm)
+        }
+        .sheet(item: $reviewingInvitation) { invitation in
+            InvitationAcceptanceSheet(invitation: invitation) { shouldAccept in
+                try await respondToInboxInvitation(invitation, accept: shouldAccept)
             }
         }
         .confirmationDialog(
@@ -1196,17 +1212,19 @@ struct NotificationInboxView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
                 HStack(spacing: PhoneBentoSpacing.item) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.body.weight(.semibold))
-                            .frame(width: 38, height: 38)
-                            .background(.black.opacity(0.55), in: Circle())
-                            .frame(width: 44, height: 44)
+                    if presentation == .sheet {
+                        Button {
+                            dismiss()
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.body.weight(.semibold))
+                                .frame(width: 38, height: 38)
+                                .background(.black.opacity(0.55), in: Circle())
+                                .frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("Close Inbox")
+                        .keyboardShortcut(.cancelAction)
                     }
-                    .accessibilityLabel("Close Inbox")
-                    .keyboardShortcut(.cancelAction)
 
                     VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
                         Text("INBOX")
@@ -1248,9 +1266,9 @@ struct NotificationInboxView: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)
-        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .background { if duoAdminDetailClose == nil { PhoneReportLightLeak().ignoresSafeArea() } }
         .scrollIndicators(.never)
-        .refreshable { await refreshInbox() }
+        .miloomRefreshable { await refreshInbox() }
     }
 
     private func reportInbox(_ timeline: InboxTimeline, unreadCount: Int) -> some View {
@@ -1284,12 +1302,12 @@ struct NotificationInboxView: View {
             }
         }
         .scrollIndicators(.never)
-        .refreshable { await refreshInbox() }
+        .miloomRefreshable { await refreshInbox() }
     }
 
     private func inboxActions(_ unreadCount: Int) -> some View {
         Menu {
-            if isPhoneSheet, let onOpenSharedItems {
+            if usesV3Inbox, let onOpenSharedItems {
                 Button(action: onOpenSharedItems) {
                     Label("Shared items", systemImage: "folder")
                 }
@@ -1309,7 +1327,7 @@ struct NotificationInboxView: View {
             } label: {
                 Label("Refresh", systemImage: "arrow.clockwise")
             }
-            if presentation == .sheet && !isPhoneSheet {
+            if presentation == .sheet && !usesV3Inbox {
                 Divider()
                 Button("Close Inbox") { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -1345,7 +1363,7 @@ struct NotificationInboxView: View {
     private func reportDivider(beforeNext: Bool) -> some View {
         if beforeNext {
             Rectangle().fill(DuoGlassReportStyle.border).frame(height: 1)
-                .padding(.horizontal, isPhoneSheet ? PhoneBentoSpacing.panelInset : 0)
+                .padding(.horizontal, usesV3Inbox ? PhoneBentoSpacing.panelInset : 0)
                 .accessibilityHidden(true)
         }
     }
@@ -1392,7 +1410,7 @@ struct NotificationInboxView: View {
             .accessibilityElement(children: .combine)
             .accessibilityValue(log.isRead ? "" : "Unread")
             .modifier(InboxRowActions(
-                phoneInboxStyle: isPhoneSheet, isRead: log.isRead,
+                phoneInboxStyle: usesV3Inbox, isRead: log.isRead,
                 markRead: { Task { await setActivityRead(log, read: true) } },
                 markUnread: { Task { await setActivityRead(log, read: false) } },
                 delete: { Task { await deleteActivity(log) } }
@@ -1400,7 +1418,12 @@ struct NotificationInboxView: View {
         }
     }
 
-    private func invitationRow(_ invitation: IncomingResourceInvitation) -> some View {
+    @ViewBuilder private func invitationRow(_ invitation: IncomingResourceInvitation) -> some View {
+        if layout.isDuoDevice { rowChrome(duoInvitationRow(invitation)) }
+        else { legacyInvitationRow(invitation) }
+    }
+
+    private func legacyInvitationRow(_ invitation: IncomingResourceInvitation) -> some View {
         let row = VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 rowIcon("person.2.badge.gearshape", tint: inboxRowIconTint)
@@ -1444,7 +1467,7 @@ struct NotificationInboxView: View {
                     Task { await accept(invitation) }
                 } label: {
                     if invitationInProgress == invitation.id {
-                        ProgressView().tint(.black)
+                        MiloomLoadingIndicator()
                     } else {
                         Text("Accept").fontWeight(.semibold)
                     }
@@ -1457,6 +1480,26 @@ struct NotificationInboxView: View {
             }
         }
         return rowChrome(row)
+    }
+
+    private func duoInvitationRow(_ invitation: IncomingResourceInvitation) -> some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+            DuoShareScopeSummary(resourceType: invitation.resourceType,
+                                 resourceTitle: invitation.resourceTitle, entityName: invitation.companyTitle)
+            Text("Invited by \(invitation.inviterEmail)")
+                .font(PhoneBentoStyle.rowSubtitle)
+                .foregroundStyle(PhoneBentoStyle.secondaryInk)
+            HStack(spacing: PhoneBentoSpacing.item) {
+                Text(invitation.role)
+                    .font(PhoneBentoStyle.rowSubtitle.weight(.semibold))
+                    .foregroundStyle(Color.miloomGold)
+                Spacer(minLength: 0)
+                Button("Review") { reviewingInvitation = invitation }
+                    .buttonStyle(PhoneReviewButtonStyle(primary: true, compact: true))
+                    .disabled(invitationInProgress != nil)
+                    .accessibilityIdentifier("inbox.invitation.review")
+            }
+        }
     }
 
     private func subscriptionAlertRow(_ notification: AppNotification, payment: InboxScheduledPayment) -> some View {
@@ -1497,18 +1540,15 @@ struct NotificationInboxView: View {
             .accessibilityHint(expanded ? "Collapses payment details" : "Expands payment details")
             .accessibilityAction { toggle() }
             .modifier(InboxRowActions(
-                phoneInboxStyle: isPhoneSheet, isRead: notification.isRead,
+                phoneInboxStyle: usesV3Inbox, isRead: notification.isRead,
                 markRead: { Task { await setNotification(notification, read: true) } },
                 markUnread: { Task { await setNotification(notification, read: false) } },
                 delete: { Task { await deleteNotification(notification) } }
             ))
 
             if expanded {
-                InboxSubscriptionPaymentDrawer(notification: notification, payment: payment) { route in
-                    onOpenRoute(route)
-                    if presentation == .sheet { dismiss() }
-                }
-                .padding(.horizontal, isPhoneSheet ? PhoneBentoSpacing.panelInset : 0)
+                InboxSubscriptionPaymentDrawer(notification: notification, payment: payment, openRoute: openInboxRoute)
+                .padding(.horizontal, usesV3Inbox ? PhoneBentoSpacing.panelInset : 0)
                 .padding(.leading, 40)
                 .padding(.trailing, 13)
                 .padding(.top, 12)
@@ -1549,9 +1589,10 @@ struct NotificationInboxView: View {
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { activate() }
+            .accessibilityIdentifier("inbox.message." + notification.id.uuidString)
 
         return tappableRow.modifier(InboxRowActions(
-            phoneInboxStyle: isPhoneSheet, isRead: notification.isRead,
+            phoneInboxStyle: usesV3Inbox, isRead: notification.isRead,
             markRead: { Task { await setNotification(notification, read: true) } },
             markUnread: { Task { await setNotification(notification, read: false) } },
             delete: { Task { await deleteNotification(notification) } }
@@ -1568,6 +1609,10 @@ struct NotificationInboxView: View {
     }
 
     private func openInboxRoute(_ route: NotificationRoute) {
+        if layout.isDuoDevice, let target = DuoInboxRecord(route) {
+            openedRecord = target
+            return
+        }
         onOpenRoute(route)
         if presentation == .sheet { dismiss() }
     }
@@ -1702,17 +1747,26 @@ struct NotificationInboxView: View {
     }
 
     @MainActor
-    private func accept(_ invitation: IncomingResourceInvitation) async {
+    private func respondToInboxInvitation(_ invitation: IncomingResourceInvitation, accept: Bool) async throws {
         invitationInProgress = invitation.id
         defer { invitationInProgress = nil }
-        do {
+        if accept {
             _ = try await DataRepository.shared.acceptInvitation(id: invitation.id)
+        } else {
+            try await DataRepository.shared.declineInvitation(id: invitation.id)
+        }
+        incomingInvitations.removeAll { $0.id == invitation.id }
+        localOutcomes.removeAll { $0.id == invitation.id }
+        localOutcomes.append(InboxInvitationOutcome(invitation: invitation, outcome: accept ? .accepted : .declined, at: Date()))
+        await refreshInbox()
+        if accept { await DataRepository.shared.fetchAllData(appState: appState) }
+    }
+
+    @MainActor
+    private func accept(_ invitation: IncomingResourceInvitation) async {
+        do {
+            try await respondToInboxInvitation(invitation, accept: true)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
-            incomingInvitations.removeAll { $0.id == invitation.id }
-            localOutcomes.removeAll { $0.id == invitation.id }
-            localOutcomes.append(InboxInvitationOutcome(invitation: invitation, outcome: .accepted, at: Date()))
-            await refreshInbox()
-            await DataRepository.shared.fetchAllData(appState: appState)
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             errorMessage = "The invitation couldn’t be accepted. It may have expired or been cancelled."
@@ -1721,16 +1775,10 @@ struct NotificationInboxView: View {
 
     @MainActor
     private func decline(_ invitation: IncomingResourceInvitation) async {
-        invitationInProgress = invitation.id
         decliningInvitation = nil
-        defer { invitationInProgress = nil }
         do {
-            try await DataRepository.shared.declineInvitation(id: invitation.id)
+            try await respondToInboxInvitation(invitation, accept: false)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
-            incomingInvitations.removeAll { $0.id == invitation.id }
-            localOutcomes.removeAll { $0.id == invitation.id }
-            localOutcomes.append(InboxInvitationOutcome(invitation: invitation, outcome: .declined, at: Date()))
-            await refreshInbox()
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             errorMessage = "The invitation couldn’t be declined. Please try again."
@@ -1762,8 +1810,75 @@ struct NotificationInboxView: View {
     }
 }
 
+private struct DuoInboxRecord: Identifiable {
+    let id: UUID
+    let kind: SearchRecord.Kind
+
+    init?(_ route: NotificationRoute) {
+        switch route {
+        case .institution(let id): self.id = id; kind = .institution
+        case .transaction(let id): self.id = id; kind = .transaction
+        case .subscriptionInServices(let id): self.id = id; kind = .subscription
+        case .resource(let resource, let id):
+            guard let kind = SearchRecord.Kind(rawValue: resource.rawValue) else { return nil }
+            self.id = id
+            self.kind = kind
+        case .ownerBriefing, .transactionReview:
+            return nil
+        }
+    }
+}
+
+private struct DuoInboxRecordSheet: View {
+    let target: DuoInboxRecord
+    let vm: AppViewModel
+    @Environment(AppState.self) private var appState
+    @Environment(AuthViewModel.self) private var auth
+    @Environment(\.dismiss) private var dismiss
+    @State private var record: SearchRecord?
+    @State private var loading = true
+
+    var body: some View {
+        Group {
+            if let record {
+                SearchRecordDestinationView(record: record, vm: vm, companyBackTitle: "Back to Inbox")
+            } else {
+                NavigationStack {
+                    Group {
+                        if loading {
+                            MiloomLoadingIndicator("Opening record")
+                        } else {
+                            ContentUnavailableView("Record unavailable", systemImage: "doc.text.magnifyingglass",
+                                                   description: Text("The record may have been removed or your access may have changed."))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background { PhoneReportLightLeak().ignoresSafeArea() }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Back to Inbox") { dismiss() }
+                        }
+                    }
+                }
+            }
+        }
+        .task {
+            defer { loading = false }
+            guard auth.isAuthenticated, let userID = auth.currentUser?.id,
+                  let index = try? await appState.searchIndexInBackground(for: userID),
+                  !Task.isCancelled, auth.currentUser?.id == userID else { return }
+            record = index.records.first { $0.kind == target.kind && $0.modelID == target.id && $0.page == nil }
+        }
+    }
+}
+
 struct InvitationAcceptanceSheet: View {
-    let token: String
+    private enum Source {
+        case link(token: String)
+        case inbox(respond: (Bool) async throws -> Void)
+    }
+    private enum Decision { case accepted, declined }
+    private let source: Source
 
     @Environment(\.dismiss) private var dismiss
     @Environment(MiloomDuoLayoutState.self) private var layout
@@ -1772,16 +1887,27 @@ struct InvitationAcceptanceSheet: View {
     @State private var isLoading = true
     @State private var isResponding = false
     @State private var errorMessage: String?
+    @State private var decision: Decision?
+    @State private var confirmingDecline = false
+
+    init(token: String) {
+        source = .link(token: token)
+    }
+
+    init(invitation: IncomingResourceInvitation, respond: @escaping (Bool) async throws -> Void) {
+        source = .inbox(respond: respond)
+        _invitation = State(initialValue: invitation)
+        _isLoading = State(initialValue: false)
+    }
 
     var body: some View {
         NavigationStack {
             Group {
                 if isLoading {
-                    ProgressView("Loading invitation…")
-                        .tint(Color.zifrGold)
+                    MiloomLoadingIndicator("Loading invitation…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let invitation {
-                    if layout.isStandardIPhone {
+                    if layout.usesV3Appearance {
                         phoneInvitation(invitation)
                     } else {
                         legacyInvitation(invitation)
@@ -1795,15 +1921,15 @@ struct InvitationAcceptanceSheet: View {
                 }
             }
             .background {
-                if layout.isStandardIPhone { PhoneReportLightLeak().ignoresSafeArea() }
+                if layout.usesV3Appearance { PhoneReportLightLeak().ignoresSafeArea() }
                 else { Color(hex: "#1C1C1E").ignoresSafeArea() }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color(hex: "#1C1C1E"), for: .navigationBar)
-            .toolbarBackground(layout.isStandardIPhone ? .hidden : .visible, for: .navigationBar)
+            .toolbarBackground(layout.usesV3Appearance ? .hidden : .visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    if layout.isStandardIPhone {
+                    if layout.usesV3Appearance {
                         Text("INVITATION").font(.callout.weight(.semibold)).foregroundStyle(.white)
                             .accessibilityAddTraits(.isHeader)
                     } else {
@@ -1815,11 +1941,18 @@ struct InvitationAcceptanceSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                         .fontWeight(.semibold)
+                        .disabled(layout.isDuoDevice && isResponding)
                 }
             }
         }
-        .preferredColorScheme(layout.isStandardIPhone ? .dark : nil)
+        .preferredColorScheme(layout.usesV3Appearance ? .dark : nil)
         .task { await loadInvitation() }
+        .interactiveDismissDisabled(layout.isDuoDevice && isResponding)
+        .confirmationDialog("Decline invitation?", isPresented: $confirmingDecline, titleVisibility: .visible) {
+            Button("Decline invitation", role: .destructive) {
+                Task { await respond(accept: false) }
+            }
+        }
         .presentationDetents([.fraction(0.72), .large])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(24)
@@ -1829,47 +1962,67 @@ struct InvitationAcceptanceSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
                 invitationSection("Shared with you") {
-                    HStack(spacing: PhoneBentoSpacing.tileInset) {
-                        Image(systemName: resourceIcon(invitation.resourceType))
-                            .font(.title3.weight(.medium)).foregroundStyle(Color.miloomGold)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
-                            Text(invitation.resourceTitle).font(PhoneBentoStyle.detailTitle)
-                            Text(invitation.companyTitle)
-                                .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    if layout.isDuoDevice {
+                        DuoShareScopeSummary(resourceType: invitation.resourceType,
+                                             resourceTitle: invitation.resourceTitle, entityName: invitation.companyTitle)
+                    } else {
+                        HStack(spacing: PhoneBentoSpacing.tileInset) {
+                            Image(systemName: resourceIcon(invitation.resourceType))
+                                .font(.title3.weight(.medium)).foregroundStyle(Color.miloomGold)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                                Text(invitation.resourceTitle).font(PhoneBentoStyle.detailTitle)
+                                Text(invitation.companyTitle)
+                                    .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                            }
                         }
                     }
                     Divider()
                     phoneDetail("Invited by", value: invitation.inviterEmail)
                     phoneDetail("Access", value: invitation.role)
-                    phoneDetail("Expires", value: relativeExpiration(invitation.expiresAt))
-                }
-                invitationSection("Before you accept", spacing: PhoneBentoSpacing.item) {
-                    Text(accessSummary(invitation)).font(.subheadline)
-                    Text("Private documents and passwords stay private. The owner can change or revoke your access.")
-                        .font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
-                }
-                HStack(spacing: PhoneBentoSpacing.item) {
-                    Button(role: .destructive) {
-                        Task { await respond(accept: false) }
-                    } label: {
-                        Text("Decline").frame(maxWidth: .infinity, minHeight: 46)
-                            .background(PhoneBentoStyle.red, in: RoundedRectangle(cornerRadius: 13))
+                    if decision == nil {
+                        phoneDetail("Expires", value: relativeExpiration(invitation.expiresAt))
                     }
-                    Button {
-                        Task { await respond(accept: true) }
-                    } label: {
-                        Group {
-                            if isResponding { ProgressView().tint(.white) }
-                            else { Text("Accept") }
+                }
+                if let decision {
+                    let accepted = decision == .accepted
+                    invitationSection(accepted ? "Invitation accepted" : "Invitation declined") {
+                        Label(
+                            accepted ? "You now have \(invitation.role) access." : "This invitation has been removed from your Inbox.",
+                            systemImage: accepted ? "checkmark.circle.fill" : "envelope.badge.shield.half.filled"
+                        )
+                        .font(.subheadline)
+                        .accessibilityIdentifier("inbox.invitation.decision")
+                    }
+                } else {
+                    invitationSection("Before you accept", spacing: PhoneBentoSpacing.item) {
+                        Text(accessSummary(invitation)).font(.subheadline)
+                        Text("Private documents and passwords stay private. The owner can change or revoke your access.")
+                            .font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    }
+                    HStack(spacing: PhoneBentoSpacing.item) {
+                        Button(role: .destructive) {
+                            if layout.isDuoDevice { confirmingDecline = true }
+                            else { Task { await respond(accept: false) } }
+                        } label: {
+                            Text("Decline").frame(maxWidth: .infinity, minHeight: 46)
+                                .background(PhoneBentoStyle.red, in: RoundedRectangle(cornerRadius: 13))
                         }
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(PhoneBentoStyle.activeReportTile, in: RoundedRectangle(cornerRadius: 13))
+                        Button {
+                            Task { await respond(accept: true) }
+                        } label: {
+                            Group {
+                                if isResponding { MiloomLoadingIndicator() }
+                                else { Text("Accept") }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 46)
+                            .background(PhoneBentoStyle.activeReportTile, in: RoundedRectangle(cornerRadius: 13))
+                        }
                     }
+                    .disabled(isResponding)
+                    .buttonStyle(.plain)
+                    .font(PhoneBentoStyle.rowTitle)
                 }
-                .disabled(isResponding)
-                .buttonStyle(.plain)
-                .font(PhoneBentoStyle.rowTitle)
             }
             .foregroundStyle(.white)
             .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
@@ -1962,7 +2115,7 @@ struct InvitationAcceptanceSheet: View {
                         Task { await respond(accept: true) }
                     } label: {
                         if isResponding {
-                            ProgressView().tint(.black)
+                            MiloomLoadingIndicator()
                         } else {
                             Text("Accept").fontWeight(.semibold)
                         }
@@ -1997,6 +2150,7 @@ struct InvitationAcceptanceSheet: View {
 
     @MainActor
     private func loadInvitation() async {
+        guard case .link(let token) = source else { return }
         isLoading = true
         defer { isLoading = false }
         do {
@@ -2009,17 +2163,24 @@ struct InvitationAcceptanceSheet: View {
 
     @MainActor
     private func respond(accept: Bool) async {
+        guard !isResponding, decision == nil else { return }
         isResponding = true
         defer { isResponding = false }
         do {
-            if accept {
-                _ = try await DataRepository.shared.acceptInvitation(token: token)
-                await DataRepository.shared.fetchAllData(appState: appState)
-            } else {
-                try await DataRepository.shared.declineInvitation(token: token)
+            switch source {
+            case .link(let token):
+                if accept {
+                    _ = try await DataRepository.shared.acceptInvitation(token: token)
+                    await DataRepository.shared.fetchAllData(appState: appState)
+                } else {
+                    try await DataRepository.shared.declineInvitation(token: token)
+                }
+            case .inbox(let respond):
+                try await respond(accept)
             }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
-            dismiss()
+            if layout.isDuoDevice { decision = accept ? .accepted : .declined }
+            else { dismiss() }
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             invitation = nil

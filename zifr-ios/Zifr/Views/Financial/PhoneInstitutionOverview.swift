@@ -7,15 +7,14 @@ struct PhoneInstitutionOverview<CardStack: View>: View {
     let loans: [Loan]
     let canAccessCredentials: Bool
     let onBack: () -> Void
-    let onOpenCash: (InstitutionAccount) -> Void
-    let onOpenDetails: () -> Void
+    let onOpenAccount: (InstitutionAccount) -> Void
+    let onOpenDetails: (() -> Void)?
     @ViewBuilder let cardStack: () -> CardStack
 
     @Environment(AppState.self) private var appState
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    @State private var selectedAccountID: String?
 
     private enum BalanceTile: String { case cash = "Cash", debt = "Debt", investments = "Investments" }
     @State private var selectedTile: BalanceTile = .cash
@@ -78,16 +77,6 @@ struct PhoneInstitutionOverview<CardStack: View>: View {
     }
 
     var body: some View {
-        if let account = investments.first(where: { $0.account.id == selectedAccountID })?.account {
-            PhoneInvestmentAccountView(institution: institution, account: account, onBack: { selectedAccountID = nil },
-                                       onOpenDetails: onOpenDetails)
-                .id(account.id)
-        } else {
-            institutionPage
-        }
-    }
-
-    private var institutionPage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
                 header
@@ -111,7 +100,9 @@ struct PhoneInstitutionOverview<CardStack: View>: View {
     private var header: some View {
         VStack(spacing: PhoneBentoSpacing.label) {
             HStack(spacing: PhoneBentoSpacing.label) {
-                headerButton("Back", symbol: "arrow.backward", id: "back", action: onBack)
+                DuoBackSlot(title: "Back from institution", action: onBack) {
+                    headerButton("Back", symbol: "arrow.backward", id: "back", action: onBack)
+                }
                 HStack(spacing: PhoneBentoSpacing.item) {
                     FaviconImage(website: institution.loginUrl ?? "", size: 20, fallbackInitial: String(name.prefix(1)))
                         .accessibilityHidden(true)
@@ -120,7 +111,9 @@ struct PhoneInstitutionOverview<CardStack: View>: View {
                         .accessibilityAddTraits(.isHeader)
                 }
                 .frame(maxWidth: .infinity)
-                headerButton("Institution details", symbol: "ellipsis", id: "details", action: onOpenDetails)
+                if let onOpenDetails {
+                    headerButton("Institution details", symbol: "ellipsis", id: "details", action: onOpenDetails)
+                }
             }
             let accountCount = institution.nonCardAccounts.count
             let cardCount = credit.cards.count + unrepresentedCreditAccounts.count
@@ -180,8 +173,7 @@ struct PhoneInstitutionOverview<CardStack: View>: View {
                 if items.isEmpty { emptyLine(selectedTile == .cash ? "No cash accounts" : "No investment accounts") }
                 ForEach(items) { item in
                     Button {
-                        if selectedTile == .cash { onOpenCash(item.account) }
-                        else { selectedAccountID = item.account.id }
+                        onOpenAccount(item.account)
                     } label: {
                         balanceLine(item.account.name.cleanAccountName, subtitle: subtitle(item.account.type, item.account.last4),
                                     amount: CurrencyAmount(currency: item.currency, value: item.account.balance))
@@ -321,8 +313,7 @@ struct PhoneInstitutionOverview<CardStack: View>: View {
                     let isCash = account.hasPhoneCashDetail
                     if isCash || investments.contains(where: { $0.account.id == account.id }) {
                         Button {
-                            if isCash { onOpenCash(account) }
-                            else { selectedAccountID = account.id }
+                            onOpenAccount(account)
                         } label: {
                             HStack(spacing: PhoneBentoSpacing.item) {
                                 accountRow(account)

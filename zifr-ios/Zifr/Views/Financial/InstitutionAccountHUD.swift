@@ -90,7 +90,7 @@ struct InstitutionAccountHUD: View {
     }
 
     var body: some View {
-        if isNew && layout.isStandardIPhone {
+        if isNew && layout.usesV3Appearance {
             NavigationStack { phoneAddAccount }
         } else {
             legacyEditor

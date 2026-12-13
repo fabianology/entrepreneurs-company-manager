@@ -88,6 +88,16 @@ struct CompanyDocument: Identifiable, Codable, Hashable {
         }
     }
 
+    var landscapeVaultType: String {
+        Self.landscapeVaultType(for: type)
+    }
+
+    static func landscapeVaultType(for type: String) -> String {
+        if type == "Health" || type == "Medical" { return "Health" }
+        let normalized = normalizeType(type)
+        return normalized == "Estate" ? "Other" : normalized
+    }
+
     static func types(for structure: String) -> [String] {
         return businessTypes
     }
@@ -97,6 +107,7 @@ struct CompanyDocument: Identifiable, Codable, Hashable {
         case "Legal", "Legal & IP", "Contracts", "Formation", "Compliance": return "scale.3d"
         case "Taxes", "Tax & IRS": return "dollarsign.circle"
         case "Identity", "Identity & Vital Records", "Identity & Vital Docs": return "person.text.rectangle"
+        case "Health": return "cross.case"
         case "Estate", "Estate & Medical", "Medical", "Property": return "house.fill"
         case "Receipts", "Receipt": return "receipt"
         case "Other": return "doc"

@@ -18,7 +18,7 @@ struct LoginView: View {
 
     var body: some View {
         Group {
-            if duoLayout.isStandardIPhone { phoneLogin } else { legacyLogin }
+            if duoLayout.usesV3Appearance { phoneLogin } else { legacyLogin }
         }
         .sheet(isPresented: $showForgotPassword) {
             ForgotPasswordSheet(authViewModel: authViewModel, initialEmail: email)
@@ -89,8 +89,7 @@ struct LoginView: View {
                     }
                     
                     if authViewModel.isLoading {
-                        ProgressView()
-                            .tint(.white)
+                        MiloomLoadingIndicator()
                             .padding()
                     } else {
                         // Email & Password Fields
@@ -337,7 +336,7 @@ private extension LoginView {
         ScrollView {
             VStack(spacing: 18) {
                 VStack(spacing: 12) {
-                    if isSignUp {
+                    if isSignUp && !duoLayout.isDuoDevice {
                         HStack(spacing: 12) {
                             brandMark(height: 36)
                             wordmark(size: 27, tracking: 6)
@@ -349,8 +348,8 @@ private extension LoginView {
                     Text("Your entrepreneurial command center.")
                         .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
                 }
-                .padding(.top, 32)
-                .padding(.bottom, 30)
+                .padding(.top, usesCompactLoginLayout ? 16 : 32)
+                .padding(.bottom, usesCompactLoginLayout ? 12 : 30)
 
                 providers
                 authDivider("or use email")
@@ -375,7 +374,7 @@ private extension LoginView {
                             .accessibilityLabel(isPasswordRevealed ? "Hide password" : "Show password")
                         }.frame(minHeight: 50)
                     }
-                    if !isSignUp {
+                    signInOnly {
                         Button("Forgot password?") {
                             authViewModel.authError = nil
                             showForgotPassword = true
@@ -398,19 +397,21 @@ private extension LoginView {
                         }
                         .buttonStyle(PhoneAuthActionStyle())
                         .disabled(!PhoneAuthEmailField.isValid(email) || password.isEmpty)
-                        if !isSignUp && authViewModel.isBiometricsAvailable && authViewModel.isBiometricEnabled {
-                            Button {
-                                Task { await authViewModel.authenticateWithBiometrics() }
-                            } label: {
-                                Image(systemName: biometricIconName)
-                                    .frame(width: 50, height: 50)
-                                    .background(PhoneBentoStyle.financialTile, in: RoundedRectangle(cornerRadius: 13))
+                        if authViewModel.isBiometricsAvailable && authViewModel.isBiometricEnabled {
+                            signInOnly {
+                                Button {
+                                    Task { await authViewModel.authenticateWithBiometrics() }
+                                } label: {
+                                    Image(systemName: biometricIconName)
+                                        .frame(width: 50, height: 50)
+                                        .background(PhoneBentoStyle.financialTile, in: RoundedRectangle(cornerRadius: 13))
+                                }
+                                .accessibilityLabel("Unlock with biometrics")
                             }
-                            .accessibilityLabel("Unlock with biometrics")
                         }
                     }
                 }
-                if authViewModel.isLoading { ProgressView().tint(.white) }
+                if authViewModel.isLoading { MiloomLoadingIndicator() }
                 if let message = authViewModel.authError, !showForgotPassword {
                     Text(message).font(.footnote).multilineTextAlignment(.center)
                 }
@@ -429,8 +430,10 @@ private extension LoginView {
                 .font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
             }
             .disabled(authViewModel.isLoading)
+            .frame(maxWidth: duoLayout.isDuoDevice ? 440 : .infinity)
             .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
             .padding(.bottom, 24)
+            .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
         .scrollIndicators(.hidden)
@@ -438,6 +441,16 @@ private extension LoginView {
         .foregroundStyle(.white)
         .background { PhoneReportLightLeak().ignoresSafeArea() }
         .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder
+    func signInOnly<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if !isSignUp {
+            content()
+        } else if duoLayout.isDuoDevice {
+            // Reserve the sign-in control’s size when switching modes on Duo.
+            content().hidden().accessibilityHidden(true)
+        }
     }
 
     func brandMark(height: CGFloat) -> some View {

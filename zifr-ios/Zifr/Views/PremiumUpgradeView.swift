@@ -231,7 +231,7 @@ struct ConversionPaywallContent: View {
                 if isPro {
                     activeMembership.padding(.top, 18)
                 } else {
-                    comparison.padding(.top, 14)
+                    MiloomProComparison().padding(.top, 14)
                     allBenefits
                     planSelector.padding(.top, 17)
                     billingTimeline.padding(.top, 15)
@@ -391,17 +391,6 @@ struct ConversionPaywallContent: View {
             .clipped()
     }
 
-    private var comparison: some View {
-        VStack(spacing: 0) {
-            ConversionComparisonRow(feature: "Your upgrade", free: "Free", pro: "Pro", isHeader: true)
-            ConversionComparisonRow(feature: "Companies", free: "1", pro: "Unlimited")
-            ConversionComparisonRow(feature: "Live institutions", free: "1", pro: "10")
-            ConversionComparisonRow(feature: "Owner Briefing", free: "—", pro: "Included")
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Miloom Free and Pro comparison")
-    }
-
     private var allBenefits: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
@@ -426,12 +415,7 @@ struct ConversionPaywallContent: View {
             .accessibilityIdentifier("paywall.benefits")
 
             if isShowingAllBenefits {
-                VStack(alignment: .leading, spacing: 9) {
-                    ConversionBenefitBullet(text: "500 uploaded documents, up from 20 on Free")
-                    ConversionBenefitBullet(text: "Up to 3 guests")
-                    ConversionBenefitBullet(text: "Portfolio-aware AI and live voice, subject to fair use")
-                    ConversionBenefitBullet(text: "Connections between companies, accounts, subscriptions, documents, and people")
-                }
+                MiloomAdditionalProBenefits()
                 .padding(.bottom, 12)
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
@@ -498,7 +482,7 @@ struct ConversionPaywallContent: View {
         return Button(action: shouldRetry ? retry : purchase) {
             HStack(spacing: 12) {
                 if isPurchasing {
-                    ProgressView().tint(Color(hex: "#1B271A"))
+                    MiloomLoadingIndicator()
                 }
                 Text(
                     isPurchasing ? "Processing…"
@@ -582,7 +566,7 @@ struct ConversionPaywallContent: View {
                 if !isPro {
                     Button(action: restore) {
                         HStack(spacing: 6) {
-                            if isRestoring { ProgressView().controlSize(.small) }
+                            if isRestoring { MiloomLoadingIndicator().controlSize(.small) }
                             Text(isRestoring ? "Restoring…" : "Restore")
                         }
                     }
@@ -649,11 +633,220 @@ struct ConversionPaywallContent: View {
 
 }
 
+struct DuoAdminMembershipView: View {
+    @Environment(AccessController.self) private var access
+    @Environment(MiloomDuoLayoutState.self) private var duoLayout
+    @Environment(AuthViewModel.self) private var auth
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+    @State private var billing: Billing?
+    @State private var isLoadingBilling = false
+
+    var close: (() -> Void)? = nil
+    let openPlans: () -> Void
+
+    private var usesNarrowComparison: Bool {
+        duoLayout.usesExpandedPortrait || duoLayout.usesStackedPortraitLayout
+    }
+
+    private struct BillingRequest: Equatable {
+        let userID: UUID
+        let productID: String
+        let periodEnd: Date?
+    }
+
+    private struct Billing {
+        let request: BillingRequest
+        let plan: String
+        var dateTitle: String? = nil
+        var date: Date? = nil
+        var priceTitle: String? = nil
+        var price: String? = nil
+    }
+
+    private var request: BillingRequest? {
+        guard !access.isBetaAccessActive, access.hasProSubscription,
+              let userID = auth.currentUser?.id,
+              let productID = access.snapshot.productId else { return nil }
+        return BillingRequest(userID: userID, productID: productID, periodEnd: access.snapshot.renewsAt)
+    }
+
+    private var activeBilling: Billing? {
+        billing?.request == request ? billing : nil
+    }
+
+    var body: some View {
+        PhoneReviewSheet(title: "Miloom Pro", subtitle: nil) {
+            if let close {
+                Button("Done", action: close)
+                    .buttonStyle(PhoneReviewButtonStyle(compact: true))
+            }
+        } content: {
+            if access.isBetaAccessActive || access.hasProSubscription {
+                membership
+                PhoneReviewPanel(title: Text("Included with Pro")) {
+                    MiloomProComparison(compactColumns: usesNarrowComparison)
+                    MiloomAdditionalProBenefits()
+                }
+            } else {
+                upgrade
+            }
+        }
+        .accessibilityIdentifier("duo.admin.membership")
+        .task(id: scenePhase == .active ? request : nil) {
+            if scenePhase == .active { await refreshBilling() }
+        }
+    }
+
+    private var upgrade: some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.panelInset) {
+            Label("Upgrade to MILOOM Pro", systemImage: "star.fill")
+                .font(PhoneBentoStyle.detailTitle)
+            Text("Every company.\nOne clear picture.")
+                .font(.title.weight(.semibold))
+                .foregroundStyle(Color.miloomGold)
+            Text("See what’s connected and what needs your attention across your businesses.")
+                .font(.subheadline)
+                .foregroundStyle(PhoneBentoStyle.secondaryInk)
+            MiloomProComparison(compactColumns: usesNarrowComparison)
+            Button("View plans", action: openPlans)
+                .buttonStyle(PhoneReviewButtonStyle(compact: true, backgroundFill: Color(hex: "#166A4E")))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(PhoneBentoSpacing.panelInset)
+        .background { PhoneReportSectionGlass() }
+    }
+
+    private var membership: some View {
+        PhoneReviewPanel(title: Text("Account details")) {
+            Label(access.isBetaAccessActive ? "MILOOM Pro — Beta Access" : "MILOOM Pro", systemImage: "checkmark.seal.fill")
+                .font(PhoneBentoStyle.detailTitle)
+                .foregroundStyle(Color.miloomGold)
+            Text(access.membershipSubtitle)
+                .font(.subheadline)
+                .foregroundStyle(PhoneBentoStyle.secondaryInk)
+
+            if !access.isBetaAccessActive {
+                if let activeBilling {
+                    LabeledContent("Plan", value: activeBilling.plan)
+                }
+
+                if let date = activeBilling?.date, let title = activeBilling?.dateTitle {
+                    LabeledContent(title, value: date.formatted(date: .abbreviated, time: .omitted))
+                } else if let trialEnd = access.snapshot.trialEndsAt, access.snapshot.status == .trial {
+                    LabeledContent("Trial ends", value: trialEnd.formatted(date: .abbreviated, time: .omitted))
+                } else if let graceEnd = access.snapshot.graceEndsAt, access.snapshot.status == .grace {
+                    LabeledContent("Grace period ends", value: graceEnd.formatted(date: .abbreviated, time: .omitted))
+                } else if let periodEnd = access.snapshot.renewsAt {
+                    LabeledContent("Current period ends", value: periodEnd.formatted(date: .abbreviated, time: .omitted))
+                }
+
+                if let title = activeBilling?.priceTitle, let price = activeBilling?.price {
+                    LabeledContent(title, value: price)
+                } else if isLoadingBilling {
+                    MiloomLoadingIndicator()
+                        .controlSize(.small)
+                        .accessibilityLabel("Loading App Store billing")
+                } else {
+                    LabeledContent("Cost", value: "See App Store")
+                }
+
+                Button("Manage Subscription") {
+                    if let url = URL(string: "https://apps.apple.com/account/subscriptions") { openURL(url) }
+                }
+                .buttonStyle(PhoneReviewButtonStyle())
+            }
+        }
+    }
+
+    private func refreshBilling() async {
+        guard let request else { return }
+        isLoadingBilling = true
+        defer { if !Task.isCancelled { isLoadingBilling = false } }
+
+        guard let product = try? await Product.products(for: [request.productID]).first,
+              let subscription = product.subscription,
+              self.request == request, !Task.isCancelled else { return }
+
+        var details = Billing(request: request, plan: product.displayName,
+                              priceTitle: "App Store price", price: product.displayPrice + PaywallBillingTerms.priceSuffix(product))
+        var mostRecent: (status: Product.SubscriptionInfo.Status, transaction: StoreKit.Transaction)?
+        if let statuses = try? await subscription.status {
+            for status in statuses {
+                guard case .verified(let transaction) = status.transaction,
+                      transaction.productID == request.productID,
+                      transaction.appAccountToken == nil || transaction.appAccountToken == request.userID,
+                      transaction.ownershipType == .purchased,
+                      transaction.revocationDate == nil,
+                      !transaction.isUpgraded,
+                      mostRecent.map({ transaction.purchaseDate > $0.transaction.purchaseDate }) ?? true else { continue }
+                mostRecent = (status, transaction)
+            }
+        }
+
+        if let mostRecent, case .verified(let renewal) = mostRecent.status.renewalInfo,
+           renewal.currentProductID == request.productID {
+            let transaction = mostRecent.transaction
+            if mostRecent.status.state == .inGracePeriod, let graceEnd = renewal.gracePeriodExpirationDate {
+                details.dateTitle = "Grace period ends"
+                details.date = graceEnd
+            } else if let expiration = renewal.renewalDate ?? transaction.expirationDate {
+                details.date = expiration
+                if !renewal.willAutoRenew {
+                    details.dateTitle = "Expires"
+                } else if mostRecent.status.state == .subscribed && expiration > Date() {
+                    details.dateTitle = "Renews"
+                } else {
+                    details.dateTitle = "Current period ended"
+                }
+            }
+
+            if renewal.willAutoRenew, let price = renewal.renewalPrice, let currency = renewal.currency {
+                let changedPlan = renewal.autoRenewPreference != nil && renewal.autoRenewPreference != request.productID
+                details.priceTitle = "Next renewal price"
+                details.price = price.formatted(.currency(code: currency.identifier)) +
+                    (changedPlan ? "" : PaywallBillingTerms.priceSuffix(product))
+            } else if !renewal.willAutoRenew, let price = transaction.price, let currency = transaction.currency {
+                details.priceTitle = "Last billed"
+                details.price = price.formatted(.currency(code: currency.identifier))
+            }
+        }
+        if self.request == request && !Task.isCancelled { billing = details }
+    }
+}
+
+private struct MiloomProComparison: View {
+    var compactColumns = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ConversionComparisonRow(feature: "Your upgrade", free: "Free", pro: "Pro", isHeader: true, compactColumns: compactColumns)
+            ConversionComparisonRow(feature: "Companies", free: "1", pro: "Unlimited", compactColumns: compactColumns)
+            ConversionComparisonRow(feature: "Live institutions", free: "1", pro: "10", compactColumns: compactColumns)
+            ConversionComparisonRow(feature: "Owner Briefing", free: "—", pro: "Included", compactColumns: compactColumns)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Miloom Free and Pro comparison")
+    }
+}
+
+private struct MiloomAdditionalProBenefits: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ConversionBenefitBullet(text: "500 uploaded documents, up from 20 on Free")
+            ConversionBenefitBullet(text: "Up to 3 guests")
+            ConversionBenefitBullet(text: "Portfolio-aware AI and live voice, subject to fair use")
+            ConversionBenefitBullet(text: "Connections between companies, accounts, subscriptions, documents, and people")
+        }
+    }
+}
+
 private struct ConversionComparisonRow: View {
     let feature: String
     let free: String
     let pro: String
     var isHeader = false
+    var compactColumns = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -662,10 +855,10 @@ private struct ConversionComparisonRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text(free)
                 .foregroundStyle(Color.white.opacity(0.50))
-                .frame(width: 48, alignment: .center)
+                .frame(width: compactColumns ? 38 : 48, alignment: .center)
             Text(pro)
                 .foregroundStyle(Color.paywallGold)
-                .frame(width: 90, alignment: .trailing)
+                .frame(width: compactColumns ? 62 : 90, alignment: .trailing)
         }
         .font(.system(size: isHeader ? 11 : 12, weight: isHeader ? .medium : .regular))
         .padding(.top, isHeader ? 0 : 9)

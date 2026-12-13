@@ -8,15 +8,21 @@ struct PhoneDocumentDetail: View {
     let companyName: String
     let onEdit: (() -> Void)?
     let onOpen: () -> Void
+    var onBack: (() -> Void)? = nil
+    var vaultCategory: String?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    private func goBack() {
+        if let onBack { onBack() } else { dismiss() }
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
                 PhoneDetailHeader(backLabel: "Back to Vault", editLabel: "Edit document",
-                                  onBack: { dismiss() }, onEdit: onEdit, logoWebsite: nil, logoInitial: "") {
+                                  onBack: goBack, onEdit: onEdit, logoWebsite: nil, logoInitial: "") {
                     Text(doc.name.isEmpty ? "Unnamed Document" : doc.name).multilineTextAlignment(.center)
                 } subtitle: { Text(companyName) }
 
@@ -34,7 +40,7 @@ struct PhoneDocumentDetail: View {
                     }
                 }
                 section("Document info") {
-                    infoRow("Category", value: CompanyDocument.normalizeType(doc.type))
+                    infoRow("Category", value: vaultCategory ?? CompanyDocument.normalizeType(doc.type))
                     Divider()
                     infoRow("Upload date", value: doc.uploadDate.flatMap { SearchText.date($0)?.formatted(date: .abbreviated, time: .omitted) } ?? doc.uploadDate ?? "")
                     if let expiry = doc.expiresAt {
@@ -51,9 +57,9 @@ struct PhoneDocumentDetail: View {
             .padding(.bottom, 104)
         }
         .scrollIndicators(.hidden)
-        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .background { EntityReportBackdrop() }
         .foregroundStyle(.white)
-        .accessibilityAction(.escape) { dismiss() }
+        .accessibilityAction(.escape, goBack)
     }
 
     private func section<Content: View>(_ title: String, inset: CGFloat = PhoneBentoSpacing.panelInset, @ViewBuilder content: () -> Content) -> some View {
@@ -142,9 +148,10 @@ private struct VaultOpenLabel: View {
     }
 }
 
-private struct PhoneVaultFile: View {
+struct PhoneVaultFile: View {
     let path: String
     let documentName: String
+    var allowsSharing = true
     let onOpenOriginal: () -> Void
 
     @State private var file: VaultPreviewFile?
@@ -157,15 +164,25 @@ private struct PhoneVaultFile: View {
     }
     private var isPDF: Bool { file?.pageCount != nil || (filename as NSString).pathExtension.lowercased() == "pdf" }
 
+    private var displayTitle: String {
+        let stem = (filename as NSString).deletingPathExtension
+        let isGeneratedScan = isPDF && stem.hasPrefix("Scan-") && UUID(uuidString: String(stem.dropFirst(5))) != nil
+        return !allowsSharing || isGeneratedScan ? documentName : filename
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             openAttachment
-            if let file {
+            if allowsSharing, let file {
                 Divider()
                 VaultShareRow(url: file.url, isFile: true)
             }
         }
-        .sheet(isPresented: $showViewer) { if let file { DocumentViewerView(url: file.url) } }
+        .sheet(isPresented: $showViewer) {
+            if let file {
+                DocumentViewerView(url: file.url, title: displayTitle, allowsSharing: allowsSharing)
+            }
+        }
         .quickLookPreview($quickLookURL)
         .task(id: path) {
             do {
@@ -194,7 +211,7 @@ private struct PhoneVaultFile: View {
                     } else {
                         ZStack {
                             PhoneBentoStyle.tile
-                            if file == nil && !failed { ProgressView("Loading preview") }
+                            if file == nil && !failed { MiloomLoadingIndicator("Loading preview") }
                             else { Label("Preview unavailable", systemImage: "doc").foregroundStyle(PhoneBentoStyle.secondaryInk) }
                         }
                     }
@@ -202,7 +219,7 @@ private struct PhoneVaultFile: View {
                 .frame(height: 206)
                 HStack {
                     VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
-                        Text(filename).font(PhoneBentoStyle.rowTitle).lineLimit(2).truncationMode(.middle)
+                        Text(displayTitle).font(PhoneBentoStyle.rowTitle).lineLimit(2).truncationMode(.middle)
                         if let count = file?.pageCount {
                             Text("PDF · \(count) \(count == 1 ? "page" : "pages")")
                                 .font(PhoneBentoStyle.rowSubtitle).foregroundStyle(PhoneBentoStyle.secondaryInk)
@@ -217,8 +234,9 @@ private struct PhoneVaultFile: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("vault.detail.openFile")
+        .disabled(!allowsSharing && file == nil)
         .contextMenu {
-            if let file { ShareLink(item: file.url) { Label("Share file", systemImage: "square.and.arrow.up") } }
+            if allowsSharing, let file { ShareLink(item: file.url) { Label("Share file", systemImage: "square.and.arrow.up") } }
         }
     }
 }

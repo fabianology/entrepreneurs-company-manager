@@ -20,6 +20,7 @@
 - Follow the existing SwiftUI/Observation architecture: `AppState` for shared data, `AppViewModel` for current coordination, and `DataRepository` for persistence.
 - Reuse existing colors, glass modifiers, sheet cards, and shared components before adding new design patterns.
 - For standard iPhone mockups and UI changes, follow the [MILOOM v3 design guide](../DESIGN.md).
+- For iPhone Duo, use the [Duo layout guide](DUO_V3.md) alongside that guide.
 - Hide scroll indicators in new designs while preserving scrolling.
 - Keep changes focused. Do not combine feature work with broad renames, architecture rewrites, dependency upgrades, or repository cleanup.
 - Ask before adding production dependencies or changing Supabase contracts, entitlements, signing, bundle identifiers, or deployment targets.

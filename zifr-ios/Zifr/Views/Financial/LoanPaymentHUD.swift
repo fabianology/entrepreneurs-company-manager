@@ -22,7 +22,7 @@ struct LoanPaymentHUD: View {
 
     var body: some View {
         NavigationStack {
-            if layout.isStandardIPhone {
+            if layout.usesV3Appearance {
                 phonePayment
             } else {
                 legacyPayment

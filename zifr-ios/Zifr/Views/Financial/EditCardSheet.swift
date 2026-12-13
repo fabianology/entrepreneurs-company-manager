@@ -122,12 +122,12 @@ struct EditCardSheet: View {
     }
 
     private var showsCardPlacement: Bool {
-        layout.isStandardIPhone && offersCardPlacement && isNew && !isInstitutionContext
+        layout.usesV3Appearance && offersCardPlacement && isNew && !isInstitutionContext
     }
 
     private var requiresCardName: Bool {
         if showsCardPlacement { return !groupUnderBank }
-        return layout.isStandardIPhone && allowsEmptyInstitution && institutionName.isEmpty
+        return layout.usesV3Appearance && allowsEmptyInstitution && institutionName.isEmpty
     }
 
     private var canSave: Bool {
@@ -649,7 +649,7 @@ struct EditCardSheet: View {
     var body: some View {
         NavigationStack {
             Group {
-                if layout.isStandardIPhone { phoneEditor } else { legacyEditor }
+                if layout.usesV3Appearance { phoneEditor } else { legacyEditor }
             }
             .disabled(isSaving)
             .sheet(isPresented: $showCardScanner) {
@@ -658,7 +658,7 @@ struct EditCardSheet: View {
                         updateCardNumber(number)
                     }
                     if let expiry = result.expiry {
-                        if layout.isStandardIPhone, let slash = expiry.firstIndex(of: "/") {
+                        if layout.usesV3Appearance, let slash = expiry.firstIndex(of: "/") {
                             card.expiry = String(expiry[...slash]) + String(expiry.suffix(2))
                         } else {
                             card.expiry = expiry
@@ -682,7 +682,7 @@ struct EditCardSheet: View {
                                 )
             }
             .onAppear {
-                if layout.isStandardIPhone {
+                if layout.usesV3Appearance {
                     guard originalPhoneCard == nil else { return }
                     originalPhoneCard = card
                 }
@@ -919,7 +919,7 @@ struct EditCardSheet: View {
             UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
             showDeleteConfirm = true
         } label: {
-            if layout.isStandardIPhone {
+            if layout.usesV3Appearance {
                 HStack {
                     Text("Delete card")
                     Spacer()

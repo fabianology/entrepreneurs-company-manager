@@ -12,8 +12,45 @@ private struct AdminProButtonStyle: ButtonStyle {
     }
 }
 
+private struct DuoAdminDetailCloseKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var duoAdminDetailClose: (() -> Void)? {
+        get { self[DuoAdminDetailCloseKey.self] }
+        set { self[DuoAdminDetailCloseKey.self] = newValue }
+    }
+}
+
+private struct AdminSettingsNavigation<Content: View>: View {
+    @Environment(\.duoAdminDetailClose) private var duoAdminDetailClose
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if duoAdminDetailClose == nil {
+            NavigationStack(root: content)
+        } else {
+            content()
+        }
+    }
+}
+
 struct AdminSettingsView: View {
+    private enum Detail: Hashable {
+        case membership, profile, inbox, alerts, export, vault, linkedAccounts
+        case collaborators, sharedItems, sessions, signOut, deleteAccount
+    }
+
+    private enum MembershipSheet: String, Identifiable {
+        case details, plans
+
+        var id: String { rawValue }
+    }
+
+    @State private var detail: Detail = .membership
     @Environment(MiloomDuoLayoutState.self) private var duoLayout
+    @Environment(\.layoutDirection) private var layoutDirection
     @Bindable var vm: AppViewModel
     @Environment(AuthViewModel.self) private var authVM
     @Environment(\.dismiss) private var dismiss
@@ -27,7 +64,7 @@ struct AdminSettingsView: View {
     @State private var showingExportAlert: Bool = false
     @State private var showingDeleteAccountSheet: Bool = false
     @State private var showingEditProfile: Bool = false
-    @State private var showingPremiumUpgrade: Bool = false
+    @State private var membershipSheet: MembershipSheet?
     @State private var showingMessages: Bool = false
     @State private var showingNotificationPreferences: Bool = false
     @State private var showingLinkedAccounts: Bool = false
@@ -69,9 +106,12 @@ struct AdminSettingsView: View {
 
     var body: some View {
         Group {
-            if duoLayout.isStandardIPhone { phoneAdmin }
+            if duoLayout.usesExpandedLandscape { duoAdmin }
+            else if hasDuoAdminSidebar { compactDuoAdmin }
+            else if duoLayout.usesV3Appearance { phoneAdmin }
             else { legacyAdmin }
         }
+        .ignoresSafeArea(.container, edges: duoLayout.extendsContentToBottomEdge ? .bottom : [])
         .navigationBarHidden(true)
         .onReceive(NotificationCenter.default.publisher(for: .miloomInvitationLinkOpened)) { notification in
             guard collaboratorsSheetNeedsDismissal else { return }
@@ -113,19 +153,17 @@ struct AdminSettingsView: View {
             EditProfileView(userEmail: $userEmail)
                 .environment(authVM)
         }
-        .sheet(isPresented: $showingPremiumUpgrade) {
-            PremiumUpgradeView()
-                .environment(authVM)
+        .sheet(item: $membershipSheet) { sheet in
+            switch sheet {
+            case .details:
+                DuoAdminMembershipView(close: { membershipSheet = nil }) { membershipSheet = .plans }
+            case .plans:
+                PremiumUpgradeView()
+                    .environment(authVM)
+            }
         }
         .sheet(isPresented: $showingMessages) {
-            NotificationInboxView(vm: vm) { route in
-                showingMessages = false
-                dismiss()
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(250))
-                    notificationRouter.enqueue(route)
-                }
-            }
+            NotificationInboxView(vm: vm, onOpenRoute: openInboxRoute)
         }
         .sheet(isPresented: $showingNotificationPreferences) {
             BriefingPreferencesSheet()
@@ -148,17 +186,174 @@ struct AdminSettingsView: View {
         }
     }
 
+    private func openDetail(_ destination: Detail, presentSheet: () -> Void) {
+        if duoLayout.usesExpandedLandscape { detail = destination }
+        else { presentSheet() }
+    }
+
+    private func signOut() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        Task { await authVM.signOut() }
+    }
+
+    private var duoAdmin: some View {
+        GeometryReader { geometry in
+            let spacing = PhoneBentoSpacing.item
+            let railWidth: CGFloat = 94
+            let width = max(0, (geometry.size.width - railWidth - spacing) / 2)
+            HStack(alignment: .top, spacing: spacing) {
+                adminDetail
+                    .id(detail)
+                    .frame(width: width, height: geometry.size.height, alignment: .top)
+                    .clipped()
+                    .environment(\.duoAdminDetailClose, { detail = .membership })
+                    .accessibilityIdentifier("duo.admin.detail")
+
+                phoneAdminSettings
+                    .frame(width: width, height: geometry.size.height, alignment: .top)
+
+                duoAdminSidebar
+                    .frame(width: railWidth - spacing)
+                    .frame(height: geometry.size.height, alignment: .bottom)
+            }
+        }
+        .ignoresSafeArea(.container, edges: .trailing)
+        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .preferredColorScheme(.dark)
+    }
+
+    private var compactDuoAdmin: some View {
+        let onLeadingEdge = duoLayout.placesSplitControlsOnLeadingEdge(in: layoutDirection)
+        let edge: HorizontalEdge = onLeadingEdge ? .leading : .trailing
+        let paddingEdge: Edge.Set = onLeadingEdge ? .leading : .trailing
+        return phoneAdminSettings
+            .safeAreaInset(edge: edge, spacing: 0) {
+                duoAdminSidebar
+                    .padding(paddingEdge, 22)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+            }
+            .ignoresSafeArea(.container, edges: paddingEdge)
+            .background { PhoneReportLightLeak().ignoresSafeArea() }
+            .preferredColorScheme(.dark)
+    }
+
+    private var hasDuoAdminSidebar: Bool {
+        duoLayout.usesExpandedDuoDesign || duoLayout.usesClosedStyleLayout
+    }
+
+    private var duoAdminSidebar: some View {
+        VStack(spacing: PhoneBentoSpacing.item) {
+            duoAdminSidebarControl {
+                Button(action: goBack) {
+                    Label("Back", systemImage: "chevron.backward")
+                        .labelStyle(.iconOnly)
+                        .font(.system(size: 20, weight: .semibold))
+                        .frame(width: 52, height: 52)
+                        .contentShape(Circle())
+                }
+                .accessibilityIdentifier("duo.admin.back")
+            }
+
+            duoAdminSidebarControl {
+                MiloomEntitySwitcher(vm: vm, selectedCompanyID: nil, usesSystemToolbar: true) {
+                    vm.returnToDashboard()
+                }
+                .frame(width: 52, height: 52)
+                .accessibilityLabel("Jump to Entity")
+                .accessibilityIdentifier("duo.admin.jumpToEntity")
+            }
+        }
+        .padding(.bottom, PhoneBentoSpacing.tileInset +
+                 (duoLayout.extendsContentToBottomEdge ? duoLayout.windowBottomSafeArea : 0))
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+    }
+
+    @ViewBuilder
+    private func duoAdminSidebarControl<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content().miloomControlGlass(.clear.interactive(), in: Circle())
+        } else {
+            content().background(.ultraThinMaterial, in: Circle())
+        }
+    }
+
+    private func goBack() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        dismiss()
+    }
+
+    @ViewBuilder
+    private var adminDetail: some View {
+        switch detail {
+        case .membership:
+            DuoAdminMembershipView {
+                membershipSheet = .plans
+            }
+        case .profile:
+            EditProfileView(userEmail: $userEmail)
+        case .inbox:
+            NotificationInboxView(vm: vm, presentation: .duoDrawer, onOpenSharedItems: {
+                detail = .sharedItems
+            }) { route in
+                openInboxRoute(route)
+            }
+        case .alerts:
+            BriefingPreferencesSheet()
+        case .export:
+            PhoneReviewSheet(title: "Export My Data", subtitle: nil) {
+                Button("Done") { detail = .membership }.buttonStyle(PhoneReviewButtonStyle(compact: true))
+            } content: {
+                PhoneReviewPanel(title: Text("Export format")) {
+                    Text("A secure download link containing all your company and financial data will be generated.")
+                    Button("Export (JSON)") { showingExportAlert = true }.buttonStyle(.bordered)
+                }
+            }
+        case .vault:
+            VaultSecuritySheet()
+        case .linkedAccounts:
+            LinkedAccountsSheet(vm: vm, appState: appState)
+        case .collaborators:
+            CollaboratorsSheet(vm: vm, appState: appState)
+        case .sharedItems:
+            SharedWithMeView()
+        case .sessions:
+            ActiveSessionsSheet()
+        case .signOut:
+            PhoneReviewSheet(title: "Sign Out This Device", subtitle: nil) {
+                Button("Cancel") { detail = .membership }.buttonStyle(PhoneReviewButtonStyle(compact: true))
+            } content: {
+                PhoneReviewPanel(title: Text("Current device")) {
+                    Text("You’ll need to sign in again to use Miloom on this device.")
+                    Button("Sign Out", role: .destructive, action: signOut).buttonStyle(.bordered)
+                }
+            }
+        case .deleteAccount:
+            DeleteAccountView()
+        }
+    }
+
+    private func openInboxRoute(_ route: NotificationRoute) {
+        showingMessages = false
+        dismiss()
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            notificationRouter.enqueue(route)
+        }
+    }
+
     private var phoneAdmin: some View {
-        ZStack {
-            PhoneReportLightLeak().ignoresSafeArea()
-            ScrollView {
-                VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
-                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.panelInset) {
-                        HStack(spacing: PhoneBentoSpacing.item) {
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                dismiss()
-                            } label: {
+        phoneAdminSettings
+            .background { PhoneReportLightLeak().ignoresSafeArea() }
+    }
+
+    private var phoneAdminSettings: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.panelInset) {
+                    HStack(spacing: PhoneBentoSpacing.item) {
+                        if !hasDuoAdminSidebar {
+                            Button(action: goBack) {
                                 Image(systemName: "chevron.left")
                                     .font(.body.weight(.semibold))
                                     .frame(width: 38, height: 38)
@@ -166,96 +361,112 @@ struct AdminSettingsView: View {
                                     .frame(width: 44, height: 44)
                             }
                             .accessibilityLabel("Back")
-                            Text("ACCOUNT & SETTINGS")
-                                .font(.callout.weight(.semibold))
-                                .accessibilityAddTraits(.isHeader)
                         }
-                        phoneProfile
+                        Text("ACCOUNT & SETTINGS")
+                            .font(.callout.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
                     }
-                    phoneSection("Notifications") {
-                        phoneLink("Inbox", icon: "tray", subtitle: "Alerts, briefings, and activity", count: appState.unreadInboxCount) {
-                            showingMessages = true
-                        }
-                        phoneDivider
-                        phoneLink("Notifications & Alerts", icon: "bell", subtitle: notificationPreferencesSummary) {
-                            showingNotificationPreferences = true
-                        }
-                    }
-                    phoneSection("Security & privacy") {
-                        Toggle(isOn: Binding(get: { authVM.isBiometricEnabled }, set: { authVM.isBiometricEnabled = $0 })) {
-                            phoneRowLabel("Require Face ID", icon: "faceid")
-                        }
-                        phoneDivider
-                        Menu {
-                            Button("Immediately") { autoLockTimeout = 0 }
-                            Button("1 Minute") { autoLockTimeout = 1 }
-                            Button("5 Minutes") { autoLockTimeout = 5 }
-                        } label: {
-                            HStack {
-                                phoneRowLabel("Auto-Lock", icon: "clock")
-                                Text(autoLockTimeout == 0 ? "Immediately" : "\(autoLockTimeout) min")
-                                    .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
-                                phoneChevron
-                            }.contentShape(Rectangle())
-                        }
-                        phoneDivider
-                        phoneLink("Export My Data", icon: "square.and.arrow.down") { showingExportAlert = true }
-                        phoneDivider
-                        Toggle(isOn: Binding(get: { aiConsentStatus == "yes" }, set: { aiConsentStatus = $0 ? "yes" : "no" })) {
-                            phoneRowLabel("AI Document Processing", icon: "wand.and.stars")
-                        }
-                        phoneDivider
-                        phoneLink("Password Vault", icon: "lock.shield", subtitle: "Encryption, recovery, and trusted devices") {
-                            showingVaultSecurity = true
-                        }
-                        .accessibilityHint("Opens password encryption and trusted device settings")
-                    }
-                    phoneSection("Account access") {
-                        phoneLink("Linked Accounts", icon: "link", subtitle: "Manage Plaid bank connections", count: activeInstitutions.count) {
-                            showingLinkedAccounts = true
-                        }
-                        phoneDivider
-                        phoneLink("Collaborators & Sharing", icon: "person.2", subtitle: "Manage access and active shares") {
-                            collaboratorsSheetNeedsDismissal = true
-                            showingCollaborators = true
-                        }
-                        if authVM.currentUser != nil {
-                            phoneDivider
-                            phoneLink("Shared items", icon: "folder", subtitle: "Items shared with you") {
-                                showingSharedItems = true
-                            }
-                        }
-                        phoneDivider
-                        phoneLink("Active Sessions", icon: "iphone", subtitle: "Manage signed-in devices",
-                                  count: authVM.activeSessions.count,
-                                  loading: authVM.isLoadingActiveSessions && authVM.activeSessions.isEmpty) {
-                            showingActiveSessions = true
-                        }
-                        .accessibilityHint("Opens signed-in device management")
-                    }
-                    phoneSection("Account actions") {
-                        Button {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            Task { await authVM.signOut() }
-                        } label: { phoneRowLabel("Sign Out This Device") }
-                        Divider()
-                        Button {
-                            UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-                            showingDeleteAccountSheet = true
-                        } label: { phoneRowLabel("Delete Account").foregroundStyle(.red) }
-                    }
+                    .frame(minHeight: hasDuoAdminSidebar ? 44 : nil, alignment: .leading)
+                    phoneProfile
                 }
-                .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
-                .padding(.top, PhoneBentoSpacing.item)
-                .padding(.bottom, PhoneBentoSpacing.section)
+                settingsSections
             }
-            .scrollIndicators(.hidden)
-            .refreshable { await authVM.fetchActiveSessions() }
+            .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+            .padding(.top, PhoneBentoSpacing.item)
+            .padding(.bottom, PhoneBentoSpacing.section)
         }
+        .scrollIndicators(.hidden)
+        .miloomRefreshable { await authVM.fetchActiveSessions() }
         .foregroundStyle(.white)
         .buttonStyle(.plain)
+        .accessibilityIdentifier("duo.admin.settings")
         .sheet(isPresented: $showingSharedItems) {
             SharedWithMeView()
+        }
+    }
+
+    @ViewBuilder
+    private var settingsSections: some View {
+        phoneSection("Notifications") {
+            phoneLink(.inbox, "Inbox", icon: "tray", subtitle: "Alerts, briefings, and activity", count: appState.unreadInboxCount) {
+                openDetail(.inbox) { showingMessages = true }
+            }
+            phoneDivider
+            phoneLink(.alerts, "Notifications & Alerts", icon: "bell", subtitle: notificationPreferencesSummary) {
+                openDetail(.alerts) { showingNotificationPreferences = true }
+            }
+        }
+        phoneSection("Security & privacy") {
+            Toggle(isOn: Binding(get: { authVM.isBiometricEnabled }, set: { authVM.isBiometricEnabled = $0 })) {
+                phoneRowLabel("Require Face ID", icon: "faceid")
+            }
+            phoneDivider
+            Menu {
+                Button("Immediately") { autoLockTimeout = 0 }
+                Button("1 Minute") { autoLockTimeout = 1 }
+                Button("5 Minutes") { autoLockTimeout = 5 }
+            } label: {
+                HStack {
+                    phoneRowLabel("Auto-Lock", icon: "clock")
+                    Text(autoLockTimeout == 0 ? "Immediately" : "\(autoLockTimeout) min")
+                        .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    phoneChevron
+                }.contentShape(Rectangle())
+            }
+            phoneDivider
+            phoneLink(.export, "Export My Data", icon: "square.and.arrow.down") { openDetail(.export) { showingExportAlert = true } }
+            phoneDivider
+            Toggle(isOn: Binding(get: { aiConsentStatus == "yes" }, set: { aiConsentStatus = $0 ? "yes" : "no" })) {
+                phoneRowLabel("AI Document Processing", icon: "wand.and.stars")
+            }
+            phoneDivider
+            phoneLink(.vault, "Password Vault", icon: "lock.shield", subtitle: "Encryption, recovery, and trusted devices") {
+                openDetail(.vault) { showingVaultSecurity = true }
+            }
+            .accessibilityHint("Opens password encryption and trusted device settings")
+        }
+        phoneSection("Account access") {
+            phoneLink(.linkedAccounts, "Linked Accounts", icon: "link", subtitle: "Manage Plaid bank connections", count: activeInstitutions.count) {
+                openDetail(.linkedAccounts) { showingLinkedAccounts = true }
+            }
+            phoneDivider
+            phoneLink(.collaborators, "Collaborators & Sharing", icon: "person.2", subtitle: "Manage access and active shares") {
+                openDetail(.collaborators) {
+                    collaboratorsSheetNeedsDismissal = true
+                    showingCollaborators = true
+                }
+            }
+            if authVM.currentUser != nil {
+                phoneDivider
+                phoneLink(.sharedItems, "Shared items", icon: "folder", subtitle: "Items shared with you") {
+                    openDetail(.sharedItems) { showingSharedItems = true }
+                }
+            }
+            phoneDivider
+            phoneLink(.sessions, "Active Sessions", icon: "iphone", subtitle: "Manage signed-in devices",
+                      count: authVM.activeSessions.count,
+                      loading: authVM.isLoadingActiveSessions && authVM.activeSessions.isEmpty) {
+                openDetail(.sessions) { showingActiveSessions = true }
+            }
+            .accessibilityHint("Opens signed-in device management")
+        }
+        phoneSection("Account actions") {
+            if duoLayout.usesExpandedLandscape {
+                phoneLink(.signOut, "Sign Out This Device", icon: "rectangle.portrait.and.arrow.right") {
+                    detail = .signOut
+                }
+                phoneDivider
+                phoneLink(.deleteAccount, "Delete Account", icon: "trash", destructive: true) {
+                    detail = .deleteAccount
+                }
+            } else {
+                Button(action: signOut) { phoneRowLabel("Sign Out This Device") }
+                Divider()
+                Button {
+                    UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                    showingDeleteAccountSheet = true
+                } label: { phoneRowLabel("Delete Account").foregroundStyle(.red) }
+            }
         }
     }
 
@@ -263,7 +474,7 @@ struct AdminSettingsView: View {
         VStack(spacing: PhoneBentoSpacing.label) {
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                showingEditProfile = true
+                openDetail(.profile) { showingEditProfile = true }
             } label: {
                 HStack(spacing: PhoneBentoSpacing.tileInset) {
                     ZStack {
@@ -287,14 +498,25 @@ struct AdminSettingsView: View {
                 }
                 .padding(PhoneBentoSpacing.tileInset)
                 .frame(minHeight: 72)
-                .background { PhoneDashboardHeaderGlass() }
+                .background {
+                    if !isSelected(.profile) { PhoneDashboardHeaderGlass() }
+                }
+                .padding(.top, duoLayout.usesExpandedLandscape ? PhoneBentoSpacing.panelInset : 0)
                 .contentShape(Rectangle())
+                .modifier(selectedDetail(.profile))
             }
+            .accessibilityAddTraits(isSelected(.profile) ? .isSelected : [])
             let beta = accessController.isBetaAccessActive
             let title = beta ? "MILOOM Pro — Beta Access" : accessController.hasProSubscription ? "Manage MILOOM Pro" : "Upgrade to MILOOM Pro"
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                if !beta { showingPremiumUpgrade = true }
+                if duoLayout.usesExpandedLandscape {
+                    detail = .membership
+                } else if duoLayout.usesDuoPortraitOrStacked && (beta || accessController.hasProSubscription) {
+                    membershipSheet = .details
+                } else if !beta {
+                    membershipSheet = .plans
+                }
             } label: {
                 HStack {
                     phoneRowLabel(title, icon: beta || accessController.hasProSubscription ? "checkmark.seal.fill" : "star.fill",
@@ -302,11 +524,38 @@ struct AdminSettingsView: View {
                     if beta { Image(systemName: "checkmark").foregroundStyle(Color.miloomGold) }
                     else { phoneChevron }
                 }
+                .padding(.bottom, duoLayout.usesExpandedLandscape ? PhoneBentoSpacing.panelInset : 0)
                 .contentShape(Rectangle())
+                .modifier(selectedDetail(.membership))
+            }
+            .accessibilityAddTraits(isSelected(.membership) ? .isSelected : [])
+        }
+        .padding(.horizontal, PhoneBentoSpacing.panelInset)
+        .padding(.vertical, duoLayout.usesExpandedLandscape ? 0 : PhoneBentoSpacing.panelInset)
+        .clipShape(RoundedRectangle(cornerRadius: PhoneBentoStyle.panelRadius))
+        .background { PhoneReportSectionGlass() }
+    }
+
+    private func isSelected(_ destination: Detail) -> Bool {
+        duoLayout.usesExpandedLandscape && detail == destination
+    }
+
+    private func selectedDetail(_ destination: Detail) -> SelectedAdminDetail {
+        SelectedAdminDetail(isSelected: isSelected(destination))
+    }
+
+    private struct SelectedAdminDetail: ViewModifier {
+        let isSelected: Bool
+
+        func body(content: Content) -> some View {
+            content.background {
+                if isSelected {
+                    Rectangle()
+                        .fill(PhoneBentoStyle.activeReportTile.opacity(0.72))
+                        .padding(.horizontal, -PhoneBentoSpacing.panelInset)
+                }
             }
         }
-        .padding(PhoneBentoSpacing.panelInset)
-        .background { PhoneReportSectionGlass() }
     }
 
     private func phoneSection<Rows: View>(_ title: String, @ViewBuilder rows: () -> Rows) -> some View {
@@ -314,6 +563,7 @@ struct AdminSettingsView: View {
             Text(title).phoneSectionHeading()
             VStack(spacing: 0, content: rows)
                 .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                .clipShape(RoundedRectangle(cornerRadius: PhoneBentoStyle.panelRadius))
                 .background { PhoneReportSectionGlass() }
         }
     }
@@ -350,16 +600,18 @@ struct AdminSettingsView: View {
         .contentShape(Rectangle())
     }
 
-    private func phoneLink(_ title: String, icon: String, subtitle: String? = nil,
-                           count: Int = 0, loading: Bool = false, action: @escaping () -> Void) -> some View {
+    private func phoneLink(_ destination: Detail, _ title: String, icon: String, subtitle: String? = nil,
+                           count: Int = 0, loading: Bool = false, destructive: Bool = false,
+                           action: @escaping () -> Void) -> some View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             action()
         } label: {
             HStack {
                 phoneRowLabel(title, icon: icon, subtitle: subtitle)
+                    .foregroundStyle(destructive ? .red : .white)
                 if loading {
-                    ProgressView().controlSize(.small).accessibilityLabel("Loading active sessions")
+                    MiloomLoadingIndicator().controlSize(.small).accessibilityLabel("Loading active sessions")
                 } else if count > 0 {
                     Text("\(count)").font(.caption.weight(.semibold)).monospacedDigit()
                         .padding(.horizontal, 8).padding(.vertical, 4)
@@ -368,7 +620,9 @@ struct AdminSettingsView: View {
                 phoneChevron
             }
             .contentShape(Rectangle())
+            .modifier(selectedDetail(destination))
         }
+        .accessibilityAddTraits(isSelected(destination) ? .isSelected : [])
     }
 
     private var legacyAdmin: some View {
@@ -495,7 +749,7 @@ struct AdminSettingsView: View {
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         if !accessController.isBetaAccessActive {
-                            showingPremiumUpgrade = true
+                            membershipSheet = .plans
                         }
                     } label: {
                         HStack(spacing: 14) {
@@ -806,7 +1060,7 @@ struct AdminSettingsView: View {
                             Spacer()
 
                             if authVM.isLoadingActiveSessions && authVM.activeSessions.isEmpty {
-                                ProgressView()
+                                MiloomLoadingIndicator()
                                     .controlSize(.small)
                                     .tint(Color.zifrGold)
                                     .accessibilityLabel("Loading active sessions")
@@ -881,7 +1135,7 @@ struct AdminSettingsView: View {
                 }
                 .padding(.bottom, 60)
             }
-            .refreshable {
+            .miloomRefreshable {
                 await authVM.fetchActiveSessions()
             }
         }
@@ -1248,6 +1502,7 @@ private final class VaultSecurityController {
 
 private struct VaultSecuritySheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.duoAdminDetailClose) private var duoAdminDetailClose
     @Environment(AppState.self) private var appState
     @Environment(MiloomDuoLayoutState.self) private var layout
     private enum PhonePage: Hashable {
@@ -1255,7 +1510,7 @@ private struct VaultSecuritySheet: View {
     }
     @State private var phonePage = PhonePage.overview
     @State private var recoveryPresentation = 0
-    private var isPhone: Bool { layout.isStandardIPhone }
+    private var isPhone: Bool { layout.usesV3Appearance }
 
     @State private var controller = VaultSecurityController()
     @State private var showingMigrationConfirmation = false
@@ -1278,7 +1533,7 @@ private struct VaultSecuritySheet: View {
     @State private var pendingAlert: VaultAlert?
 
     var body: some View {
-        NavigationStack {
+        AdminSettingsNavigation {
             ScrollView {
                 VStack(alignment: .leading, spacing: isPhone ? PhoneBentoSpacing.section : 20) {
                     if isPhone {
@@ -1310,7 +1565,9 @@ private struct VaultSecuritySheet: View {
                 if isPhone { phoneHeader }
             }
             .background {
-                if isPhone { PhoneReportLightLeak().ignoresSafeArea() }
+                if isPhone {
+                    if duoAdminDetailClose == nil { PhoneReportLightLeak().ignoresSafeArea() }
+                }
                 else { Color(hex: "#1C1C1E") }
             }
             .navigationTitle("Password Vault")
@@ -1324,7 +1581,7 @@ private struct VaultSecuritySheet: View {
                         Text("Password Vault").font(.system(size: 17, weight: .bold)).foregroundStyle(Color.zifrGold)
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { dismiss() }.fontWeight(.semibold)
+                        Button("Done") { duoAdminDetailClose?() ?? dismiss() }.fontWeight(.semibold)
                     }
                 }
             }
@@ -1333,7 +1590,7 @@ private struct VaultSecuritySheet: View {
                     ZStack {
                         Color.black.opacity(0.32).ignoresSafeArea()
                         VStack(spacing: 14) {
-                            ProgressView().tint(Color.zifrGold)
+                            MiloomLoadingIndicator()
                             Text(operation)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
@@ -1358,7 +1615,7 @@ private struct VaultSecuritySheet: View {
             }
         }
         .task { await controller.load() }
-        .refreshable { await controller.load() }
+        .miloomRefreshable { await controller.load() }
         .confirmationDialog("Encrypt Existing Passwords?", isPresented: $showingMigrationConfirmation, titleVisibility: .visible) {
             Button("Encrypt Existing Passwords") {
                 Task {
@@ -1433,7 +1690,7 @@ private struct VaultSecuritySheet: View {
             }
             Text("PASSWORD VAULT").font(.callout.weight(.semibold)).accessibilityAddTraits(.isHeader)
             Spacer()
-            Button("Done") { dismiss() }.font(PhoneBentoStyle.rowTitle)
+            Button("Done") { duoAdminDetailClose?() ?? dismiss() }.font(PhoneBentoStyle.rowTitle)
                 .buttonStyle(.bordered).buttonBorderShape(.capsule).frame(minHeight: 44)
         }
         .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
@@ -1585,7 +1842,7 @@ private struct VaultSecuritySheet: View {
         vaultCard("Vault status", icon: "key.viewfinder") {
             if (controller.isLoading || (isPhone && !controller.hasLoaded)) && controller.overview == nil {
                 HStack(spacing: 12) {
-                    ProgressView().tint(Color.zifrGold)
+                    MiloomLoadingIndicator()
                     Text("Checking vault security…").foregroundStyle(.secondary)
                 }
                 .frame(minHeight: 52)
@@ -2072,6 +2329,7 @@ struct ActiveSessionsSheet: View {
     @Environment(AuthViewModel.self) private var authVM
     @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.duoAdminDetailClose) private var duoAdminDetailClose
     @Environment(\.scenePhase) private var scenePhase
     @State private var sessionToRevoke: ActiveSession?
     @State private var showingSignOutOtherSessionsConfirmation = false
@@ -2088,7 +2346,7 @@ struct ActiveSessionsSheet: View {
 
     var body: some View {
         Group {
-            if layout.isStandardIPhone { phoneSheet } else { legacySheet }
+            if layout.usesV3Appearance { phoneSheet } else { legacySheet }
         }
         .task {
             await authVM.fetchActiveSessions()
@@ -2127,7 +2385,7 @@ struct ActiveSessionsSheet: View {
         let others = sessions.filter { !$0.isCurrent }
         return PhoneReviewSheet(title: "Active sessions",
                                 subtitle: "\(sessions.count) signed-in \(sessions.count == 1 ? "device" : "devices")") {
-            Button("Done") { dismiss() }.buttonStyle(PhoneReviewButtonStyle(compact: true))
+            Button("Done") { duoAdminDetailClose?() ?? dismiss() }.buttonStyle(PhoneReviewButtonStyle(compact: true))
         } content: {
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
                 HStack {
@@ -2169,7 +2427,7 @@ struct ActiveSessionsSheet: View {
                 .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
                 .padding(.horizontal, PhoneBentoSpacing.panelInset)
         }
-        .refreshable { await authVM.fetchActiveSessions() }
+        .miloomRefreshable { await authVM.fetchActiveSessions() }
     }
 
     private var refreshButton: some View {
@@ -2178,7 +2436,7 @@ struct ActiveSessionsSheet: View {
             Task { await authVM.fetchActiveSessions() }
         } label: {
             if authVM.isLoadingActiveSessions && !authVM.activeSessions.isEmpty {
-                ProgressView()
+                MiloomLoadingIndicator()
                     .controlSize(.small)
                     .tint(Color.zifrGold)
             } else {
@@ -2225,7 +2483,7 @@ struct ActiveSessionsSheet: View {
                                 HStack(spacing: 12) {
                                     Group {
                                         if authVM.isSigningOutOtherSessions {
-                                            ProgressView()
+                                            MiloomLoadingIndicator()
                                                 .controlSize(.small)
                                                 .tint(.red)
                                         } else {
@@ -2281,7 +2539,7 @@ struct ActiveSessionsSheet: View {
                 .padding(.top, 16)
                 .padding(.bottom, 40)
             }
-            .refreshable {
+            .miloomRefreshable {
                 await authVM.fetchActiveSessions()
             }
             .background(Color(hex: "#1C1C1E"))
@@ -2298,7 +2556,7 @@ struct ActiveSessionsSheet: View {
 
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
-                        dismiss()
+                        duoAdminDetailClose?() ?? dismiss()
                     }
                     .fontWeight(.semibold)
                 }
@@ -2310,7 +2568,7 @@ struct ActiveSessionsSheet: View {
     private var sessionsContent: some View {
         if authVM.isLoadingActiveSessions && authVM.activeSessions.isEmpty {
             VStack(spacing: 12) {
-                ProgressView()
+                MiloomLoadingIndicator()
                     .controlSize(.regular)
                     .tint(Color.zifrGold)
                 Text("Loading signed-in devices…")
@@ -2346,7 +2604,7 @@ struct ActiveSessionsSheet: View {
             ForEach(sessions) { session in
                 SessionRow(
                     session: session,
-                    phoneStyle: layout.isStandardIPhone,
+                    phoneStyle: layout.usesV3Appearance,
                     isRevoking: authVM.revokingSessionID == session.id,
                     onRevoke: {
                         sessionToRevoke = session
@@ -2473,7 +2731,7 @@ struct SessionRow: View {
                     onRevoke?()
                 } label: {
                     if isRevoking {
-                        ProgressView()
+                        MiloomLoadingIndicator()
                             .controlSize(.small)
                             .tint(.red)
                             .frame(minWidth: 58)
@@ -2616,7 +2874,7 @@ struct LinkedAccountRow: View {
     
     var body: some View {
         Group {
-            if layout.isStandardIPhone { phoneSheet } else { legacySheet }
+            if layout.usesV3Appearance { phoneSheet } else { legacySheet }
         }
         .alert("Unlink Connection?", isPresented: $showingUnlinkAlert) {
             Button("Cancel", role: .cancel) {}
@@ -2755,9 +3013,9 @@ struct LinkedAccountRow: View {
         PlaidLinkButton(
             companyId: inst.companyId,
             institutionId: inst.id,
-            buttonText: layout.isStandardIPhone ? "Reconnect" : "Fix",
+            buttonText: layout.usesV3Appearance ? "Reconnect" : "Fix",
             isReconnect: true,
-            phoneRepairStyle: layout.isStandardIPhone,
+            phoneRepairStyle: layout.usesV3Appearance,
             onSuccess: { _, _, _ in
                 var updatedInst = inst
                 updatedInst.isDisconnected = false
@@ -2806,8 +3064,7 @@ struct LinkedAccountRow: View {
                     } label: {
                         Group {
                             if isUnlinking {
-                                ProgressView()
-                                    .tint(.red)
+                                MiloomLoadingIndicator()
                             } else {
                                 Text("Unlink")
                                     .font(.system(size: 12, weight: .bold))
@@ -2950,6 +3207,7 @@ struct LinkedAccountsSheet: View {
     let appState: AppState
     @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.duoAdminDetailClose) private var duoAdminDetailClose
     @State private var unlinkConfirmation: String?
     
     private var activeInstitutions: [Institution] {
@@ -2978,7 +3236,7 @@ struct LinkedAccountsSheet: View {
     
     var body: some View {
         Group {
-            if layout.isStandardIPhone { phoneSheet } else { legacySheet }
+            if layout.usesV3Appearance { phoneSheet } else { legacySheet }
         }
         .presentationDetents([.fraction(0.86), .large])
         .presentationDragIndicator(.visible)
@@ -2989,7 +3247,7 @@ struct LinkedAccountsSheet: View {
         let count = activeInstitutions.count
         return PhoneReviewSheet(title: "Linked accounts",
                                 subtitle: "\(count) linked \(count == 1 ? "institution" : "institutions")") {
-            Button("Done") { dismiss() }.buttonStyle(PhoneReviewButtonStyle(compact: true))
+            Button("Done") { duoAdminDetailClose?() ?? dismiss() }.buttonStyle(PhoneReviewButtonStyle(compact: true))
         } content: {
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
                 Text("Institutions").phoneSectionHeading()
@@ -3031,7 +3289,7 @@ struct LinkedAccountsSheet: View {
                             plaidItem: item,
                             vm: vm,
                             appState: appState,
-                            initiallyExpanded: layout.isStandardIPhone && inst.id == activeInstitutions.first?.id,
+                            initiallyExpanded: layout.usesV3Appearance && inst.id == activeInstitutions.first?.id,
                             onUnlinked: { unlinkConfirmation = $0 }
                         )
                     }
@@ -3062,7 +3320,7 @@ struct LinkedAccountsSheet: View {
 
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
-                        dismiss()
+                        duoAdminDetailClose?() ?? dismiss()
                     }
                     .fontWeight(.semibold)
                 }
@@ -3091,6 +3349,7 @@ struct CollaboratorsSheet: View {
     let appState: AppState
     @Environment(AuthViewModel.self) private var authVM
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.duoAdminDetailClose) private var duoAdminDetailClose
     @Environment(MiloomDuoLayoutState.self) private var layout
 
     private enum PhoneAccessAction { case manage, block, unblock }
@@ -3174,12 +3433,11 @@ struct CollaboratorsSheet: View {
     }
     
     var body: some View {
-        NavigationStack {
+        AdminSettingsNavigation {
             Group {
                 if isLoading {
                     VStack {
-                        ProgressView()
-                            .tint(Color.zifrGold)
+                        MiloomLoadingIndicator()
                             .scaleEffect(1.2)
                         Text("Loading collaborators...")
                             .font(.system(size: 13, weight: .medium))
@@ -3197,10 +3455,10 @@ struct CollaboratorsSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: layout.isStandardIPhone ? PhoneBentoSpacing.section : 16) {
+                        LazyVStack(alignment: .leading, spacing: layout.usesV3Appearance ? PhoneBentoSpacing.section : 16) {
                             let groups = groupedCollaborators
                             ForEach(groups) { group in
-                                let isFirst = layout.isStandardIPhone && group.id == groups.first?.id
+                                let isFirst = layout.usesV3Appearance && group.id == groups.first?.id
                                 VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
                                     if isFirst { Text("Shared access").phoneSectionHeading() }
                                     EntityCollaboratorsCard(
@@ -3217,7 +3475,7 @@ struct CollaboratorsSheet: View {
                             }
 
                             if !uncategorizedShares.isEmpty {
-                                if layout.isStandardIPhone {
+                                if layout.usesV3Appearance {
                                     phoneOtherShares
                                 } else {
                                     UncategorizedCollaboratorsCard(
@@ -3230,7 +3488,7 @@ struct CollaboratorsSheet: View {
                             }
 
                             if !blockedCollaborators.isEmpty {
-                                if layout.isStandardIPhone {
+                                if layout.usesV3Appearance {
                                     phoneBlockedPeople
                                 } else {
                                     BlockedCollaboratorsCard(blocks: blockedCollaborators) { block in
@@ -3244,19 +3502,19 @@ struct CollaboratorsSheet: View {
                         .padding(.top, 16)
                         .padding(.bottom, 40)
                     }
-                    .scrollIndicators(layout.isStandardIPhone ? .hidden : .automatic)
-                    .refreshable {
+                    .scrollIndicators(layout.usesV3Appearance ? .hidden : .automatic)
+                    .miloomRefreshable {
                         await loadCollaborators()
                     }
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if layout.isStandardIPhone {
+                if layout.usesV3Appearance {
                     HStack(spacing: PhoneBentoSpacing.item) {
                         Text("COLLABORATORS & SHARING")
                             .font(.callout.weight(.semibold)).accessibilityAddTraits(.isHeader)
                         Spacer(minLength: 0)
-                        Button("Done") { dismiss() }
+                        Button("Done") { duoAdminDetailClose?() ?? dismiss() }
                             .font(PhoneBentoStyle.rowTitle)
                             .buttonStyle(.bordered).buttonBorderShape(.capsule)
                             .frame(minHeight: 44)
@@ -3266,23 +3524,25 @@ struct CollaboratorsSheet: View {
                 }
             }
             .background {
-                if layout.isStandardIPhone { PhoneReportLightLeak().ignoresSafeArea() }
+                if layout.usesV3Appearance {
+                    if duoAdminDetailClose == nil { PhoneReportLightLeak().ignoresSafeArea() }
+                }
                 else { Color(hex: "#1C1C1E") }
             }
             .navigationTitle("Collaborators & Sharing")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color(hex: "#1C1C1E"), for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar(layout.isStandardIPhone ? .hidden : .visible, for: .navigationBar)
+            .toolbar(layout.usesV3Appearance ? .hidden : .visible, for: .navigationBar)
             .toolbar {
-                if !layout.isStandardIPhone {
+                if !layout.usesV3Appearance {
                     ToolbarItem(placement: .principal) {
                         Text("Collaborators & Sharing")
                             .font(.system(size: 17, weight: .bold))
                             .foregroundStyle(Color(hex: "#C1AA78"))
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { dismiss() }.fontWeight(.semibold)
+                        Button("Done") { duoAdminDetailClose?() ?? dismiss() }.fontWeight(.semibold)
                     }
                 }
             }
@@ -3290,7 +3550,7 @@ struct CollaboratorsSheet: View {
         .task {
             await loadCollaborators()
         }
-        .preferredColorScheme(layout.isStandardIPhone ? .dark : nil)
+        .preferredColorScheme(layout.usesV3Appearance ? .dark : nil)
         .sheet(isPresented: Binding(get: { phoneAction != nil }, set: { if !$0 { phoneAction = nil } })) {
             phoneActionSheet
         }
@@ -3354,7 +3614,7 @@ struct CollaboratorsSheet: View {
         guard canManage(access) else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         selectedAccess = access
-        if layout.isStandardIPhone { phoneAction = .manage }
+        if layout.usesV3Appearance { phoneAction = .manage }
         else { showingRevokeOptions = true }
     }
 
@@ -3628,7 +3888,7 @@ struct EntityCollaboratorsCard: View {
     @State private var isDocumentsExpanded: Bool = false
     
     var body: some View {
-        if layout.isStandardIPhone { phoneCard } else { legacyCard }
+        if layout.usesV3Appearance { phoneCard } else { legacyCard }
     }
 
     private var phoneCard: some View {
@@ -3642,8 +3902,18 @@ struct EntityCollaboratorsCard: View {
                         Text(group.company.structure).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    let count = group.companyShares.count + group.bankShares.count + group.subscriptionShares.count + group.documentShares.count
-                    Text(count == 1 ? "1 share" : "\(count) shares").font(.caption).foregroundStyle(.secondary)
+                    let access = group.companyShares + group.bankShares + group.subscriptionShares + group.documentShares
+                    if layout.isDuoDevice {
+                        let pending = access.filter(\.isPendingInvitation).count
+                        let active = access.filter { $0.accessKind == "direct" && $0.status == "Active" }.count
+                        VStack(alignment: .trailing, spacing: 3) {
+                            if active > 0 { Text("\(active) active").foregroundStyle(.secondary) }
+                            if pending > 0 { Text("\(pending) pending").foregroundStyle(Color.miloomGold) }
+                        }
+                        .font(.caption)
+                    } else {
+                        Text(access.count == 1 ? "1 share" : "\(access.count) shares").font(.caption).foregroundStyle(.secondary)
+                    }
                     DisclosureStateChevron(isExpanded: isExpanded)
                 }
                 .padding(PhoneBentoSpacing.panelInset).contentShape(Rectangle())
@@ -3854,6 +4124,10 @@ struct EntityCollaboratorsCard: View {
 }
 
 private extension ManagedResourceAccess {
+    var isPendingInvitation: Bool {
+        accessKind == "invitation" && status.caseInsensitiveCompare("pending") == .orderedSame
+    }
+
     func displayResource(in appState: AppState) -> String {
         switch resourceType.lowercased() {
         case "company": return appState.companies.first(where: { $0.id == companyId })?.name ?? "Entity"
@@ -3872,6 +4146,7 @@ private extension ManagedResourceAccess {
 }
 
 private struct PhoneManagedAccessRow: View {
+    @Environment(MiloomDuoLayoutState.self) private var layout
     let access: ManagedResourceAccess
     let resource: String?
     let canManage: Bool
@@ -3885,17 +4160,26 @@ private struct PhoneManagedAccessRow: View {
         HStack(spacing: PhoneBentoSpacing.label) {
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
                 Text(access.email).font(PhoneBentoStyle.rowTitle)
-                let status = Text(access.status.capitalized)
-                    .foregroundColor(access.status.lowercased() == "pending" ? .zifrGold : .secondary)
-                (Text(access.role + " · ") + status + Text(resource.map { " · " + $0 } ?? ""))
-                    .font(PhoneBentoStyle.rowSubtitle).foregroundStyle(.secondary)
+                if layout.isDuoDevice {
+                    let scope = DuoShareScopeSummary.title(for: access.resourceType,
+                                                          named: resource ?? EntitySharingScope.company.title)
+                    Text(scope).font(PhoneBentoStyle.rowSubtitle).foregroundStyle(.secondary)
+                    Text("\(access.role) · \(access.isPendingInvitation ? "Invitation pending" : access.status.capitalized)")
+                        .font(PhoneBentoStyle.rowSubtitle)
+                        .foregroundStyle(access.isPendingInvitation ? Color.miloomGold : Color.secondary)
+                } else {
+                    let status = Text(access.status.capitalized)
+                        .foregroundColor(access.status.lowercased() == "pending" ? .zifrGold : .secondary)
+                    (Text(access.role + " · ") + status + Text(resource.map { " · " + $0 } ?? ""))
+                        .font(PhoneBentoStyle.rowSubtitle).foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: 0)
             if access.accessKind == "invitation" && canResend {
                 Button(action: onResend) {
                     ZStack {
                         Circle().fill(Color.zifrGold.opacity(0.12))
-                        if isResending { ProgressView().controlSize(.small) }
+                        if isResending { MiloomLoadingIndicator().controlSize(.small) }
                         else { Image(systemName: "paperplane").foregroundStyle(Color.zifrGold) }
                     }
                     .frame(width: 32, height: 32).frame(width: 44, height: 44).contentShape(Rectangle())
@@ -4014,7 +4298,7 @@ struct NestedCollaboratorRow: View {
                             .fill(Color.zifrGold.opacity(0.1))
                             .frame(width: 32, height: 32)
                         if isResending {
-                            ProgressView()
+                            MiloomLoadingIndicator()
                                 .controlSize(.small)
                                 .tint(Color.zifrGold)
                         } else {

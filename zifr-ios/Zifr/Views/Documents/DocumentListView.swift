@@ -2,6 +2,7 @@ import SwiftUI
 import SafariServices
 import PhotosUI
 import PDFKit
+import VisionKit
 
 struct DocumentListView: View {
     enum Presentation {
@@ -9,6 +10,7 @@ struct DocumentListView: View {
         case scrolling
         case categories
         case attachments
+        case detail
     }
 
     let company: Company
@@ -18,11 +20,18 @@ struct DocumentListView: View {
     var canEdit: Bool = true
     var presentation: Presentation = .combined
     var categorySelection: Binding<String>?
+    var landscapeSelection: Binding<UUID?>?
     var topContentInset: CGFloat?
     var phoneReportShare: AnyView?
     var phoneReportNavigation: AnyView?
+    @Environment(MiloomDuoLayoutState.self) private var layout
+    private var usesV3Vault: Bool { phoneReportShare != nil || (layout.isDuoDevice && !onboardingState.isTutorialActive) }
+    @Environment(\.duoFloatingFooterHeight) private var floatingFooterHeight
+    @Environment(\.usesDuoSidebarBack) private var usesSidebarBack
     @State private var phoneDetailID: UUID?
+    @State private var editingDetailDocument = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .title3) private var vaultActionHeight: CGFloat = 46
     @Environment(AppState.self) private var appState
     @Environment(OnboardingStateManager.self) private var onboardingState
     @Environment(AuthViewModel.self) private var authVM
@@ -50,12 +59,19 @@ struct DocumentListView: View {
     @State private var openURL: IdentifiableURL? = nil
     @State private var localSelectedType = "All"
     @State private var receiptQuery = ""
+    @FocusState private var receiptSearchFocused: Bool
     @State private var receiptYear = "All years"
     @State private var receiptCategory = "All categories"
     @State private var receiptReview: BusinessExpenseReview?
     @State private var documentOpenError = false
     @State private var isScanning = false
     @State private var isProcessingScan = false
+    @State private var capturedPages: [UIImage] = []
+    @State private var scanDraft: CompanyDocument?
+    @State private var scanFileToDiscard: URL?
+    @State private var savedScan: CompanyDocument?
+    @State private var revealScannedDocumentID: UUID?
+    @State private var scanError: String?
     @State private var showShareSheet = false
     @State private var shareResourceId: UUID = UUID()
     @State private var shareResourceType: String = "all_documents"
@@ -73,13 +89,23 @@ struct DocumentListView: View {
     }
 
     private var scanButtonBottomInset: CGFloat {
-        // The parent reserves its command bar with safeAreaInset. Only the
-        // designed gap belongs here, not another window's home-indicator inset.
-        hideActionBar ? 10 : 20
+        // Keep Scan above the floating Search row when sharing a Duo pane.
+        (hideActionBar ? 10 : 20) + floatingFooterHeight
+    }
+
+    private var usesExpandedVaultDesign: Bool {
+        layout.usesExpandedDuoDesign && !onboardingState.isTutorialActive
     }
 
     var grouped: [String: [CompanyDocument]] {
-        Dictionary(grouping: documents, by: { CompanyDocument.normalizeType($0.type) })
+        Dictionary(grouping: documents) {
+            usesExpandedVaultDesign ? $0.landscapeVaultType : CompanyDocument.normalizeType($0.type)
+        }
+    }
+
+    private var landscapeDocument: CompanyDocument? {
+        guard let id = landscapeSelection?.wrappedValue else { return nil }
+        return documents.first { $0.id == id }
     }
 
     private var selectedType: String {
@@ -87,6 +113,9 @@ struct DocumentListView: View {
     }
 
     private func selectType(_ type: String) {
+        if let doc = landscapeDocument, type != "All", doc.landscapeVaultType != type {
+            landscapeSelection?.wrappedValue = nil
+        }
         if let categorySelection {
             categorySelection.wrappedValue = type
         } else {
@@ -96,88 +125,101 @@ struct DocumentListView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            switch presentation {
-            case .combined:
-                if let phoneReportShare {
-                    phoneVault(share: phoneReportShare)
-                        .navigationDestination(isPresented: Binding(
-                            get: { phoneDetailID != nil },
-                            set: { if !$0 { phoneDetailID = nil } }
-                        )) {
-                            if let doc = documents.first(where: { $0.id == phoneDetailID }) {
-                                PhoneDocumentDetail(doc: doc, companyName: company.name,
-                                                    onEdit: canEditDocument(doc) ? { editingDoc = doc } : nil,
-                                                    onOpen: { openDocument(doc) })
-                                    .id(doc.id)
-                                    .overlay(alignment: .bottom) { phoneReportNavigation }
-                                    .toolbar(.hidden, for: .navigationBar, .tabBar)
-                            }
-                        }
-                        .onChange(of: documents.first { $0.id == phoneDetailID }?.id) { _, id in
-                            if id == nil { phoneDetailID = nil }
-                        }
+            if presentation == .detail {
+                if let doc = landscapeDocument {
+                    phoneDocumentDetail(doc, onBack: { landscapeSelection?.wrappedValue = nil })
                 } else {
+                    ContentUnavailableView("Select a document", systemImage: "doc.text",
+                                           description: Text("Choose a document from the list to see its details."))
+                        .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+            } else if usesV3Vault {
+                phoneVault(share: phoneReportShare)
+                    .opacity(usesSidebarBack && phoneDetailID != nil ? 0 : 1)
+                    .allowsHitTesting(!usesSidebarBack || phoneDetailID == nil)
+                    .accessibilityHidden(usesSidebarBack && phoneDetailID != nil)
+                    .overlay {
+                        if usesSidebarBack, let doc = documents.first(where: { $0.id == phoneDetailID }) {
+                            phoneDocumentDetail(doc, onBack: { phoneDetailID = nil })
+                        }
+                    }
+                    .navigationDestination(isPresented: Binding(
+                        get: { !usesSidebarBack && phoneDetailID != nil },
+                        set: { if !$0 { phoneDetailID = nil } }
+                    )) {
+                        if let doc = documents.first(where: { $0.id == phoneDetailID }) {
+                            phoneDocumentDetail(doc)
+                        }
+                    }
+                    .onChange(of: documents.first { $0.id == phoneDetailID }?.id) { _, id in
+                        if id == nil { phoneDetailID = nil }
+                    }
+            } else {
+                switch presentation {
+                case .combined:
                     combinedContent
-                }
-            case .scrolling:
-                ScrollView {
-                    VStack(spacing: 16) {
-                        categoryControls
-                        if canEdit { scanButton }
-                        documentResults
-                    }
-                    .padding(.vertical, 12)
-                    .duoSideScrollTarget(.documents)
-                }
-            case .categories:
-                ScrollView {
-                    categoryControls.duoSideScrollTarget(.documents)
-                }
-                .padding(.top, contentTopInset)
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if canEdit {
-                        scanButton.padding(.bottom, scanButtonBottomInset)
-                    }
-                }
-            case .attachments:
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Attached documents")
-                        .font(.headline)
-                        .accessibilityAddTraits(.isHeader)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 12)
+                case .scrolling:
                     ScrollView {
-                        documentResults.padding(.bottom, 20)
+                        VStack(spacing: 16) {
+                            categoryControls
+                            if canEdit { scanButton }
+                            documentResults
+                        }
+                        .padding(.vertical, 12)
+                        .duoSideScrollTarget(.documents)
                     }
+                case .categories:
+                    ScrollView {
+                        categoryControls.duoSideScrollTarget(.documents)
+                    }
+                    .padding(.top, contentTopInset)
+                    .floatingFooterOnDuo(floatingFooterHeight > 0, spacing: 0) {
+                        if canEdit {
+                            scanButton.padding(.bottom, hideActionBar ? 10 : 20)
+                        }
+                    }
+                case .attachments:
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Attached documents")
+                            .font(.headline)
+                            .accessibilityAddTraits(.isHeader)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 12)
+                        ScrollView {
+                            documentResults.padding(.bottom, 20)
+                        }
+                    }
+                    .accessibilityIdentifier("duo.vaultAttachments")
+                case .detail:
+                    EmptyView()
                 }
-                .accessibilityIdentifier("duo.vaultAttachments")
             }
         }
         .overlay(alignment: .bottom) {
-            if presentation == .combined && phoneReportShare == nil && canEdit {
+            if presentation == .combined && !usesV3Vault && canEdit {
                 scanButton.padding(.bottom, scanButtonBottomInset)
             }
         }
         .overlay {
             if isProcessingScan {
                 ZStack {
-                    Color.black.opacity(0.8).ignoresSafeArea()
-                    VStack(spacing: 20) {
-                        Image(systemName: "wand.and.stars")
-                            .font(.system(size: 40))
-                            .foregroundStyle(Color.zifrBlue)
-                            .shimmer()
-                        Text("AI is extracting data...")
-                            .font(.system(size: 14, weight: .bold))
+                    Color.black.opacity(0.55).ignoresSafeArea()
+                    VStack(spacing: PhoneBentoSpacing.item) {
+                        ReportLoadingArtwork()
+                        Text("Preparing scan…")
+                            .font(PhoneBentoStyle.rowTitle)
                             .foregroundStyle(.white)
-                            .shimmer()
                     }
+                    .padding(PhoneBentoSpacing.section)
+                    .background { PhoneReportSectionGlass() }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("vault.scan.processing")
                 }
             }
         }
         .task {
             #if !(DEBUG && targetEnvironment(simulator) && MILOOM_LAYOUT_PREVIEW)
-            if presentation != .attachments {
+            if presentation != .attachments && presentation != .detail {
                 await TaxOpportunitiesViewModel().refresh(appState)
             }
             #endif
@@ -203,17 +245,22 @@ struct DocumentListView: View {
         .sheet(isPresented: $showPremiumUpgrade) {
             PremiumUpgradeView(gate: accessController.pendingGate)
         }
-        .fullScreenCover(isPresented: $isScanning) {
+        .sheet(item: $scanDraft, onDismiss: finishScanReview) { doc in
+            EditDocumentSheet(doc: doc, vm: vm, isNew: true, companyStructure: company.structure,
+                              onScanSaved: { savedScan = $0; scanFileToDiscard = nil })
+        }
+        .fullScreenCover(isPresented: $isScanning, onDismiss: prepareCapturedScan) {
             DocumentScannerView(
                 onCancel: {
                     isScanning = false
                 },
                 onComplete: { images in
+                    capturedPages = images
                     isScanning = false
-                    processScan(images)
                 },
                 onError: { error in
                     isScanning = false
+                    scanError = "The camera scan couldn’t finish. Try scanning again."
                     AppDiagnostics.failure("documents", "scan", error: error)
                 }
             )
@@ -229,7 +276,15 @@ struct DocumentListView: View {
                 isScanning = true
             }
         } message: {
-            Text("Would you like to use Google Gemini AI to automatically extract text and categorize this document?\n\nClicking 'Yes' will securely process the document with AI. Clicking 'No' keeps the document entirely private on your device, and you can categorize it manually.")
+            Text("Use Google Gemini to suggest a name and category from the scan, or enter the details manually.")
+        }
+        .alert("Could Not Scan", isPresented: Binding(
+            get: { scanError != nil },
+            set: { if !$0 { scanError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(scanError ?? "")
         }
         .alert(
             "Delete Document?",
@@ -413,7 +468,12 @@ struct DocumentListView: View {
     }
 
     private func startScanning() {
+        guard !isScanning, !isProcessingScan, scanDraft == nil else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        guard VNDocumentCameraViewController.isSupported else {
+            scanError = "Document scanning needs a supported camera. You can attach a file or photo from Add Document."
+            return
+        }
         guard accessController.request(
             .documentUpload,
             source: "document_scanner",
@@ -448,52 +508,117 @@ struct DocumentListView: View {
     }
 
     private var receiptContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Receipts for \(company.name)").font(.headline).foregroundStyle(.white)
-            Text("Business receipts are filed with the assigned Entity. The original payment source stays linked.")
-                .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Image(systemName: "magnifyingglass")
-                TextField("Search merchant, category, or account", text: $receiptQuery)
-                    .font(.subheadline).autocorrectionDisabled()
+        let items = filteredReceipts
+        let years = ["All years"] + Set(receiptItems.map(\.year)).sorted(by: >)
+        let categories = ["All categories"] + Set(receiptItems.map(\.category)).sorted()
+        let months = items.reduce(into: [String]()) { result, item in
+            if !result.contains(item.month) { result.append(item.month) }
+        }
+        return VStack(alignment: .leading, spacing: PhoneBentoSpacing.panelInset) {
+            if usesExpandedVaultDesign {
+                PhoneReviewField { receiptSearchField }
+            } else {
+                Text("Receipts for \(company.name)").font(.headline).foregroundStyle(.white)
+                Text("Business receipts are filed with the assigned Entity. The original payment source stays linked.")
+                    .font(.caption).foregroundStyle(.secondary)
+                receiptSearchField
+                    .padding(12)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
             }
-            .padding(12).background(Color.white.opacity(0.06)).clipShape(RoundedRectangle(cornerRadius: 12))
-            HStack {
-                Picker("Year", selection: $receiptYear) {
-                    Text("All years").tag("All years")
-                    ForEach(Array(Set(receiptItems.map(\.year))).sorted(by: >), id: \.self) { Text($0).tag($0) }
-                }
-                Picker("Expense category", selection: $receiptCategory) {
-                    Text("All categories").tag("All categories")
-                    ForEach(Array(Set(receiptItems.map(\.category))).sorted(), id: \.self) { Text($0).tag($0) }
-                }
-                Spacer(minLength: 0)
-            }.pickerStyle(.menu).tint(.zifrGold)
-            Text("\(filteredReceipts.count) receipt\(filteredReceipts.count == 1 ? "" : "s")")
-                .font(.caption).foregroundStyle(.secondary)
+            let filters = usesExpandedVaultDesign && typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: PhoneBentoSpacing.item))
+                : AnyLayout(HStackLayout(spacing: usesExpandedVaultDesign ? PhoneBentoSpacing.item : nil))
+            filters {
+                receiptFilter("Year", selection: $receiptYear, options: years)
+                    .accessibilityIdentifier("vault.receipts.year")
+                receiptFilter("Expense category", selection: $receiptCategory, options: categories)
+                    .accessibilityIdentifier("vault.receipts.category")
+                if !usesExpandedVaultDesign { Spacer(minLength: 0) }
+            }
+            Text("\(items.count) receipt\(items.count == 1 ? "" : "s")")
+                .font(PhoneBentoStyle.rowSubtitle)
+                .foregroundStyle(usesExpandedVaultDesign ? PhoneBentoStyle.secondaryInk : .secondary)
             if let error = appState.businessExpenseLoadError {
                 Text("Receipt context could not refresh: \(error)").font(.caption).foregroundStyle(.orange)
                 Button("Retry") { Task { await TaxOpportunitiesViewModel().refresh(appState) } }
             }
-            if filteredReceipts.isEmpty {
+            if items.isEmpty {
                 Text(receiptItems.isEmpty ? "Upload a photo or PDF from an expense review to file it here automatically. Existing Vault receipts also appear here." : "No receipts match these filters.")
-                    .font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 20)
-            }
-            let months = filteredReceipts.reduce(into: [String]()) { result, item in
-                if !result.contains(item.month) { result.append(item.month) }
+                    .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    .padding(.vertical, PhoneBentoSpacing.panelInset)
             }
             ForEach(months, id: \.self) { month in
-                let items = filteredReceipts.filter { $0.month == month }
-                Text(items.first?.monthLabel ?? month).font(.subheadline.bold()).foregroundStyle(.secondary)
-                    .padding(.top, 6)
-                ForEach(items) { item in
-                    ReceiptVaultCard(item: item, sourceEntity: appState.companies.first { $0.id == item.review?.source.sourceCompanyId }?.name,
-                                     onOpen: { openDocument(item.document) }, onReview: {
-                        if item.review == nil { openDocumentDetails(item.document) }
-                        else { selectDocument(item.document) }
-                    })
+                let group = items.filter { $0.month == month }
+                let heading = Text(group.first?.monthLabel ?? month)
+                if usesExpandedVaultDesign {
+                    heading.phoneSectionHeading(panelProvidesInset: true).padding(.top, PhoneBentoSpacing.label)
+                } else {
+                    heading.font(.subheadline.bold()).foregroundStyle(.secondary).padding(.top, 6)
+                }
+                ForEach(group) { item in
+                    ReceiptVaultCard(
+                        item: item,
+                        sourceEntity: appState.companies.first { $0.id == item.review?.source.sourceCompanyId }?.name,
+                        usesV3Style: usesExpandedVaultDesign,
+                        isSelected: landscapeSelection?.wrappedValue == item.document.id,
+                        onOpen: { openDocument(item.document) },
+                        onReview: {
+                            if item.review != nil {
+                                selectDocument(item.document)
+                            } else if landscapeSelection?.wrappedValue == item.document.id {
+                                landscapeSelection?.wrappedValue = nil
+                            } else {
+                                openDocumentDetails(item.document)
+                            }
+                        }
+                    )
+                    .id(item.document.id)
                 }
             }
+        }
+    }
+
+    private var receiptSearchField: some View {
+        let placeholder: LocalizedStringKey = usesExpandedVaultDesign ? "Search receipts" : "Search merchant, category, or account"
+        return HStack(spacing: PhoneBentoSpacing.item) {
+            Image(systemName: "magnifyingglass").accessibilityHidden(true)
+            TextField(placeholder, text: $receiptQuery)
+                .font(.subheadline)
+                .autocorrectionDisabled()
+                .focused($receiptSearchFocused)
+                .submitLabel(usesExpandedVaultDesign ? .search : .return)
+                .onSubmit { receiptSearchFocused = false }
+                .accessibilityIdentifier("vault.receipts.search")
+        }
+    }
+
+    @ViewBuilder
+    private func receiptFilter(_ title: LocalizedStringKey, selection: Binding<String>, options: [String]) -> some View {
+        let picker = Picker(title, selection: selection) {
+            ForEach(options, id: \.self) { Text($0).tag($0) }
+        }
+        if usesExpandedVaultDesign {
+            Menu {
+                picker
+            } label: {
+                HStack(spacing: PhoneBentoSpacing.item) {
+                    Text(selection.wrappedValue).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+                .font(PhoneBentoStyle.rowTitle)
+                .foregroundStyle(.white)
+                .padding(.horizontal, PhoneBentoSpacing.tileInset)
+                .frame(minHeight: 44)
+                .background(PhoneBentoStyle.tile, in: Capsule())
+                .contentShape(Capsule())
+            }
+            .accessibilityLabel(Text(title))
+            .accessibilityValue(Text(selection.wrappedValue))
+        } else {
+            picker.pickerStyle(.menu).tint(.zifrGold)
         }
     }
 
@@ -637,7 +762,8 @@ struct DocumentListView: View {
     }
 
     private func openDocumentDetails(_ doc: CompanyDocument) {
-        if phoneReportShare != nil { phoneDetailID = doc.id }
+        if let landscapeSelection { landscapeSelection.wrappedValue = doc.id }
+        else if usesV3Vault { phoneDetailID = doc.id }
         else { selectDocument(doc) }
     }
 
@@ -662,7 +788,9 @@ struct DocumentListView: View {
             onOpen: { openDocument(doc) },
             onShare: canManageSharing && doc.visibility != "owner_private" ? { shareDocument(doc) } : nil,
             onDelete: canEditDocument(doc) ? { documentToDelete = doc } : nil,
-            phoneVaultStyle: phoneReportShare != nil
+            phoneVaultStyle: usesV3Vault,
+            vaultCategory: usesExpandedVaultDesign ? doc.landscapeVaultType : nil,
+            isSelected: landscapeSelection?.wrappedValue == doc.id
         )
     }
 
@@ -677,10 +805,9 @@ struct DocumentListView: View {
     private func openDocument(_ doc: CompanyDocument) {
         guard let docUrl = doc.url, !docUrl.isEmpty else { return }
         
-        if docUrl.hasPrefix("/") {
-            openURL = IdentifiableURL(url: URL(fileURLWithPath: docUrl))
-        } else if docUrl.hasPrefix("file://") {
-            if let localURL = URL(string: docUrl) {
+        if docUrl.hasPrefix("/") || docUrl.hasPrefix("file://") {
+            let localURL = docUrl.hasPrefix("/") ? URL(fileURLWithPath: docUrl) : URL(string: docUrl)
+            if let localURL, FileManager.default.fileExists(atPath: localURL.path) {
                 openURL = IdentifiableURL(url: localURL)
             } else {
                 documentOpenError = true
@@ -700,127 +827,193 @@ struct DocumentListView: View {
         }
     }
 
-    private func processScan(_ images: [UIImage]) {
+    private func prepareCapturedScan() {
+        let pages = capturedPages
+        capturedPages = []
+        guard !pages.isEmpty else { return }
+
+        let reviewBeforeSaving = layout.isDuoDevice && usesV3Vault
+        let useAI = aiConsentStatus == "yes"
         isProcessingScan = true
-        
-        Task {
-            do {
-                // 1 & 2. OCR and AI Categorization (if consented)
-                var categorization: [String: String]? = nil
-                let filename: String
-                
-                if aiConsentStatus != "no" {
-                    let extractedText = try await DocumentProcessor.shared.extractText(from: images)
-                    if accessController.permits(.aiAction, appState: appState, userId: authVM.currentUser?.id) {
-                        categorization = await GeminiService.shared.categorizeDocument(text: extractedText, isPersonal: company.structure == "Personal")
-                        await accessController.refresh()
-                    }
-                    filename = categorization?["name"] ?? UUID().uuidString
-                } else {
-                    filename = "Scanned_\(Int(Date().timeIntervalSince1970))"
-                }
-                
-                // 3. Generate PDF
-                let pdfURL = DocumentProcessor.shared.generatePDF(from: images, filename: filename)
-                
-                // 4. Create Document
-                await MainActor.run {
-                    var doc = vm.addDocument(appState: appState, userId: company.userId, companyId: company.id)
-                    
-                    if let cat = categorization {
-                        doc.name = cat["name"] ?? "Scanned Document"
-                        doc.type = CompanyDocument.normalizeType(cat["category"] ?? "Other")
-                        doc.uploadDate = cat["date"] ?? ""
-                        doc.notes = cat["notes"] ?? ""
-                    }
-                    
-                    if let url = pdfURL {
-                        doc.url = url.absoluteString
-                    }
-                    vm.saveDoc(doc, appState: appState)
-                    
-                    isProcessingScan = false
-                    
-                    // Delay slightly to let the UI settle before opening sheet
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        editingDoc = doc
-                    }
-                }
-                
-            } catch {
-                AppDiagnostics.failure("documents", "process_scan", error: error)
-                await MainActor.run {
-                    isProcessingScan = false
-                }
+        Task { @MainActor in
+            defer { isProcessingScan = false }
+            var suggestion: [String: String]?
+            if useAI, accessController.permits(.aiAction, appState: appState, userId: authVM.currentUser?.id),
+               let text = try? await DocumentProcessor.shared.extractText(from: pages),
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                suggestion = await GeminiService.shared.categorizeDocument(
+                    text: text, isPersonal: company.structure == "Personal"
+                )
+                await accessController.refresh()
+            }
+
+            var draft = vm.addDocument(appState: appState, userId: company.userId, companyId: company.id)
+            let filename = "Scan-\(draft.id.uuidString)"
+            let pdf = await Task.detached(priority: .userInitiated) {
+                DocumentProcessor.shared.generatePDF(from: pages, filename: filename)
+            }.value
+            guard let pdf else {
+                scanError = "Miloom couldn’t prepare the PDF. Try scanning again."
+                return
+            }
+
+            let name = suggestion?["name"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if reviewBeforeSaving || suggestion != nil {
+                draft.name = name.flatMap { $0.isEmpty ? nil : $0 } ?? "Scanned Document"
+            }
+            let category = suggestion?["category"] ?? "Other"
+            draft.type = usesExpandedVaultDesign && CompanyDocument.landscapeVaultType(for: category) == "Health"
+                ? "Health" : CompanyDocument.normalizeType(category)
+            draft.uploadDate = suggestion?["date"]
+            draft.notes = suggestion?["notes"]
+            draft.url = pdf.absoluteString
+
+            if reviewBeforeSaving {
+                scanFileToDiscard = pdf
+                scanDraft = draft
+            } else {
+                vm.saveDoc(draft, appState: appState)
+                editingDoc = draft
             }
         }
+    }
+
+    private func finishScanReview() {
+        if let scanFileToDiscard {
+            do { try FileManager.default.removeItem(at: scanFileToDiscard) }
+            catch { AppDiagnostics.failure("documents", "discard_scan", error: error) }
+            self.scanFileToDiscard = nil
+        }
+
+        guard let document = savedScan else { return }
+        savedScan = nil
+        vm.searchQuery = ""
+        let category = usesExpandedVaultDesign ? document.landscapeVaultType : CompanyDocument.normalizeType(document.type)
+        receiptQuery = ""
+        receiptYear = "All years"
+        receiptCategory = "All categories"
+        selectType(category)
+        revealScannedDocumentID = document.id
+        openDocumentDetails(document)
     }
 }
 
 private extension DocumentListView {
-    func phoneVault(share: AnyView) -> some View {
-        let types = CompanyDocument.types(for: company.structure)
+    private func phoneDocumentDetail(_ doc: CompanyDocument, onBack: (() -> Void)? = nil) -> some View {
+        PhoneDocumentDetail(doc: doc, companyName: company.name,
+                            onEdit: canEditDocument(doc) ? { editingDetailDocument = true } : nil,
+                            onOpen: { openDocument(doc) }, onBack: onBack,
+                            vaultCategory: usesExpandedVaultDesign ? doc.landscapeVaultType : nil)
+            .id(doc.id)
+            .sheet(isPresented: $editingDetailDocument) {
+                EditDocumentSheet(doc: doc, vm: vm, isNew: false, companyStructure: company.structure)
+            }
+            .overlay(alignment: .bottom) { phoneReportNavigation }
+            .toolbar(onBack == nil ? .hidden : .automatic, for: .tabBar)
+            .toolbar(.hidden, for: .navigationBar)
+    }
+
+    func phoneVault(share: AnyView?) -> some View {
         let byType = grouped
+        let knownTypes = CompanyDocument.types(for: company.structure).map {
+            usesExpandedVaultDesign && $0 == "Estate" ? "Health" : $0
+        }
+        let types = knownTypes + byType.keys.filter { !knownTypes.contains($0) }.sorted()
         let visible = selectedType == "All" ? types.flatMap { byType[$0] ?? [] } : byType[selectedType] ?? []
-        return ScrollView {
-            VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
-                VStack(spacing: PhoneBentoSpacing.item) {
-                    PhoneReportHeader(title: "Vault", companyName: company.name, share: share)
-                    VStack(spacing: PhoneBentoSpacing.item) {
-                        phoneFilter("All", count: documents.count)
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: PhoneBentoSpacing.item),
-                                                 count: typeSize.isAccessibilitySize ? 1 : 3), spacing: PhoneBentoSpacing.item) {
-                            ForEach(types, id: \.self) { type in
-                                phoneFilter(type, count: byType[type]?.count ?? 0)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
+                    if presentation != .attachments {
+                        VStack(spacing: PhoneBentoSpacing.item) {
+                            PhoneReportHeader(title: "Vault", companyName: company.name, share: share)
+                            VStack(spacing: PhoneBentoSpacing.item) {
+                                HStack(spacing: PhoneBentoSpacing.item) {
+                                    phoneFilter("All", count: documents.count)
+                                    if usesExpandedVaultDesign && canEdit { vaultScanButton }
+                                }
+                                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: PhoneBentoSpacing.item),
+                                                         count: typeSize.isAccessibilitySize ? 1 : 3), spacing: PhoneBentoSpacing.item) {
+                                    ForEach(types, id: \.self) { type in
+                                        phoneFilter(type, count: byType[type]?.count ?? 0)
+                                    }
+                                }
                             }
-                        }
-                    }
-                    .padding(PhoneBentoSpacing.panelInset)
-                    .background { PhoneReportSectionGlass() }
-                }
-                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
-                    HStack {
-                        Text("Documents").phoneSectionHeading(panelProvidesInset: true)
-                        Spacer()
-                        if canEdit {
-                            Button(action: startScanning) {
-                                Label("Scan", systemImage: "viewfinder").font(.footnote)
-                                    .padding(.horizontal, 12).padding(.vertical, 5)
-                                    .background(PhoneBentoStyle.tile, in: Capsule())
-                                    .frame(minHeight: 44)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, PhoneBentoSpacing.panelInset)
-                    if selectedType == "Receipts" {
-                        receiptContent
                             .padding(PhoneBentoSpacing.panelInset)
                             .background { PhoneReportSectionGlass() }
-                    } else {
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(visible) { doc in
-                                if doc.id != visible.first?.id {
-                                    Divider().padding(.horizontal, PhoneBentoSpacing.panelInset)
+                        }
+                    }
+                    if presentation != .categories {
+                        VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                            HStack {
+                                Text(usesExpandedVaultDesign && selectedType == "Receipts" ? "Receipts" : "Documents")
+                                    .phoneSectionHeading(panelProvidesInset: true)
+                                Spacer()
+                                if canEdit && !usesExpandedVaultDesign {
+                                    Button(action: startScanning) {
+                                        Label("Scan", systemImage: "viewfinder").font(.footnote)
+                                            .padding(.horizontal, 12).padding(.vertical, 5)
+                                            .background(PhoneBentoStyle.tile, in: Capsule())
+                                            .frame(minHeight: 44)
+                                    }
+                                    .accessibilityIdentifier("vault.scan")
                                 }
-                                configuredRow(doc)
                             }
-                            if visible.isEmpty {
-                                phoneEmptyDocuments.padding(.horizontal, PhoneBentoSpacing.panelInset)
+                            .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                            if selectedType == "Receipts" {
+                                receiptContent
+                                    .padding(PhoneBentoSpacing.panelInset)
+                                    .background { PhoneReportSectionGlass() }
+                            } else {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    ForEach(visible) { doc in
+                                        if doc.id != visible.first?.id {
+                                            Divider().padding(.horizontal, PhoneBentoSpacing.panelInset)
+                                        }
+                                        configuredRow(doc).id(doc.id)
+                                    }
+                                    if visible.isEmpty {
+                                        phoneEmptyDocuments.padding(.horizontal, PhoneBentoSpacing.panelInset)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .phoneSwipeActionPanel()
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .phoneSwipeActionPanel()
                     }
                 }
+                .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+                .padding(.top, topContentInset ?? 12)
+                .padding(.bottom, 104)
+                .duoSideScrollTarget(.documents)
             }
-            .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
-            .padding(.top, topContentInset ?? 12)
-            .padding(.bottom, 104)
+            .task(id: revealScannedDocumentID) {
+                guard let id = revealScannedDocumentID else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                proxy.scrollTo(id, anchor: .center)
+            }
         }
-        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .background { EntityReportBackdrop() }
         .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(usesExpandedVaultDesign ? .interactively : .automatic)
         .buttonStyle(.plain)
         .foregroundStyle(.white)
+    }
+
+    private var vaultScanButton: some View {
+        let shape = RoundedRectangle(cornerRadius: 13)
+        return Button(action: startScanning) {
+            Label("Scan", systemImage: "viewfinder")
+                .font(PhoneBentoStyle.rowTitle)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                .frame(minHeight: vaultActionHeight)
+                .background(Color.zifrGreen, in: shape)
+                .overlay { shape.strokeBorder(.white.opacity(0.24)) }
+                .shadow(color: .zifrGreen.opacity(0.75), radius: 9)
+                .contentShape(shape)
+        }
+        .accessibilityIdentifier("vault.scan")
     }
 
     func phoneFilter(_ type: String, count: Int) -> some View {
@@ -855,7 +1048,7 @@ private extension DocumentListView {
             }
             .padding(.horizontal, PhoneBentoSpacing.tileInset)
             .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, minHeight: isAll ? 46 : 60, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: isAll ? (usesExpandedVaultDesign ? vaultActionHeight : 46) : PhoneBentoSpacing.smallTileMinHeight, alignment: .leading)
             .modifier(PhoneReportTileSurface(selected: selected, cornerRadius: isAll ? 13 : 12))
             .contentShape(Rectangle())
         }
@@ -887,6 +1080,8 @@ struct DocumentRow: View {
     var onShare: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
     var phoneVaultStyle = false
+    var vaultCategory: String?
+    var isSelected = false
 
     enum RevealedState { case none, leftActions, rightAction }
 
@@ -897,13 +1092,13 @@ struct DocumentRow: View {
     private var rightRevealWidth: CGFloat { -leftRevealWidth }
 
     private var phoneRow: some View {
-        let category = CompanyDocument.normalizeType(doc.type)
+        let category = vaultCategory ?? CompanyDocument.normalizeType(doc.type)
         let name = doc.name.isEmpty ? "Unnamed Document" : doc.name
         let added = doc.uploadDate.flatMap { raw in
             raw.isEmpty ? nil : SearchText.date(raw)?.formatted(date: .abbreviated, time: .omitted) ?? raw
         }
         return HStack(spacing: PhoneBentoSpacing.item) {
-            Image(systemName: doc.typeIcon).font(.body)
+            Image(systemName: vaultCategory.map(CompanyDocument.icon(for:)) ?? doc.typeIcon).font(.body)
                 .foregroundStyle(.white.opacity(0.72)).frame(width: 28)
                 .opacity(dragOffset < 0 ? 0 : 1)
                 .accessibilityHidden(true)
@@ -936,8 +1131,11 @@ struct DocumentRow: View {
             // The panel supplies the resting corners. The moving row has a straight edge.
             if dragOffset != 0 {
                 Rectangle().fill(PhoneBentoStyle.panel).transition(.identity)
+            } else if isSelected {
+                Rectangle().fill(PhoneBentoStyle.activeReportTile.opacity(0.55))
             }
         }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func phoneSwipeAction(title: String, symbol: String, ink: Color, fill: Color,
@@ -1253,12 +1451,18 @@ struct EditDocumentSheet: View {
     @Bindable var vm: AppViewModel
     let isNew: Bool
     let companyStructure: String
+    var onScanSaved: ((CompanyDocument) -> Void)? = nil
+
+    private var isScanReview: Bool { onScanSaved != nil }
+    private var editorTitle: LocalizedStringKey {
+        isScanReview ? "Review Scan" : (isNew ? "New Document" : "Edit Document")
+    }
     @Environment(AppState.self) private var appState
     @Environment(AuthViewModel.self) private var authVM
     @Environment(AccessController.self) private var accessController
     @Environment(\.dismiss) private var dismiss
     @Environment(MiloomDuoLayoutState.self) private var layout
-    private var phoneEditor: Bool { !isNew && layout.isStandardIPhone }
+    private var phoneEditor: Bool { layout.isDuoDevice || (!isNew && layout.isStandardIPhone) }
 
     @State private var showDelete = false
     @State private var showRemoveFileConfirmation = false
@@ -1292,16 +1496,25 @@ struct EditDocumentSheet: View {
 
     @State private var inputMode: Int = 0 // 0 = File, 1 = Link
 
+    private func documentDate(_ raw: String?) -> Date? {
+        guard let raw, !raw.isEmpty else { return nil }
+        if let date = SearchText.date(raw) { return date }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MMM d, yyyy"
+        return formatter.date(from: raw)
+    }
+
     private var uploadDateBinding: Binding<Date> {
         Binding {
-            let df = DateFormatter()
-            df.dateFormat = "MMM d, yyyy"
-            if let str = doc.uploadDate, !str.isEmpty, let d = df.date(from: str) { return d }
-            return Date()
+            documentDate(doc.uploadDate) ?? Date()
         } set: { newDate in
-            let df = DateFormatter()
-            df.dateFormat = "MMM d, yyyy"
-            doc.uploadDate = df.string(from: newDate)
+            if isScanReview || doc.uploadDate.flatMap({ SearchText.date($0) }) != nil {
+                doc.uploadDate = SearchText.day(newDate)
+            } else {
+                let formatter = DateFormatter()
+                formatter.dateFormat = "MMM d, yyyy"
+                doc.uploadDate = formatter.string(from: newDate)
+            }
         }
     }
 
@@ -1338,15 +1551,33 @@ struct EditDocumentSheet: View {
         return snap != currentSnapshot
     }
 
+    private var canSaveV3Document: Bool {
+        isNew ? !doc.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : isDirty
+    }
+
+    private var documentTypes: [String] {
+        var types = CompanyDocument.types(for: companyStructure)
+        if layout.usesExpandedDuoDesign || doc.type == "Health" {
+            types.append("Health")
+        }
+        if !types.contains(doc.type) { types.append(doc.type) }
+        return types
+    }
+
     private var phoneInfo: some View {
         PhoneReviewPanel(title: Text("Document details")) {
             PhoneReviewField("Document name") {
                 TextField("Document name", text: $doc.name)
+                    .accessibilityIdentifier("vault.document.name")
             }
-            PhoneReviewField("Document type") {
-                Picker("Document type", selection: $doc.type) {
-                    ForEach(CompanyDocument.types(for: companyStructure), id: \.self) { Text($0).tag($0) }
-                }.pickerStyle(.menu).tint(.white)
+            let categoryLabel: LocalizedStringKey = isScanReview ? "Category" : "Document type"
+            PhoneReviewField(categoryLabel) {
+                Picker(categoryLabel, selection: $doc.type) {
+                    ForEach(documentTypes, id: \.self) { Text($0).tag($0) }
+                }
+                .pickerStyle(.menu)
+                .tint(.white)
+                .accessibilityIdentifier("vault.document.category")
             }
             PhoneReviewField {
                 DatePicker("Upload date", selection: uploadDateBinding, displayedComponents: .date)
@@ -1393,7 +1624,7 @@ struct EditDocumentSheet: View {
                     Text("Document Type").zifrLabel()
                     HStack {
                         Picker("Type", selection: Binding(get: { doc.type }, set: { doc.type = $0 })) {
-                            ForEach(CompanyDocument.types(for: companyStructure), id: \.self) { Text($0).tag($0) }
+                            ForEach(documentTypes, id: \.self) { Text($0).tag($0) }
                         }
                         .pickerStyle(.menu)
                         .tint(.white)
@@ -1587,8 +1818,7 @@ struct EditDocumentSheet: View {
 
                         if isUploading {
                             HStack(spacing: 8) {
-                                ProgressView()
-                                    .tint(.zifrBlue)
+                                MiloomLoadingIndicator()
                                 Text("Updating document...")
                                     .font(.system(size: 12))
                                     .foregroundStyle(Color.white.opacity(0.6))
@@ -1623,12 +1853,17 @@ struct EditDocumentSheet: View {
 
     private func saveDocument() {
         guard !isSaving else { return }
-        let draft = doc
+        var draft = doc
+        if isScanReview {
+            draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            draft.uploadDate = SearchText.day(documentDate(draft.uploadDate) ?? Date())
+        }
         isSaving = true
         Task { @MainActor in
             defer { isSaving = false }
             do {
                 try await vm.saveDocumentConfirmed(draft, appState: appState)
+                onScanSaved?(draft)
                 dismiss()
             } catch {
                 saveError = ResourceSaveFailure.message(for: error, resource: "document")
@@ -1648,9 +1883,15 @@ struct EditDocumentSheet: View {
                         SharedItemOverrideBanner(resourceId: doc.id, defaultCompanyId: doc.companyId)
 
                         Group {
+                            if isScanReview, let path = doc.url {
+                                PhoneReviewPanel(title: Text("Scanned PDF")) {
+                                    PhoneVaultFile(path: path, documentName: doc.name, allowsSharing: false, onOpenOriginal: {})
+                                }
+                            }
+
                             if phoneEditor { phoneInfo } else { legacyInfo }
 
-                            attachmentSection
+                            if !isScanReview { attachmentSection }
 
                             section("Notes", legacy: "Notes", icon: "note.text") {
                                 if phoneEditor {
@@ -1665,7 +1906,9 @@ struct EditDocumentSheet: View {
                                 }
                             }
 
-                            ResourceConnectionsSection(reference: ResourceReference(kind: .document, resourceId: doc.id), phoneLoanStyle: phoneEditor)
+                            if !isScanReview {
+                                ResourceConnectionsSection(reference: ResourceReference(kind: .document, resourceId: doc.id), phoneLoanStyle: phoneEditor)
+                            }
 
                             // MARK: – Actions
                             if !isNew {
@@ -1741,7 +1984,7 @@ struct EditDocumentSheet: View {
                 }
                 .scrollIndicators(phoneEditor ? .hidden : .automatic)
             }
-            .navigationTitle(isNew ? "New Document" : "Edit Document")
+            .navigationTitle(editorTitle)
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 if phoneEditor, snapshot != nil { return }
@@ -1897,18 +2140,15 @@ struct EditDocumentSheet: View {
             }
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    Text(isNew ? "New Document" : "Edit Document")
+                    Text(editorTitle)
                         .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(phoneEditor ? Color.white : Color(hex: "#C1AA78"))
                 }
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
-                        if isNew {
-                            // Only delete if it was already saved (e.g. scan flow saves before opening sheet)
-                            if appState.documents.contains(where: { $0.id == doc.id }) {
-                                vm.deleteDoc(doc, appState: appState)
-                            }
-                        } else if let snap = snapshot {
+                        if isNew && !isScanReview && appState.documents.contains(where: { $0.id == doc.id }) {
+                            vm.deleteDoc(doc, appState: appState)
+                        } else if !isNew, let snap = snapshot {
                             doc.name = snap.name
                             doc.type = snap.type
                             doc.url = snap.url
@@ -1926,13 +2166,16 @@ struct EditDocumentSheet: View {
                     if !isViewer {
                         if phoneEditor {
                             Button(action: saveDocument) {
-                                Text(isSaving ? "Saving…" : "Save")
-                                    .font(PhoneBentoStyle.rowTitle).foregroundStyle(.white)
-                                    .padding(.horizontal, 14).padding(.vertical, 8)
-                                    .background(isDirty ? Color.zifrBG : Color.white.opacity(0.10), in: Capsule())
+                                Group {
+                                    if isSaving { MiloomLoadingIndicator("Saving document") }
+                                    else { Text("Save").font(PhoneBentoStyle.rowTitle) }
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14).padding(.vertical, 8)
+                                .background(canSaveV3Document ? Color.zifrBG : Color.white.opacity(0.10), in: Capsule())
                             }
                             .buttonStyle(.plain)
-                            .disabled(!isDirty || isUploading || isSaving)
+                            .disabled(!canSaveV3Document || isUploading || isSaving)
                         } else {
                             Button(isSaving ? "Saving…" : "Save", action: saveDocument)
                                 .font(.system(size: 15, weight: .black))
@@ -1962,6 +2205,8 @@ struct EditDocumentSheet: View {
 // MARK: - Document Viewer
 struct DocumentViewerView: View {
     let url: URL
+    var title: String? = nil
+    var allowsSharing = true
     @Environment(\.dismiss) private var dismiss
     
     var isLocalFile: Bool {
@@ -1999,7 +2244,7 @@ struct DocumentViewerView: View {
                         }
                     }
                 }
-                .navigationTitle(url.lastPathComponent)
+                .navigationTitle(title ?? url.lastPathComponent)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -2009,9 +2254,11 @@ struct DocumentViewerView: View {
                         .foregroundStyle(Color.white.opacity(0.6))
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        ShareLink(item: url) {
-                            Image(systemName: "square.and.arrow.up")
-                                .foregroundStyle(Color.zifrBlue)
+                        if allowsSharing {
+                            ShareLink(item: url) {
+                                Image(systemName: "square.and.arrow.up")
+                                    .foregroundStyle(Color.zifrBlue)
+                            }
                         }
                     }
                 }
@@ -2138,28 +2385,55 @@ struct CategoryGridCard: View {
 private struct ReceiptVaultCard: View {
     let item: ReceiptVaultItem
     let sourceEntity: String?
+    let usesV3Style: Bool
+    let isSelected: Bool
     let onOpen: () -> Void
     let onReview: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var title: String { item.merchant.isEmpty ? "Receipt" : item.merchant }
+    private var date: String {
+        guard !item.date.isEmpty else { return "Date unavailable" }
+        let raw = String(item.date.prefix(10))
+        let value = usesV3Style ? SearchText.date(raw)?.formatted(date: .abbreviated, time: .omitted) ?? raw : raw
+        return item.review == nil ? "Added \(value)" : value
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: item.document.url?.lowercased().hasSuffix(".pdf") == true ? "doc.richtext" : "photo")
-                    .font(.title3).foregroundStyle(Color.zifrGold)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.merchant.isEmpty ? "Receipt" : item.merchant).font(.subheadline.bold())
-                    Text(item.document.name).font(.caption).foregroundStyle(.secondary)
-                    Text("\(item.category) · \(item.date.isEmpty ? "Date unavailable" : (item.review == nil ? "Added " : "") + String(item.date.prefix(10)))")
-                        .font(.caption).foregroundStyle(.secondary)
+        let shape = RoundedRectangle(cornerRadius: 16)
+        let fill = usesV3Style ? PhoneBentoStyle.financialTile : Color(hex: "#1C1C1E")
+        let border = usesV3Style ? Color.white.opacity(0.08) : Color.zifrGold.opacity(0.4)
+        return VStack(alignment: .leading, spacing: usesV3Style ? PhoneBentoSpacing.tileInset : 10) {
+            HStack(alignment: .top, spacing: usesV3Style ? PhoneBentoSpacing.item : 12) {
+                if usesV3Style {
+                    Image(systemName: "receipt")
+                        .font(.callout)
+                        .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        .frame(width: 36, height: 36)
+                        .background(PhoneBentoStyle.tile, in: RoundedRectangle(cornerRadius: 10))
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: item.document.url?.lowercased().hasSuffix(".pdf") == true ? "doc.richtext" : "photo")
+                        .font(.title3).foregroundStyle(Color.zifrGold)
                 }
-                Spacer(minLength: 0)
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                    Text(title).font(usesV3Style ? PhoneBentoStyle.rowTitle : .subheadline.bold())
+                    if !usesV3Style || title != item.document.name {
+                        Text(item.document.name).font(PhoneBentoStyle.rowSubtitle)
+                            .foregroundStyle(usesV3Style ? PhoneBentoStyle.secondaryInk : .secondary)
+                    }
+                    Text("\(item.category) · \(date)")
+                        .font(PhoneBentoStyle.rowSubtitle).foregroundStyle(usesV3Style ? PhoneBentoStyle.secondaryInk : .secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 if item.document.visibility == "owner_private" {
-                    Image(systemName: "lock.fill").font(.caption).foregroundStyle(Color.zifrGold).accessibilityLabel("Private receipt")
+                    Image(systemName: "lock.fill").font(.caption).foregroundStyle(Color.zifrGold)
+                        .accessibilityLabel("Private receipt")
                 }
             }
             if let review = item.review {
                 Text("Paid from \([sourceEntity, review.source.institutionName, review.source.accountName].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(usesV3Style ? PhoneBentoStyle.secondaryInk : .secondary)
                 HStack(alignment: .top) {
                     Text("Purchase \(BusinessExpensePolicy.money(review.source.amount, currency: review.source.currency))")
                     Spacer()
@@ -2173,17 +2447,42 @@ private struct ReceiptVaultCard: View {
                 }.font(.caption)
                 Text(review.statusLabel).font(.caption).foregroundStyle(Color.zifrGold)
             } else {
-                Text("Not linked to an expense review").font(.caption).foregroundStyle(.secondary)
+                Text("Not linked to an expense review")
+                    .font(PhoneBentoStyle.rowSubtitle).foregroundStyle(usesV3Style ? PhoneBentoStyle.secondaryInk : .secondary)
             }
-            HStack(spacing: 16) {
-                Button(action: onOpen) { Label("Open receipt", systemImage: "paperclip") }
-                    .disabled(item.document.url?.isEmpty != false)
-                Spacer(minLength: 0)
-                Button(item.review == nil ? "Details" : "Expense review", action: onReview)
-            }.font(.caption.bold()).buttonStyle(.plain).foregroundStyle(Color.zifrGold)
+            actions
         }
-        .padding(14).background(Color(hex: "#1C1C1E"))
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.zifrGold.opacity(0.4), lineWidth: 1))
+        .padding(PhoneBentoSpacing.panelInset)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(fill, in: shape)
+        .overlay { shape.strokeBorder(border).allowsHitTesting(false) }
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        let open = Button(action: onOpen) { Label("Open receipt", systemImage: "paperclip") }
+            .disabled(item.document.url?.isEmpty != false)
+        let closesPreview = isSelected && item.review == nil
+        let title: LocalizedStringKey = item.review != nil ? "Expense review" : (closesPreview ? "Close" : "Details")
+        let review = Button(title, action: onReview)
+        if usesV3Style {
+            let controls = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: PhoneBentoSpacing.item))
+                : AnyLayout(HStackLayout(spacing: PhoneBentoSpacing.item))
+            controls {
+                open.buttonStyle(PhoneReviewButtonStyle())
+                review.buttonStyle(PhoneReviewButtonStyle(
+                    primary: true,
+                    backgroundFill: closesPreview ? Color(hex: "#3A3A3C") : nil
+                ))
+            }
+        } else {
+            HStack(spacing: 16) {
+                open
+                Spacer(minLength: 0)
+                review
+            }
+            .font(.caption.bold()).buttonStyle(.plain).foregroundStyle(Color.zifrGold)
+        }
     }
 }

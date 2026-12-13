@@ -13,7 +13,11 @@ struct SubscriptionListView: View {
     var canAccessCredentials: Bool = true
     var phoneReportShare: AnyView?
     var phoneReportNavigation: AnyView?
+    @Environment(MiloomDuoLayoutState.self) private var layout
+    @Environment(OnboardingStateManager.self) private var onboarding
+    @Environment(\.usesDuoSidebarBack) private var usesSidebarBack
     @State private var phoneDetailID: UUID?
+    @State private var editingDetailSubscription = false
     @Environment(AppState.self) private var appState
     @Environment(OnboardingStateManager.self) private var onboardingState
 
@@ -52,12 +56,19 @@ struct SubscriptionListView: View {
     var body: some View {
         ZStack(alignment: .top) {
             Group {
-                if let phoneReportShare {
+                if phoneReportShare != nil || (layout.isDuoDevice && !onboarding.isTutorialActive) {
                     PhoneServicesReport(company: company, subscriptions: subscriptions, institutions: institutions,
                                        cards: cards, share: phoneReportShare, topInset: topContentInset ?? 12,
                                        onOpen: { phoneDetailID = $0.id })
+                        .opacity(usesSidebarBack && phoneDetailID != nil ? 0 : 1)
+                        .accessibilityHidden(usesSidebarBack && phoneDetailID != nil)
+                        .overlay {
+                            if usesSidebarBack, let sub = subscriptions.first(where: { $0.id == phoneDetailID }) {
+                                phoneServiceDetail(sub, onBack: { phoneDetailID = nil })
+                            }
+                        }
                         .navigationDestination(isPresented: Binding(
-                            get: { phoneDetailID != nil },
+                            get: { !usesSidebarBack && phoneDetailID != nil },
                             set: { if !$0 { phoneDetailID = nil } }
                         )) {
                             if let sub = subscriptions.first(where: { $0.id == phoneDetailID }) {
@@ -124,18 +135,22 @@ struct SubscriptionListView: View {
         }
     }
     
-    private func phoneServiceDetail(_ sub: Subscription) -> some View {
+    private func phoneServiceDetail(_ sub: Subscription, onBack: (() -> Void)? = nil) -> some View {
         PhoneSubscriptionDetail(sub: sub, subscriptions: subscriptions, institutions: institutions, cards: cards,
                                 vm: vm, canAccessCredentials: canAccessCredentials,
-                                onEdit: editableSubscriptionIDs.contains(sub.id) ? { editingSub = sub } : nil,
+                                onEdit: editableSubscriptionIDs.contains(sub.id) ? { editingDetailSubscription = true } : nil,
                                 onOpenSource: { id in
                                     phoneDetailID = nil
                                     vm.activeTab = .financial
                                     vm.deepLinkModelId = id
-                                })
+                                }, onBack: onBack)
             .id(sub.id)
+            .sheet(isPresented: $editingDetailSubscription) {
+                EditSubscriptionSheet(sub: sub, institutions: institutions, cards: cards, vm: vm, isNew: false)
+            }
             .overlay(alignment: .bottom) { phoneReportNavigation }
-            .toolbar(.hidden, for: .navigationBar, .tabBar)
+            .toolbar(onBack == nil ? .hidden : .automatic, for: .tabBar)
+            .toolbar(.hidden, for: .navigationBar)
     }
 
     private var subscriptionActionBar: some View {

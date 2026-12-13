@@ -129,12 +129,11 @@ struct ControlCenterTabSelector: View {
     ) -> some View {
         if #available(iOS 26.0, *) {
             Color.clear
-                .glassEffect(
+                .miloomControlGlass(
                     .clear
                         .tint(Color.zifrTabBarFill.opacity(tintOpacity))
                         .interactive(),
-                    in: shape
-                )
+                    in: shape)
         } else {
             shape
                 .fill(.ultraThinMaterial)

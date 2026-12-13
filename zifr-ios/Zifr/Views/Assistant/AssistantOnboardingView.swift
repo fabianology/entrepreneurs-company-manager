@@ -4,6 +4,7 @@ import AVFoundation
 
 @MainActor
 struct AssistantOnboardingView: View {
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var appState
     @Environment(AuthViewModel.self) private var authViewModel
@@ -18,6 +19,7 @@ struct AssistantOnboardingView: View {
     @State private var transcript = LiveTranscript()
     @State private var toolQueue = LiveToolQueue()
     @State private var microphoneMuted = false
+    @State private var voiceInputReady = false
     @State private var audioInterrupted = false
     @State private var assistantVisible = false
     // Long-lived socket callbacks must read shared state, not a captured
@@ -192,7 +194,8 @@ struct AssistantOnboardingView: View {
     
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            if layout.isDuoDevice { PhoneReportLightLeak().ignoresSafeArea() }
+            else { Color.black.ignoresSafeArea() }
             
             VStack {
                 HStack {
@@ -204,11 +207,14 @@ struct AssistantOnboardingView: View {
                             .font(.system(size: 28))
                             .foregroundStyle(.white.opacity(0.5))
                     }
+                    .accessibilityLabel("Close Gemini")
                     .padding()
                 }
                 
                 Spacer()
-                if let error = connectionError {
+                if let error = connectionError, layout.isDuoDevice {
+                    duoVoiceError(error)
+                } else if let error = connectionError {
                     VStack(spacing: 16) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 40))
@@ -232,7 +238,7 @@ struct AssistantOnboardingView: View {
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 32)
                                 .padding(.vertical, 12)
-                                .background(Color(hex: "#0A84FF"))
+                                .background(layout.isDuoDevice ? PhoneBentoStyle.activeReportTile : Color(hex: "#0A84FF"))
                                 .clipShape(Capsule())
                         }
                         
@@ -318,7 +324,7 @@ struct AssistantOnboardingView: View {
                         }
                         .frame(maxWidth: .infinity)
                         .padding()
-                        .background(Color(hex: "#0A84FF"))
+                        .background(layout.isDuoDevice ? PhoneBentoStyle.activeReportTile : Color(hex: "#0A84FF"))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                         .foregroundStyle(.white)
                         .fontWeight(.bold)
@@ -372,7 +378,7 @@ struct AssistantOnboardingView: View {
                         }
                         .frame(maxWidth: .infinity)
                         .padding()
-                        .background(Color(hex: "#0A84FF"))
+                        .background(layout.isDuoDevice ? PhoneBentoStyle.activeReportTile : Color(hex: "#0A84FF"))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                         .foregroundStyle(.white)
                         .fontWeight(.bold)
@@ -426,7 +432,7 @@ struct AssistantOnboardingView: View {
                         }
                         .frame(maxWidth: .infinity)
                         .padding()
-                        .background(Color(hex: "#0A84FF"))
+                        .background(layout.isDuoDevice ? PhoneBentoStyle.activeReportTile : Color(hex: "#0A84FF"))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                         .foregroundStyle(.white)
                         .fontWeight(.bold)
@@ -524,7 +530,7 @@ struct AssistantOnboardingView: View {
                         }
                         .frame(maxWidth: .infinity)
                         .padding()
-                        .background(Color(hex: "#0A84FF"))
+                        .background(layout.isDuoDevice ? PhoneBentoStyle.activeReportTile : Color(hex: "#0A84FF"))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                         .foregroundStyle(.white)
                         .fontWeight(.bold)
@@ -612,7 +618,7 @@ struct AssistantOnboardingView: View {
                         }
                         .frame(maxWidth: .infinity)
                         .padding()
-                        .background(Color(hex: "#0A84FF"))
+                        .background(layout.isDuoDevice ? PhoneBentoStyle.activeReportTile : Color(hex: "#0A84FF"))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                         .foregroundStyle(.white)
                         .fontWeight(.bold)
@@ -777,6 +783,7 @@ struct AssistantOnboardingView: View {
     }
 
     private func pauseVoiceCapture() {
+        voiceInputReady = false
         audioTask?.cancel()
         audioTask = nil
         captureManager.setInputEnabled(false)
@@ -788,6 +795,7 @@ struct AssistantOnboardingView: View {
         guard assistantVisible, !isChatMode, liveState == .ready,
               voiceSceneIsActive, !audioInterrupted, activeToolCall == nil,
               searchPresentation == nil, !captureManager.isReadingSecureField else {
+            voiceInputReady = false
             captureManager.setInputEnabled(false)
             AppDiagnostics.event("audio", "live_gate", status: "paused_visible_\(assistantVisible)_active_\(voiceSceneIsActive)_ready_\(liveState == .ready)")
             return
@@ -796,6 +804,7 @@ struct AssistantOnboardingView: View {
         audioTask = Task {
             let started = await captureManager.start()
             guard !Task.isCancelled, id == voiceGeneration else { return }
+            voiceInputReady = started
             if started {
                 captureManager.setInputEnabled(canForwardAudio)
                 AppDiagnostics.event("audio", "live_gate", status: canForwardAudio ? "open" : "muted")
@@ -861,6 +870,7 @@ struct AssistantOnboardingView: View {
     }
 
     private func stopVoiceSession() {
+        voiceInputReady = false
         voiceGeneration = UUID()
         connectionTask?.cancel()
         connectionTask = nil
@@ -1289,14 +1299,67 @@ struct AssistantOnboardingView: View {
         dismiss()
     }
     
+    private var duoVoiceStatus: LocalizedStringKey {
+        switch liveState {
+        case .idle, .connecting:
+            return "Connecting to Gemini"
+        case .reconnecting:
+            return "Reconnecting to Gemini"
+        case .failed:
+            return "Voice unavailable"
+        case .ready:
+            if audioInterrupted || !voiceSceneIsActive { return "Voice paused" }
+            if captureManager.isAssistantSpeaking || captureManager.isReadingSecureField { return "Gemini is speaking" }
+            if microphoneMuted { return "Microphone muted" }
+            if activeToolCall != nil || searchPresentation != nil { return "Microphone paused" }
+            if voiceInputReady && canForwardAudio { return "Listening" }
+            return "Preparing microphone"
+        }
+    }
+
+    private func duoVoiceError(_ message: String) -> some View {
+        ScrollView {
+            PhoneReviewPanel(title: Text("Voice unavailable")) {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .font(.subheadline)
+                    .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("duo.gemini.error")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: PhoneBentoSpacing.item) { voiceRecoveryButtons }
+                    VStack(spacing: PhoneBentoSpacing.item) { voiceRecoveryButtons }
+                }
+                Button("Create Manually") { showManualForm = true }
+                    .buttonStyle(.plain)
+                    .font(PhoneBentoStyle.rowSubtitle)
+                    .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    .frame(minHeight: 44)
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: 496)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(.hidden)
+    }
+
+    @ViewBuilder private var voiceRecoveryButtons: some View {
+        Button("Retry voice") { setupConnection() }
+            .buttonStyle(PhoneReviewButtonStyle(primary: true))
+        Button("Type instead") { toggleMode() }
+            .buttonStyle(PhoneReviewButtonStyle())
+    }
+
     private var voiceView: some View {
         LiveVoicePanel(entries: transcript.entries, inputVolume: captureManager.volume,
                        outputVolume: captureManager.outputVolume,
                        inputPitch: captureManager.inputPitch,
                        isActive: assistantVisible && voiceSceneIsActive,
                        microphoneMuted: microphoneMuted,
-                       isListening: canForwardAudio,
+                       isListening: canForwardAudio && (!layout.isDuoDevice || voiceInputReady),
                        isSpeaking: captureManager.isAssistantSpeaking || captureManager.isReadingSecureField,
+                       status: layout.isDuoDevice ? duoVoiceStatus : nil,
                        onToggleMicrophone: {
                            microphoneMuted.toggle()
                            if microphoneMuted { pauseVoiceCapture() }
@@ -1602,7 +1665,7 @@ struct AssistantOnboardingView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(Color(hex: "#0A84FF"))
+                    .background(layout.isDuoDevice ? PhoneBentoStyle.activeReportTile : Color(hex: "#0A84FF"))
                     .clipShape(UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 16, bottomTrailingRadius: 4, topTrailingRadius: 16))
                     .frame(maxWidth: 280, alignment: .trailing)
             } else {

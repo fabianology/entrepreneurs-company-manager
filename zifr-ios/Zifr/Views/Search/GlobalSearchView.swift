@@ -47,12 +47,22 @@ struct GlobalSearchView: View {
         var kind: SearchRecord.Kind
         var title: String
     }
-    private var taskKey: String { "\(vm.searchQuery)|\(filters)|\(appState.searchRevision)|\(auth.currentUser?.id.uuidString ?? "")|\(String(describing: related))|\(clockRevision)" }
+    private var taskKey: String { "\(query)|\(filters)|\(appState.searchRevision)|\(auth.currentUser?.id.uuidString ?? "")|\(String(describing: related))|\(clockRevision)" }
 
     @State private var searchPresented = false
+    @State private var duoQuery = ""
+    @State private var initializedDuoQuery = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    private var hasQuery: Bool { !vm.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || related != nil }
+    private var query: String {
+        get { duoLayout.isDuoDevice ? duoQuery : vm.searchQuery }
+        nonmutating set {
+            if duoLayout.isDuoDevice { duoQuery = newValue }
+            else { vm.searchQuery = newValue }
+        }
+    }
+
+    private var hasQuery: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || related != nil }
     private var displayedCompanyID: UUID? {
         if let selected = filters.companyID { return selected }
         guard !filters.ignoreInferredCompany else { return nil }
@@ -66,34 +76,17 @@ struct GlobalSearchView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            resultsList
-                .navigationTitle("Search")
-                .navigationBarTitleDisplayMode(.inline)
-                // Anchor child sheets inside navigation; the outer shell is itself presented.
-                // Presenting from that shell stalls the iOS 17 sheet opening transition.
-                .sheet(item: $presentation) { route in
-                    switch route {
-                    case .result(let item):
-                        if item.credentials { CredentialSearchSheet(recordIDs: item.recordIDs) }
-                        else if let record = item.record { SearchRecordDestinationView(record: record, vm: vm) }
-                    case .premium: PremiumUpgradeView(gate: access.pendingGate)
-                    case .coverage: coverageSheet
-                    }
-                }
-                .toolbar(duoLayout.usesPhoneTabs ? .hidden : .automatic, for: .navigationBar)
-                .toolbar {
-                    if #available(iOS 26.0, *), duoLayout.usesPhoneTabs {
-                        DefaultToolbarItem(kind: .search, placement: .bottomBar)
-                    } else {
-                        ToolbarItem(placement: .topBarTrailing) { companyPicker }
-                    }
-                }
+        Group {
+            if duoLayout.isDuoDevice {
+                searchNavigation
+            } else {
+                searchNavigation.modifier(SearchFieldConfiguration(query: $vm.searchQuery,
+                    presented: $searchPresented, focus: $searchFocused))
+            }
         }
-        .modifier(SearchFieldConfiguration(query: $vm.searchQuery, presented: $searchPresented, focus: $searchFocused))
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
-        .onSubmit(of: .search) {
+        .onSubmit(of: duoLayout.isDuoDevice ? .text : .search) {
             endEditing()
             submitTask?.cancel()
             let key = taskKey
@@ -108,8 +101,22 @@ struct GlobalSearchView: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(.regularMaterial)
         .task(id: taskKey) { await search() }
-        .onAppear { if vm.searchQuery.isEmpty { searchPresented = true; searchFocused = true } }
-        .onChange(of: vm.searchQuery) { _, _ in
+        .onAppear {
+            if duoLayout.isDuoDevice {
+                guard !initializedDuoQuery else { return }
+                initializedDuoQuery = true
+                duoQuery = vm.searchQuery
+                vm.searchQuery = ""
+                searchFocused = duoQuery.isEmpty
+            } else if query.isEmpty {
+                searchPresented = true
+                searchFocused = true
+            }
+        }
+        .onChange(of: filters) { _, _ in if duoLayout.isDuoDevice { visibleLimit = 40 } }
+        .onChange(of: related) { _, _ in if duoLayout.isDuoDevice { visibleLimit = 40 } }
+        .onChange(of: query) { _, _ in
+            if duoLayout.isDuoDevice { visibleLimit = 40 }
             related = nil
             expandedMatchYears = []
             filters.ignoreInferredCompany = false
@@ -128,8 +135,77 @@ struct GlobalSearchView: View {
         .onDisappear {
             answerTask?.cancel()
             submitTask?.cancel()
-            if presentation == nil { vm.searchQuery = "" }
+            if !duoLayout.isDuoDevice && presentation == nil { vm.searchQuery = "" }
         }
+    }
+
+    private var searchNavigation: some View {
+        NavigationStack {
+            resultsList
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if duoLayout.isDuoDevice { duoSearchField }
+                }
+                .navigationTitle("Search")
+                .navigationBarTitleDisplayMode(.inline)
+                // Anchor child sheets inside navigation; the outer shell is itself presented.
+                // Presenting from that shell stalls the iOS 17 sheet opening transition.
+                .sheet(item: $presentation) { route in
+                    switch route {
+                    case .result(let item):
+                        if item.credentials { CredentialSearchSheet(recordIDs: item.recordIDs) }
+                        else if let record = item.record { SearchRecordDestinationView(record: record, vm: vm) }
+                    case .premium: PremiumUpgradeView(gate: access.pendingGate)
+                    case .coverage: coverageSheet
+                    }
+                }
+                .toolbar(duoLayout.usesPhoneTabs ? .hidden : .automatic, for: .navigationBar)
+                .toolbar {
+                    if duoLayout.isDuoDevice {
+                        ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                    }
+                    if #available(iOS 26.0, *), duoLayout.usesPhoneTabs {
+                        DefaultToolbarItem(kind: .search, placement: .bottomBar)
+                    } else {
+                        ToolbarItem(placement: .topBarTrailing) { companyPicker }
+                    }
+                }
+        }
+    }
+
+    private var duoSearchField: some View {
+        HStack(spacing: PhoneBentoSpacing.item) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField("Search your portfolio", text: $duoQuery)
+                .focused($searchFocused)
+                .submitLabel(.search)
+                .accessibilityIdentifier("duo.search.query")
+            if !duoQuery.isEmpty {
+                Button {
+                    duoQuery = ""
+                    searchFocused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.leading, PhoneBentoSpacing.panelInset)
+        .padding(.trailing, duoQuery.isEmpty ? PhoneBentoSpacing.panelInset : 0)
+        .frame(minHeight: 46)
+        .background {
+            if #available(iOS 26.0, *) {
+                Color.clear.miloomControlGlass(.clear.interactive(), in: Capsule())
+            } else {
+                Capsule().fill(.thinMaterial)
+            }
+        }
+        .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+        .padding(.vertical, PhoneBentoSpacing.label)
     }
 
     private var resultsList: some View {
@@ -152,8 +228,16 @@ struct GlobalSearchView: View {
                 .listRowSeparator(.hidden)
             }
             if !appState.hasLoadedPortfolio {
-                ContentUnavailableView("Loading your portfolio", systemImage: "arrow.triangle.2.circlepath",
-                    description: Text("Your results will appear when your records are ready."))
+                ContentUnavailableView {
+                    VStack(spacing: 8) {
+                        ReportLoadingArtwork()
+                        Text("Loading your portfolio")
+                            .font(.title2.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                } description: {
+                    Text("Your results will appear when your records are ready.")
+                }
                     .listRowBackground(Color.clear)
             } else if !hasQuery {
                 suggestions
@@ -171,12 +255,12 @@ struct GlobalSearchView: View {
                                 .frame(minHeight: 44, alignment: .leading)
                         }
                         Text(related.title).font(.subheadline).foregroundStyle(.secondary)
-                    }.listRowBackground(Color.zifrCard)
+                    }.listRowBackground(duoLayout.isDuoDevice ? PhoneBentoStyle.panel : Color.zifrCard)
                 }
                 if let issue = appState.portfolioLoadIssue {
                     Label(issue, systemImage: "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90")
                         .font(.subheadline).foregroundStyle(.orange)
-                        .listRowBackground(Color.zifrCard)
+                        .listRowBackground(duoLayout.isDuoDevice ? PhoneBentoStyle.panel : Color.zifrCard)
                 }
                 if !response.metrics.isEmpty {
                     Section {
@@ -187,24 +271,24 @@ struct GlobalSearchView: View {
                             }.padding(.vertical, 4)
                         }
                         answerDetails
-                    } header: { Text("Answer").textCase(nil) }.listRowBackground(Color.zifrCard)
+                    } header: { Text("Answer").textCase(nil) }.listRowBackground(duoLayout.isDuoDevice ? PhoneBentoStyle.panel : Color.zifrCard)
                 }
                 if response.metrics.isEmpty && response.totals.isEmpty, let summary = response.answerSummary, !summary.isEmpty {
                     Section("Answer") {
                         Text(summary)
                         answerDetails
-                    }.listRowBackground(Color.zifrCard)
+                    }.listRowBackground(duoLayout.isDuoDevice ? PhoneBentoStyle.panel : Color.zifrCard)
                 }
                 if response.metrics.isEmpty && !response.totals.isEmpty { totals }
                 if answering || answer != nil || answerError != nil { answerSection }
                 if searching && response.hits.isEmpty {
-                    HStack { Spacer(); ProgressView("Searching…"); Spacer() }
+                    HStack { Spacer(); MiloomLoadingIndicator("Searching…"); Spacer() }
                         .padding(.vertical, 24).listRowBackground(Color.clear)
                 } else if response.hits.isEmpty && !searching && response.metrics.isEmpty && response.answerSummary == nil {
                     ContentUnavailableView {
-                        Label("No results for “\(vm.searchQuery)”", systemImage: "magnifyingglass")
+                        Label("No results for “\(query)”", systemImage: "magnifyingglass")
                     } description: {
-                        Text(vm.searchQuery.split(separator: " ").count > 3 ? "Press Search to ask Gemini to interpret this question, or try fewer filters." : "Try a name or card ending, or choose fewer filters.")
+                        Text(query.split(separator: " ").count > 3 ? "Press Search to ask Gemini to interpret this question, or try fewer filters." : "Try a name or card ending, or choose fewer filters.")
                     } actions: {
                         if filters != SearchFilters() || !response.appliedFilters.isEmpty {
                             Button("Clear filters") {
@@ -245,7 +329,7 @@ struct GlobalSearchView: View {
                                     Text(group.title).font(.headline)
                                 }
                                 .accessibilityIdentifier("search-more-matches-year-" + group.id)
-                                .listRowBackground(Color.zifrCard)
+                                .listRowBackground(duoLayout.isDuoDevice ? PhoneBentoStyle.panel : Color.zifrCard)
                             }
                         }
                     } header: {
@@ -262,7 +346,7 @@ struct GlobalSearchView: View {
                 }
                 if page.hasMore {
                     Button("Show more results") { visibleLimit += 40 }
-                        .frame(maxWidth: .infinity, minHeight: 44).listRowBackground(Color.zifrCard)
+                        .frame(maxWidth: .infinity, minHeight: 44).listRowBackground(duoLayout.isDuoDevice ? PhoneBentoStyle.panel : Color.zifrCard)
                 }
                 if response.metrics.isEmpty && response.answerSummary == nil && !response.interpretation.isEmpty && response.interpretation != "Best matches" {
                     Text(response.interpretation).font(.footnote).foregroundStyle(.secondary)
@@ -274,8 +358,12 @@ struct GlobalSearchView: View {
         .disclosureGroupStyle(SearchDisclosureStyle())
         .contentMargins(.top, 8, for: .scrollContent)
         .scrollContentBackground(.hidden)
-        .background(Color.zifrCard.opacity(0.65))
-        .scrollDismissesKeyboard(.immediately)
+        .background {
+            if duoLayout.isDuoDevice { PhoneReportLightLeak().ignoresSafeArea() }
+            else { Color.zifrCard.opacity(0.65) }
+        }
+        .scrollDismissesKeyboard(duoLayout.isDuoDevice ? .interactively : .immediately)
+        .accessibilityIdentifier("portfolio.search.results")
     }
 
     private func talkToGeminiButton(action: @escaping () -> Void) -> some View {
@@ -297,13 +385,16 @@ struct GlobalSearchView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .frame(minHeight: 44)
-            .background(
-                LinearGradient(
-                    colors: [Color(hex: "#243458"), Color(hex: "#3A2D4F")],
-                    startPoint: .leading, endPoint: .trailing
-                ),
-                in: Capsule()
-            )
+            .background {
+                if #available(iOS 26.0, *), duoLayout.isDuoDevice {
+                    Color.clear.miloomControlGlass(.clear.interactive(), in: Capsule())
+                } else {
+                    Capsule().fill(LinearGradient(
+                        colors: [Color(hex: "#243458"), Color(hex: "#3A2D4F")],
+                        startPoint: .leading, endPoint: .trailing
+                    ))
+                }
+            }
             .overlay { Capsule().strokeBorder(accent.opacity(0.85), lineWidth: 1) }
             .contentShape(Capsule())
         }
@@ -385,7 +476,7 @@ struct GlobalSearchView: View {
             Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer()
-            if searching { ProgressView().controlSize(.small).accessibilityLabel("Updating results") }
+            if searching { MiloomLoadingIndicator().controlSize(.small).accessibilityLabel("Updating results") }
         }.textCase(nil).accessibilityElement(children: .combine)
     }
 
@@ -435,7 +526,7 @@ struct GlobalSearchView: View {
     }
 
     private func suggestion(_ query: String, subtitle: String, icon: String) -> some View {
-        Button { vm.searchQuery = query; endEditing() } label: {
+        Button { self.query = query; endEditing() } label: {
             HStack(spacing: 12) {
                 Image(systemName: icon).foregroundStyle(Color.zifrGold).frame(width: 28)
                 VStack(alignment: .leading, spacing: 4) {
@@ -445,7 +536,7 @@ struct GlobalSearchView: View {
                 Spacer(minLength: 8)
                 Image(systemName: "arrow.up.left").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             }.padding(.vertical, 4).frame(minHeight: 44)
-        }.buttonStyle(.plain).listRowBackground(Color.zifrCard)
+        }.buttonStyle(.plain).listRowBackground(duoLayout.isDuoDevice ? PhoneBentoStyle.panel : Color.zifrCard)
     }
 
     private var totals: some View {
@@ -474,12 +565,12 @@ struct GlobalSearchView: View {
 
     private var answerSection: some View {
         Section {
-            if answering { ProgressView("Preparing your answer…").font(.subheadline).padding(.vertical, 8) }
+            if answering { MiloomLoadingIndicator("Preparing your answer…").font(.subheadline).padding(.vertical, 8) }
             if let answer { Text(answer).font(.body).textSelection(.enabled).padding(.vertical, 8) }
             if let answerError { Text(answerError).font(.subheadline).foregroundStyle(.secondary) }
         } header: { Label("Answer", systemImage: "sparkles").foregroundStyle(Color.zifrGold).textCase(nil) }
         footer: { if answer != nil { Text("Based on the matching records below.") } }
-        .listRowBackground(Color.zifrCard)
+        .listRowBackground(duoLayout.isDuoDevice ? PhoneBentoStyle.panel : Color.zifrCard)
     }
 
     private func resultRow(_ hit: SearchHit) -> some View {
@@ -492,7 +583,7 @@ struct GlobalSearchView: View {
                         Button { open(r) } label: {
                             Text(r.title).font(.headline).foregroundStyle(.primary)
                                 .fixedSize(horizontal: false, vertical: true).frame(minHeight: 44, alignment: .leading)
-                        }.buttonStyle(.plain).accessibilityHint(r.page.map { "Opens page \($0)" } ?? "Opens this record")
+                        }.buttonStyle(.plain).accessibilityIdentifier("search.result." + r.id).accessibilityHint(r.page.map { "Opens page \($0)" } ?? "Opens this record")
                         SearchWebsiteButton(record: r)
                         Spacer(minLength: 0)
                     }
@@ -519,7 +610,7 @@ struct GlobalSearchView: View {
             }
         }
         .padding(.vertical, 10)
-        .listRowBackground(Color.zifrCard)
+        .listRowBackground(duoLayout.isDuoDevice ? PhoneBentoStyle.panel : Color.zifrCard)
         .listRowSeparatorTint(Color.zifrBorder)
     }
 
@@ -571,20 +662,22 @@ struct GlobalSearchView: View {
     private func open(_ record: SearchRecord) {
         endEditing()
         if response.isCredentialRequest && (!record.login.isEmpty || record.credential != .none) { presentation = .result(.init(recordIDs: [record.id])) }
-        else if (record.destinationKind ?? record.kind) == .company, let company = appState.companies.first(where: { $0.id == (record.destinationID ?? record.modelID) }) {
+        else if !duoLayout.isDuoDevice, (record.destinationKind ?? record.kind) == .company, let company = appState.companies.first(where: { $0.id == (record.destinationID ?? record.modelID) }) {
             vm.openCompany(company)
             dismiss()
         }
         else { presentation = .result(.init(record: record)) }
     }
     @MainActor private func search() async {
-        answerTask?.cancel(); answer = nil; answerError = nil; answering = false; visibleLimit = 40
-        guard let userID = auth.currentUser?.id, auth.isAuthenticated else { response = .init(); overviews = []; fundingSources = [:]; return }
+        answerTask?.cancel(); answer = nil; answerError = nil; answering = false
+        if !duoLayout.isDuoDevice { visibleLimit = 40 }
+        guard let userID = auth.currentUser?.id, auth.isAuthenticated else { response = .init(); overviews = []; fundingSources = [:]; searching = false; return }
         let key = taskKey
         searching = true
+        defer { if key == taskKey, !Task.isCancelled { searching = false } }
         do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
         guard let index = try? await appState.searchIndexInBackground(for: userID), !Task.isCancelled, key == taskKey else { return }
-        let request = index.interpretedRequest(vm.searchQuery, previous: previousQuery, filters: filters)
+        let request = index.interpretedRequest(query, previous: previousQuery, filters: filters)
         let selectedFilters = filters, drill = related
         let work = Task.detached(priority: .userInitiated) {
             if let drill {
@@ -609,7 +702,7 @@ struct GlobalSearchView: View {
               let index = try? await appState.searchIndexInBackground(for: userID),
               !Task.isCancelled, key == taskKey else { return }
         let shouldAnswer = SearchAnswerService.shouldAnswerSubmittedQuestion(
-            vm.searchQuery,
+            query,
             response: response,
             savedNames: index.savedNames(filters: filters),
             hasConversation: !answerHistory.isEmpty
@@ -630,7 +723,7 @@ struct GlobalSearchView: View {
             return
         }
         endEditing(); answering = true; answerError = nil
-        let query = appState.searchRedactor().clean(vm.searchQuery)
+        let query = appState.searchRedactor().clean(self.query)
         let selectedFilters = filters
         let history = answerHistory
         let priorQuery = lastAnswerQuery
@@ -699,6 +792,8 @@ struct SearchPresentation: Identifiable {
 struct SearchRecordDestinationView: View {
     let record: SearchRecord
     @Bindable var vm: AppViewModel
+    var companyBackTitle: LocalizedStringKey = "Back to Search"
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(AppState.self) private var appState
     @Environment(AuthViewModel.self) private var auth
     private var id: UUID { record.destinationID ?? record.modelID }
@@ -712,6 +807,10 @@ struct SearchRecordDestinationView: View {
             if !stillAccessible { ContentUnavailableView("Item unavailable", systemImage: "lock", description: Text("The item or your access changed. Search again.")) }
             else {
                 switch kind {
+                case .company where layout.isDuoDevice:
+                    if let company = appState.companies.first(where: { $0.id == id }) {
+                        DuoSearchCompanyDestination(company: company, backTitle: companyBackTitle)
+                    }
                 case .transaction: PortfolioTransactionCenterView(vm: vm, initialTransactionID: id)
                 case .subscription:
                     if let sub = appState.subscriptions.first(where: { $0.id == id }) { EditSubscriptionSheet(sub: sub, institutions: appState.institutions, cards: appState.cards, vm: vm, isNew: false, onSave: {}) }
@@ -743,6 +842,29 @@ struct SearchRecordDestinationView: View {
 
                 }
             }
+        }
+    }
+}
+
+private struct DuoSearchCompanyDestination: View {
+    let company: Company
+    let backTitle: LocalizedStringKey
+    @Environment(\.dismiss) private var dismiss
+    @State private var vm = AppViewModel()
+
+    var body: some View {
+        NavigationStack {
+            CompanyDetailView(company: company, vm: vm, onShowAllEntities: { dismiss() })
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    Button { dismiss() } label: {
+                        Label(backTitle, systemImage: "chevron.backward")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+                }
         }
     }
 }

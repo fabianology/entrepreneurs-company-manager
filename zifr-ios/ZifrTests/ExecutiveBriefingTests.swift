@@ -403,7 +403,8 @@ final class ExecutiveBriefingTests: XCTestCase {
         XCTAssertEqual(frames.footer.maxX, 1000)
         XCTAssertEqual(frames.footer.minY + 22, 670)
         XCTAssertEqual(frames.cards.minY, frames.header.maxY)
-        XCTAssertEqual(frames.cards.maxY, frames.footer.minY)
+        XCTAssertEqual(frames.cards.maxY, frames.receipt.maxY)
+        XCTAssertGreaterThan(frames.cards.maxY, frames.footer.minY)
     }
 
     func testDuoPortraitChromeRemainsPageWideAndRespectsHinge() {
@@ -417,7 +418,7 @@ final class ExecutiveBriefingTests: XCTestCase {
         XCTAssertEqual(frames.cards.minY, 62)
         XCTAssertEqual(frames.cards.maxY, 480)
         XCTAssertEqual(frames.receipt.minY, 520)
-        XCTAssertEqual(frames.receipt.maxY, 936)
+        XCTAssertEqual(frames.receipt.maxY, 1000)
     }
 
     func testLandscapeSearchCanFollowPlusIntoBottomSafeArea() {
@@ -435,7 +436,7 @@ final class ExecutiveBriefingTests: XCTestCase {
             headerHeight: 62, footerHeight: 56, footerControlCenterY: 100
         )
         XCTAssertEqual(frames.header, CGRect(x: 0, y: 0, width: 390, height: 62))
-        XCTAssertEqual(frames.cards, CGRect(x: 0, y: 62, width: 390, height: 726))
+        XCTAssertEqual(frames.cards, CGRect(x: 0, y: 62, width: 390, height: 782))
         XCTAssertEqual(frames.footer, CGRect(x: 0, y: 788, width: 390, height: 56))
         XCTAssertEqual(frames.receipt, .zero)
     }

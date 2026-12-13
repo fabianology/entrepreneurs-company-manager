@@ -58,7 +58,7 @@ struct TaxOpportunitiesView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if layout.isStandardIPhone {
+                if layout.usesV3Appearance {
                     phoneReport
                 } else {
                     standardList
@@ -67,7 +67,7 @@ struct TaxOpportunitiesView: View {
             .sheet(item: $selectedReview) { BusinessExpenseReviewSheet(initialReview: $0) }
             .sheet(isPresented: $showSettings) { TaxScreeningSetupSheet() }
             .sheet(isPresented: $showExport) { BusinessExpenseExportSheet(initialCompanyId: companyId) }
-            .refreshable { await model.refresh(state) }
+            .miloomRefreshable { await model.refresh(state) }
             .task {
                 companyId = initialCompanyId
                 await model.refresh(state)
@@ -170,7 +170,7 @@ struct TaxOpportunitiesView: View {
     private func scanContent(_ job: BusinessExpenseJob) -> some View {
         LabeledContent(job.state.capitalized, value: "\(job.scanned) checked · \(job.suggested) suggested")
         Text("Scan range: \(job.dateFrom) through \(job.dateTo)").font(.caption).foregroundStyle(.secondary)
-        if job.isActive { ProgressView("Screening available transactions…") }
+        if job.isActive { MiloomLoadingIndicator("Screening available transactions…") }
         if let code = job.errorCode { Text(scanMessage(code)).font(.footnote).foregroundStyle(.orange) }
     }
 
@@ -406,7 +406,7 @@ struct TaxScreeningSetupSheet: View {
     var body: some View {
         NavigationStack {
             Group {
-                if layout.isStandardIPhone {
+                if layout.usesV3Appearance {
                     phoneSettings
                         .alert("Delete all Tax Opportunities history?", isPresented: $showDeleteHistory) {
                             deleteHistoryButton

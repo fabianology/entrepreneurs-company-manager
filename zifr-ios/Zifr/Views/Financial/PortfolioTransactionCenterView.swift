@@ -91,7 +91,7 @@ struct CashFlowMonth: Identifiable, Hashable {
 }
 
 enum DuoTransactionSection: Equatable {
-    case all, cashFlow, transactions
+    case all, cashFlow, transactions, spendingCategories
 }
 
 struct ResolvedTransaction: Identifiable, Equatable {
@@ -163,6 +163,7 @@ struct CashFlowInsightSnapshot: Equatable {
     let current: CashFlowPeriodSummary
     let previous: CashFlowPeriodSummary
     let expenseCategories: [CashFlowExpenseConcentration]
+    let previousMonthExpenseCategories: [CashFlowExpenseConcentration]
     let expenseRecords: [ResolvedTransaction]
     let largestExpense: ResolvedTransaction?
     let records: [ResolvedTransaction]
@@ -239,20 +240,14 @@ enum CashFlowInsightEngine {
         let currentRecords = posted
             .filter { $0.1 >= currentStart && $0.1 <= currentEnd }
             .map(\.0)
-        let previousRecords = posted
-            .filter { $0.1 >= previousStart && $0.1 <= previousEnd }
-            .map(\.0)
+        let previousMonthPosted = posted.filter { $0.1 >= previousStart && $0.1 < currentStart }
+        let previousRecords = previousMonthPosted.filter { $0.1 <= previousEnd }.map(\.0)
 
         let currentSummary = periodSummary(for: currentRecords)
         let previousSummary = periodSummary(for: previousRecords)
-        let currentExpenses = currentRecords.filter {
-            TransactionIntelligence.effectiveFlow(for: $0) == .expense
-                && abs($0.transaction.amount ?? 0) > 0.005
-        }
-        let categories = expenseConcentration(
-            from: currentExpenses,
-            totalExpense: currentSummary.moneyOut
-        )
+        let currentExpenses = expenses(in: currentRecords)
+        let categories = expenseConcentration(from: currentExpenses)
+        let previousMonthCategories = expenseConcentration(from: expenses(in: previousMonthPosted.map(\.0)))
         let largestExpense = currentExpenses.max {
             abs($0.transaction.amount ?? 0) < abs($1.transaction.amount ?? 0)
         }
@@ -270,6 +265,7 @@ enum CashFlowInsightEngine {
             current: currentSummary,
             previous: previousSummary,
             expenseCategories: categories,
+            previousMonthExpenseCategories: previousMonthCategories,
             expenseRecords: currentExpenses,
             largestExpense: largestExpense,
             records: reviewableRecords
@@ -303,10 +299,15 @@ enum CashFlowInsightEngine {
         )
     }
 
-    private static func expenseConcentration(
-        from records: [ResolvedTransaction],
-        totalExpense: Double
-    ) -> [CashFlowExpenseConcentration] {
+    private static func expenses(in records: [ResolvedTransaction]) -> [ResolvedTransaction] {
+        records.filter {
+            TransactionIntelligence.effectiveFlow(for: $0) == .expense
+                && abs($0.transaction.amount ?? 0) > 0.005
+        }
+    }
+
+    private static func expenseConcentration(from records: [ResolvedTransaction]) -> [CashFlowExpenseConcentration] {
+        let totalExpense = records.reduce(0) { $0 + abs($1.transaction.amount ?? 0) }
         guard totalExpense > 0 else { return [] }
         var buckets: [String: CategoryBucket] = [:]
 
@@ -976,10 +977,10 @@ struct PortfolioTransactionCenterView: View {
 
     private var accountFilter: Binding<AccountFilter> {
         Binding {
-            if layout.isStandardIPhone && showNeedsReviewOnly { return .unassigned }
+            if layout.usesV3Appearance && showNeedsReviewOnly { return .unassigned }
             return selectedAccountId.map(AccountFilter.account) ?? .all
         } set: { filter in
-            if layout.isStandardIPhone { showNeedsReviewOnly = filter == .unassigned }
+            if layout.usesV3Appearance { showNeedsReviewOnly = filter == .unassigned }
             if case let .account(id) = filter { selectedAccountId = id }
             else { selectedAccountId = nil }
             if filter == .unassigned && flowFilter == .ignored { flowFilter = .all }
@@ -1075,7 +1076,11 @@ struct PortfolioTransactionCenterView: View {
 
     private func embeddedTransactions(companyID: UUID) -> some View {
         VStack(spacing: 0) {
-            if embeddedSection == .cashFlow && usesGlassSummaryStyle {
+            if embeddedSection == .spendingCategories {
+                SpendingCategorySheet(insights: cashFlowInsights, month: cashFlowMonth,
+                    phoneCompanyName: companyName, inlineMonth: monthSelection,
+                    isPreparing: isPreparing, transactionDetail: transactionDetail)
+            } else if embeddedSection == .cashFlow && usesGlassSummaryStyle {
                 if usesPhoneFinanceStyle {
                     phoneCashFlow
                         .environment(\.phoneMetricFill, PhoneBentoStyle.inactiveReportTile)
@@ -1083,7 +1088,7 @@ struct PortfolioTransactionCenterView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Cash flow").font(.headline).accessibilityAddTraits(.isHeader)
                         if isPreparing {
-                            ProgressView("Preparing cash flow…")
+                            MiloomLoadingIndicator("Preparing cash flow…")
                         } else if allRecords.isEmpty {
                             Text("No transactions for this company yet.").foregroundStyle(DuoGlassReportStyle.muted)
                             reportTransactionsButton
@@ -1097,7 +1102,7 @@ struct PortfolioTransactionCenterView: View {
                 PhoneFinanceActivitySheet(title: "Transactions", companyName: companyName) {
                     if isPreparing || (allRecords.isEmpty && isSyncing) {
                         loadingState(isPreparing ? "Preparing transactions…" : "Syncing all accounts…")
-                    } else if allRecords.isEmpty {
+                    } else if allRecords.isEmpty && !showsDetectedSubscriptionsAbovePeriod {
                         taxOpportunitiesAction
                         emptyState
                     } else {
@@ -1128,15 +1133,15 @@ struct PortfolioTransactionCenterView: View {
     }
 
     private func transactionDetail(_ record: ResolvedTransaction) -> TransactionDetailSheet {
-        let match = layout.isStandardIPhone ? duplicateAlerts.first { alert in
+        let match = layout.usesV3Appearance ? duplicateAlerts.first { alert in
             alert.records.contains { $0.id == record.id }
         } : nil
         return TransactionDetailSheet(
             record: record,
             duplicateMatch: match,
             onDismissMatch: dismissDuplicate,
-            onSave: { draft in try await saveOverride(draft, for: record) },
-            onReset: { try await resetOverride(for: record) }
+            onSave: { draft in try await appState.saveTransactionOverride(draft, for: record) },
+            onReset: { try await appState.resetTransactionOverride(for: record) }
         )
     }
 
@@ -1230,6 +1235,7 @@ struct PortfolioTransactionCenterView: View {
     private var transactionSections: some View {
         LazyVStack(alignment: .leading, spacing: usesPhoneFinanceStyle ? PhoneBentoSpacing.section : 16) {
             if embeddedSection == .all || embeddedSection == .cashFlow { cashFlowInsightsCard }
+            if showsDetectedSubscriptionsAbovePeriod { detectedSubscriptionsBanner }
             if embeddedSection == .transactions && !usesPhoneFinanceStyle {
                 MiloomMonthPicker(selection: monthSelection, anchorDate: Date(), usesSearchGlass: true)
             }
@@ -1248,7 +1254,7 @@ struct PortfolioTransactionCenterView: View {
                 } else {
                     searchAndFilters
                 }
-                if layout.isStandardIPhone {
+                if layout.usesV3Appearance {
                     if let assignmentError {
                         Label(assignmentError, systemImage: "exclamationmark.triangle.fill")
                             .font(.caption).foregroundStyle(.orange)
@@ -1257,15 +1263,7 @@ struct PortfolioTransactionCenterView: View {
                     reviewQueueCard
                 }
 
-                if !detectedSubscriptions.isEmpty {
-                    DetectedSubscriptionsBanner(
-                        detected: detectedSubscriptions,
-                        cardId: nil,
-                        cardName: "your accounts",
-                        companyId: nil,
-                        vm: vm
-                    )
-                }
+                if !showsDetectedSubscriptionsAbovePeriod { detectedSubscriptionsBanner }
 
                 if filteredRecords.isEmpty {
                     filteredEmptyState
@@ -1277,6 +1275,15 @@ struct PortfolioTransactionCenterView: View {
             }
         }
         .background { CashFlowPullToRefresh { await syncAndRefresh() } }
+    }
+
+    private var showsDetectedSubscriptionsAbovePeriod: Bool {
+        layout.isDuoDevice && embeddedSection == .transactions && usesPhoneFinanceStyle
+    }
+
+    private var detectedSubscriptionsBanner: some View {
+        DetectedSubscriptionsBanner(detected: detectedSubscriptions, cardId: nil, cardName: "your accounts",
+            isPersistent: showsDetectedSubscriptionsAbovePeriod, vm: vm)
     }
 
     @ToolbarContentBuilder
@@ -1337,30 +1344,36 @@ struct PortfolioTransactionCenterView: View {
     private var phoneCashFlow: some View {
         let insights = cashFlowInsights
         return VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
-            phoneCashFlowPanel {
-                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
-                    phoneCashFlowHeader
-                    if isPreparing {
-                        ProgressView("Preparing cash flow…")
-                    } else if allRecords.isEmpty {
-                        Text("No transactions for this company yet.")
-                            .foregroundStyle(.white.opacity(0.66))
-                    } else {
-                        PhoneFinanceMetricTile("Net cash flow", value: signedCurrency(insights.current.net),
-                            prominent: true, footer: cashFlowComparisonText(insights))
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: PhoneBentoSpacing.item) { phoneCashFlowFigures(insights) }
-                            VStack(spacing: PhoneBentoSpacing.item) { phoneCashFlowFigures(insights) }
+            if layout.usesExpandedDuoDesign && reportMonth != nil {
+                if !isPreparing { reportTransactionsButton }
+            } else {
+                phoneCashFlowPanel {
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                        phoneCashFlowHeader
+                        if isPreparing {
+                            MiloomLoadingIndicator("Preparing cash flow…")
+                        } else if allRecords.isEmpty {
+                            Text("No transactions for this company yet.")
+                                .foregroundStyle(.white.opacity(0.66))
+                        } else {
+                            PhoneFinanceMetricTile("Net cash flow", value: signedCurrency(insights.current.net),
+                                prominent: true, footer: cashFlowComparisonText(insights))
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: PhoneBentoSpacing.item) { phoneCashFlowFigures(insights) }
+                                VStack(spacing: PhoneBentoSpacing.item) { phoneCashFlowFigures(insights) }
+                            }
+                            if let syncError {
+                                Label(syncError, systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(DuoHologram.coral)
+                            }
                         }
-                        if let syncError {
-                            Label(syncError, systemImage: "exclamationmark.triangle.fill")
-                                .font(.caption)
-                                .foregroundStyle(DuoHologram.coral)
+                        if !isPreparing {
+                            reportTransactionsButton
+                            if !allRecords.isEmpty {
+                                phoneSpendingButton(insights)
+                            }
                         }
-                    }
-                    if !isPreparing {
-                        reportTransactionsButton
-                        if !allRecords.isEmpty { phoneSpendingButton(insights) }
                     }
                 }
             }
@@ -1877,7 +1890,7 @@ struct PortfolioTransactionCenterView: View {
                 legacyFilterControls
             }
 
-            if showNeedsReviewOnly && !layout.isStandardIPhone {
+            if showNeedsReviewOnly && !layout.usesV3Appearance {
                 clearReviewFilter
             }
         }
@@ -1909,7 +1922,7 @@ struct PortfolioTransactionCenterView: View {
     private var accountFilterPicker: some View {
         Picker("Account", selection: accountFilter) {
             Text("All Accounts").tag(AccountFilter.all)
-            if layout.isStandardIPhone { Text("Unassigned").tag(AccountFilter.unassigned) }
+            if layout.usesV3Appearance { Text("Unassigned").tag(AccountFilter.unassigned) }
             ForEach(accountOptions, id: \.id) { account in
                 Text(account.label).tag(AccountFilter.account(account.id))
             }
@@ -1974,7 +1987,7 @@ struct PortfolioTransactionCenterView: View {
                     icon: "creditcard"
                 ) {
                     Button("All Accounts") { accountFilter.wrappedValue = .all }
-                    if layout.isStandardIPhone {
+                    if layout.usesV3Appearance {
                         Button("Unassigned") { accountFilter.wrappedValue = .unassigned }
                     }
                     ForEach(accountOptions, id: \.id) { account in
@@ -2219,7 +2232,7 @@ struct PortfolioTransactionCenterView: View {
                         Text("· Pending")
                             .foregroundStyle(.orange)
                     }
-                    if !layout.isStandardIPhone && duplicateTransactionIds.contains(record.id) {
+                    if !layout.usesV3Appearance && duplicateTransactionIds.contains(record.id) {
                         Text("· Possible duplicate")
                             .foregroundStyle(.orange)
                     }
@@ -2234,7 +2247,7 @@ struct PortfolioTransactionCenterView: View {
                 .font(usesPhoneFinanceStyle ? .caption : .system(size: 11, weight: .medium))
                 .foregroundStyle(usesGlassSummaryStyle ? DuoGlassReportStyle.muted : Color.white.opacity(0.45))
                 .lineLimit(1)
-                if layout.isStandardIPhone && duplicateTransactionIds.contains(record.id) {
+                if layout.usesV3Appearance && duplicateTransactionIds.contains(record.id) {
                     Text("Possible duplicate").font(.caption).foregroundStyle(Color.zifrGold)
                 }
             }
@@ -2275,7 +2288,7 @@ struct PortfolioTransactionCenterView: View {
                         .foregroundStyle(.orange)
                     Spacer()
                     if assigningTransactionId == record.id {
-                        ProgressView().tint(Color.zifrGold).scaleEffect(0.8)
+                        MiloomLoadingIndicator().scaleEffect(0.8)
                     } else if assignableCompanies.isEmpty {
                         Text("No owned companies")
                             .font(.system(size: 10, weight: .medium))
@@ -2452,109 +2465,6 @@ struct PortfolioTransactionCenterView: View {
             }
         } catch {
             assignmentError = "Could not assign the transaction: \(error.localizedDescription)"
-        }
-    }
-
-    @MainActor
-    private func saveOverride(
-        _ draft: TransactionOverrideDraft,
-        for record: ResolvedTransaction
-    ) async throws {
-        if draft.rememberCategory,
-           (record.categoryRule == nil || draft.categoryChanged),
-           let category = draft.categoryPrimary?.nonEmpty {
-            try await saveCategoryRule(
-                for: record,
-                categoryPrimary: category,
-                categoryDetailed: draft.categoryDetailed?.nonEmpty
-            )
-        } else if let rule = record.categoryRule {
-            try await deleteCategoryRule(rule)
-        }
-
-        let transactionCategoryPrimary = draft.rememberCategory
-            ? (draft.categoryChanged ? nil : record.override?.categoryPrimary?.nonEmpty)
-            : draft.categoryPrimary?.nonEmpty
-        let transactionCategoryDetailed = draft.rememberCategory
-            ? (draft.categoryChanged ? nil : record.override?.categoryDetailed?.nonEmpty)
-            : draft.categoryDetailed?.nonEmpty
-        let hasTransactionChanges = draft.merchantName != nil
-            || transactionCategoryPrimary != nil
-            || transactionCategoryDetailed != nil
-            || draft.flowOverride != nil
-            || draft.note != nil
-
-        if hasTransactionChanges {
-            var transactionOverride = record.override ?? TransactionOverride(
-                userId: record.transaction.userId,
-                transactionId: record.id
-            )
-            transactionOverride.merchantName = draft.merchantName
-            transactionOverride.categoryPrimary = transactionCategoryPrimary
-            transactionOverride.categoryDetailed = transactionCategoryDetailed
-            transactionOverride.flowOverride = draft.flowOverride
-            transactionOverride.note = draft.note
-            transactionOverride.updatedAt = Date()
-
-            let saved = try await DataRepository.shared.upsertTransactionOverride(transactionOverride)
-            if let index = appState.transactionOverrides.firstIndex(where: { $0.transactionId == record.id }) {
-                appState.transactionOverrides[index] = saved
-            } else {
-                appState.transactionOverrides.append(saved)
-            }
-        } else if appState.transactionOverrides.contains(where: { $0.transactionId == record.id }) {
-            try await DataRepository.shared.deleteTransactionOverride(transactionId: record.id)
-            appState.transactionOverrides.removeAll { $0.transactionId == record.id }
-        }
-    }
-
-    @MainActor
-    private func saveCategoryRule(
-        for record: ResolvedTransaction,
-        categoryPrimary: String,
-        categoryDetailed: String?
-    ) async throws {
-        let rawMerchantName = TransactionIntelligence.displayName(for: record.transaction)
-        let merchantKey = SubscriptionDetector.normalize(rawMerchantName)
-        guard !merchantKey.isEmpty else { return }
-
-        var rule = record.categoryRule ?? TransactionCategoryRule(
-            userId: record.transaction.userId,
-            scopeKey: TransactionCategoryRule.scopeKey(companyId: record.companyId),
-            merchantKey: merchantKey,
-            merchantName: rawMerchantName,
-            categoryPrimary: categoryPrimary
-        )
-        rule.merchantName = rawMerchantName
-        rule.categoryPrimary = categoryPrimary
-        rule.categoryDetailed = categoryDetailed
-        rule.updatedAt = Date()
-
-        let saved = try await DataRepository.shared.upsertTransactionCategoryRule(rule)
-        if let index = appState.transactionCategoryRules.firstIndex(where: { $0.id == saved.id }) {
-            appState.transactionCategoryRules[index] = saved
-        } else {
-            appState.transactionCategoryRules.removeAll {
-                $0.scopeKey == saved.scopeKey && $0.merchantKey == saved.merchantKey
-            }
-            appState.transactionCategoryRules.append(saved)
-        }
-    }
-
-    @MainActor
-    private func deleteCategoryRule(_ rule: TransactionCategoryRule) async throws {
-        try await DataRepository.shared.deleteTransactionCategoryRule(id: rule.id)
-        appState.transactionCategoryRules.removeAll { $0.id == rule.id }
-    }
-
-    @MainActor
-    private func resetOverride(for record: ResolvedTransaction) async throws {
-        if appState.transactionOverrides.contains(where: { $0.transactionId == record.id }) {
-            try await DataRepository.shared.deleteTransactionOverride(transactionId: record.id)
-            appState.transactionOverrides.removeAll { $0.transactionId == record.id }
-        }
-        if let rule = record.categoryRule {
-            try await deleteCategoryRule(rule)
         }
     }
 
@@ -2805,13 +2715,164 @@ struct TransactionOverrideDraft: Equatable {
     var categoryChanged: Bool = false
 }
 
+private struct SpendingComparisonCategory: Identifiable {
+    let id: String
+    let label: String
+    let current: Double
+    let previous: Double
+    let share: Double
+
+    var axisLabel: String {
+        switch id {
+        case "GENERAL_MERCHANDISE": "Shopping"
+        case "GENERAL_SERVICES": "Services"
+        case "RENT_AND_UTILITIES": "Rent & utilities"
+        case "FOOD_AND_DRINK": "Food & drink"
+        case "TRANSPORTATION": "Transport"
+        default: label
+        }
+    }
+}
+
+private struct SpendingComparisonChart: View {
+    let categories: [SpendingComparisonCategory]
+    let month: CashFlowMonth
+    let selectedID: String?
+    let onSelect: (SpendingComparisonCategory) -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private let barColor = Color.zifrGreen
+
+    private var previousMonth: CashFlowMonth { month.previous(in: .current) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+            let legendLayout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: PhoneBentoSpacing.label))
+                : AnyLayout(HStackLayout(spacing: PhoneBentoSpacing.panelInset))
+            legendLayout {
+                Label {
+                    Text(monthLabel(month))
+                } icon: {
+                    RoundedRectangle(cornerRadius: 2).fill(barColor).frame(width: 10, height: 10)
+                }
+                Label {
+                    Text(monthLabel(previousMonth))
+                } icon: {
+                    Capsule().fill(Color.miloomGold).frame(width: 14, height: 2)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(PhoneBentoStyle.secondaryInk)
+            .padding(.leading, PhoneBentoSpacing.panelInset)
+            GeometryReader { geometry in
+                let width = max(geometry.size.width, CGFloat(categories.count) * 61 + 36)
+                ScrollView(.horizontal) {
+                    chart.padding(.top, 6).frame(width: width, height: geometry.size.height)
+                }
+                .scrollIndicators(.hidden)
+            }
+            .frame(height: typeSize.isAccessibilitySize ? 232 : 196)
+        }
+    }
+
+    private var chart: some View {
+        Chart {
+            ForEach(categories) { category in
+                BarMark(
+                    x: .value("Category", category.id),
+                    y: .value("Selected month", category.current),
+                    width: .ratio(0.62)
+                )
+                .foregroundStyle(barColor.opacity(category.id == selectedID ? 1 : 0.70))
+                .cornerRadius(4)
+                .accessibilityHidden(true)
+            }
+
+            ForEach(categories) { category in
+                LineMark(
+                    x: .value("Category", category.id),
+                    y: .value("Previous month", category.previous)
+                )
+                .foregroundStyle(Color.miloomGold)
+                .lineStyle(StrokeStyle(lineWidth: 2))
+                .symbol {
+                    Circle().fill(Color.miloomGold).frame(width: 5, height: 5)
+                }
+                .accessibilityHidden(true)
+            }
+        }
+        .chartXScale(domain: categories.map(\.id))
+        .chartXAxis {
+            AxisMarks(values: categories.map(\.id)) { value in
+                AxisValueLabel(collisionResolution: .disabled) {
+                    if let id = value.as(String.self), let category = categories.first(where: { $0.id == id }) {
+                        Text(category.axisLabel)
+                            .font(.caption2)
+                            .foregroundStyle(category.id == selectedID ? .white : PhoneBentoStyle.secondaryInk)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .frame(width: 60)
+                    }
+                }
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading) { value in
+                AxisGridLine().foregroundStyle(.white.opacity(0.14))
+                AxisValueLabel {
+                    if let amount = value.as(Double.self) {
+                        Text("$" + amount.formatted(.number.notation(.compactName)))
+                            .font(.caption2)
+                            .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    }
+                }
+            }
+        }
+        .chartLegend(.hidden)
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                if let anchor = proxy.plotFrame {
+                    let plot = geometry[anchor]
+                    HStack(spacing: 0) {
+                        ForEach(categories) { category in
+                            Button { onSelect(category) } label: {
+                                Color.clear
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(category.label)
+                            .accessibilityValue(
+                                "\(monthLabel(month)) \(category.current.formatted(.currency(code: "USD"))), \(monthLabel(previousMonth)) \(category.previous.formatted(.currency(code: "USD")))"
+                            )
+                            .accessibilityAddTraits(category.id == selectedID ? .isSelected : [])
+                            .accessibilityIdentifier("spending.category.\(category.id)")
+                        }
+                    }
+                    .frame(width: plot.width, height: geometry.size.height)
+                    .position(x: plot.midX, y: geometry.size.height / 2)
+                }
+            }
+        }
+    }
+
+    private func monthLabel(_ value: CashFlowMonth) -> String {
+        value.start(in: .current)?.formatted(.dateTime.month(.abbreviated)) ?? value.title()
+    }
+}
+
 private struct SpendingCategorySheet: View {
     let insights: CashFlowInsightSnapshot
     let month: CashFlowMonth
     var phoneCompanyName: String? = nil
+    var inlineMonth: Binding<CashFlowMonth>? = nil
+    var isPreparing = false
     let transactionDetail: (ResolvedTransaction) -> TransactionDetailSheet
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var selectedCategoryKey: String?
     @State private var selectedAngle: Double?
     @State private var selectedTransaction: ResolvedTransaction?
@@ -2825,11 +2886,25 @@ private struct SpendingCategorySheet: View {
         insights.expenseCategories.first { $0.key == selectedCategoryKey }
     }
 
+    private var comparisonCategories: [SpendingComparisonCategory] {
+        let previous = Dictionary(uniqueKeysWithValues: insights.previousMonthExpenseCategories.map { ($0.key, $0.amount) })
+        return insights.expenseCategories.map {
+            SpendingComparisonCategory(id: $0.key, label: $0.label, current: $0.amount,
+                                       previous: previous[$0.key] ?? 0, share: $0.share)
+        }
+    }
+
+    private var selectedComparison: SpendingComparisonCategory? {
+        let categories = comparisonCategories
+        return categories.first { $0.id == selectedCategoryKey } ?? categories.first
+    }
+
     private var categoryTransactions: [ResolvedTransaction] {
+        let selectedKey = inlineMonth == nil ? selectedCategory?.key : selectedComparison?.id
         let records = insights.expenseRecords.filter {
-            guard let selectedCategory else { return true }
+            guard let selectedKey else { return true }
             let key = (TransactionIntelligence.categoryPrimary(for: $0)?.nonEmpty ?? "OTHER").uppercased()
-            return key == selectedCategory.key
+            return key == selectedKey
         }
         return records.sorted {
             if $0.transaction.date == $1.transaction.date { return $0.id.uuidString < $1.id.uuidString }
@@ -2846,6 +2921,31 @@ private struct SpendingCategorySheet: View {
     }
 
     var body: some View {
+        if let inlineMonth {
+            ScrollView {
+                VStack(spacing: PhoneBentoSpacing.item) {
+                    spendingHeader(selection: inlineMonth)
+                    if isPreparing {
+                        MiloomLoadingIndicator("Preparing spending…")
+                    } else {
+                        spendingBreakdown
+                        if selectedComparison != nil {
+                            phoneTransactions.padding(.top, PhoneBentoSpacing.item)
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, PhoneBentoSpacing.section)
+            }
+            .scrollIndicators(.hidden)
+            .foregroundStyle(.white)
+            .sheet(item: $selectedTransaction, content: transactionDetail)
+        } else {
+            sheetContent
+        }
+    }
+
+    private var sheetContent: some View {
         NavigationStack {
             Group {
                 if let phoneCompanyName {
@@ -2892,6 +2992,51 @@ private struct SpendingCategorySheet: View {
                     .fontWeight(.semibold)
             }
         }
+    }
+
+    private func spendingHeader(selection: Binding<CashFlowMonth>) -> some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: PhoneBentoSpacing.item))
+            : AnyLayout(HStackLayout(spacing: PhoneBentoSpacing.item))
+        return layout {
+            Text("Spending breakdown")
+                .font(.callout.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            MiloomMonthPicker(selection: selection, anchorDate: Date(), usesPhoneFinanceStyle: true)
+        }
+        .padding(.horizontal, PhoneBentoSpacing.panelInset)
+    }
+
+    private var spendingBreakdown: some View {
+        let categories = comparisonCategories
+        let figures = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: PhoneBentoSpacing.item))
+            : AnyLayout(HStackLayout(spacing: PhoneBentoSpacing.item))
+        let net = insights.current.net
+        let netLabel = (net > 0.005 ? "+" : "") + formatCurrency(net)
+        return VStack(alignment: .leading, spacing: PhoneBentoSpacing.panelInset) {
+            figures {
+                PhoneFinanceMetricTile("Net cash flow", value: netLabel, emphasized: false)
+                PhoneFinanceMetricTile("Money in", value: formatCurrency(insights.current.moneyIn), emphasized: false)
+                PhoneFinanceMetricTile("Money out", value: formatCurrency(insights.current.moneyOut), emphasized: false)
+            }
+            if categories.isEmpty {
+                Text("No spending in this period")
+                    .font(.subheadline)
+                    .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, PhoneBentoSpacing.section)
+            } else {
+                SpendingComparisonChart(
+                    categories: categories, month: month, selectedID: selectedComparison?.id
+                ) { category in
+                    selectedCategoryKey = category.id
+                }
+            }
+        }
+        .padding(PhoneBentoSpacing.panelInset)
+        .background { PhoneReportSectionGlass() }
     }
 
     private var phoneSummary: some View {
@@ -2951,15 +3096,24 @@ private struct SpendingCategorySheet: View {
 
     private var phoneTransactions: some View {
         let records = categoryTransactions
+        let comparison = inlineMonth == nil ? nil : selectedComparison
+        let count = records.count == 1 ? "1 transaction" : "\(records.count) transactions"
+        let details = comparison.map { "\(Int(($0.share * 100).rounded()))% of spend · \(count)" } ?? count
         return VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
             HStack {
-                Text(selectedCategory?.label ?? "All spending").phoneSectionHeading(panelProvidesInset: true)
+                Text(comparison?.label ?? selectedCategory?.label ?? "All spending").phoneSectionHeading(panelProvidesInset: true)
                 Spacer()
-                Text(records.count == 1 ? "1 transaction" : "\(records.count) transactions")
+                Text(details)
                     .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    .multilineTextAlignment(.trailing)
             }
             .padding(.horizontal, PhoneBentoSpacing.panelInset)
             LazyVStack(spacing: 0) {
+                if comparison != nil && records.isEmpty {
+                    Text("No transactions in this category")
+                        .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
+                }
                 ForEach(records) { record in
                     if record.id != records.first?.id { Divider() }
                     Button { selectedTransaction = record } label: {
@@ -3181,6 +3335,111 @@ private struct SpendingCategorySheet: View {
     }
 }
 
+extension AppState {
+    @MainActor
+    func saveTransactionOverride(
+        _ draft: TransactionOverrideDraft,
+        for record: ResolvedTransaction
+    ) async throws {
+        if draft.rememberCategory,
+           (record.categoryRule == nil || draft.categoryChanged),
+           let category = draft.categoryPrimary?.nonEmpty {
+            try await saveCategoryRule(
+                for: record,
+                categoryPrimary: category,
+                categoryDetailed: draft.categoryDetailed?.nonEmpty
+            )
+        } else if let rule = record.categoryRule {
+            try await deleteCategoryRule(rule)
+        }
+
+        let transactionCategoryPrimary = draft.rememberCategory
+            ? (draft.categoryChanged ? nil : record.override?.categoryPrimary?.nonEmpty)
+            : draft.categoryPrimary?.nonEmpty
+        let transactionCategoryDetailed = draft.rememberCategory
+            ? (draft.categoryChanged ? nil : record.override?.categoryDetailed?.nonEmpty)
+            : draft.categoryDetailed?.nonEmpty
+        let hasTransactionChanges = draft.merchantName != nil
+            || transactionCategoryPrimary != nil
+            || transactionCategoryDetailed != nil
+            || draft.flowOverride != nil
+            || draft.note != nil
+
+        if hasTransactionChanges {
+            var transactionOverride = record.override ?? TransactionOverride(
+                userId: record.transaction.userId,
+                transactionId: record.id
+            )
+            transactionOverride.merchantName = draft.merchantName
+            transactionOverride.categoryPrimary = transactionCategoryPrimary
+            transactionOverride.categoryDetailed = transactionCategoryDetailed
+            transactionOverride.flowOverride = draft.flowOverride
+            transactionOverride.note = draft.note
+            transactionOverride.updatedAt = Date()
+
+            let saved = try await DataRepository.shared.upsertTransactionOverride(transactionOverride)
+            if let index = transactionOverrides.firstIndex(where: { $0.transactionId == record.id }) {
+                transactionOverrides[index] = saved
+            } else {
+                transactionOverrides.append(saved)
+            }
+        } else if transactionOverrides.contains(where: { $0.transactionId == record.id }) {
+            try await DataRepository.shared.deleteTransactionOverride(transactionId: record.id)
+            transactionOverrides.removeAll { $0.transactionId == record.id }
+        }
+    }
+
+    @MainActor
+    private func saveCategoryRule(
+        for record: ResolvedTransaction,
+        categoryPrimary: String,
+        categoryDetailed: String?
+    ) async throws {
+        let rawMerchantName = TransactionIntelligence.displayName(for: record.transaction)
+        let merchantKey = SubscriptionDetector.normalize(rawMerchantName)
+        guard !merchantKey.isEmpty else { return }
+
+        var rule = record.categoryRule ?? TransactionCategoryRule(
+            userId: record.transaction.userId,
+            scopeKey: TransactionCategoryRule.scopeKey(companyId: record.companyId),
+            merchantKey: merchantKey,
+            merchantName: rawMerchantName,
+            categoryPrimary: categoryPrimary
+        )
+        rule.merchantName = rawMerchantName
+        rule.categoryPrimary = categoryPrimary
+        rule.categoryDetailed = categoryDetailed
+        rule.updatedAt = Date()
+
+        let saved = try await DataRepository.shared.upsertTransactionCategoryRule(rule)
+        if let index = transactionCategoryRules.firstIndex(where: { $0.id == saved.id }) {
+            transactionCategoryRules[index] = saved
+        } else {
+            transactionCategoryRules.removeAll {
+                $0.scopeKey == saved.scopeKey && $0.merchantKey == saved.merchantKey
+            }
+            transactionCategoryRules.append(saved)
+        }
+    }
+
+    @MainActor
+    private func deleteCategoryRule(_ rule: TransactionCategoryRule) async throws {
+        try await DataRepository.shared.deleteTransactionCategoryRule(id: rule.id)
+        transactionCategoryRules.removeAll { $0.id == rule.id }
+    }
+
+    @MainActor
+    func resetTransactionOverride(for record: ResolvedTransaction) async throws {
+        if transactionOverrides.contains(where: { $0.transactionId == record.id }) {
+            try await DataRepository.shared.deleteTransactionOverride(transactionId: record.id)
+            transactionOverrides.removeAll { $0.transactionId == record.id }
+        }
+        if let rule = record.categoryRule {
+            try await deleteCategoryRule(rule)
+        }
+    }
+}
+
 struct TransactionDetailSheet: View {
     @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(AppState.self) private var appState
@@ -3191,6 +3450,8 @@ struct TransactionDetailSheet: View {
     let record: ResolvedTransaction
     let onSave: (TransactionOverrideDraft) async throws -> Void
     let onReset: () async throws -> Void
+    let onBack: (() -> Void)?
+    let canEdit: Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var merchantName: String
@@ -3269,13 +3530,17 @@ struct TransactionDetailSheet: View {
         duplicateMatch: DuplicateChargeAlert?,
         onDismissMatch: @escaping (DuplicateChargeAlert) -> Void,
         onSave: @escaping (TransactionOverrideDraft) async throws -> Void,
-        onReset: @escaping () async throws -> Void
+        onReset: @escaping () async throws -> Void,
+        onBack: (() -> Void)? = nil,
+        canEdit: Bool = true
     ) {
         self.record = record
         self.duplicateMatch = duplicateMatch
         self.onDismissMatch = onDismissMatch
         self.onSave = onSave
         self.onReset = onReset
+        self.onBack = onBack
+        self.canEdit = canEdit
         _merchantName = State(initialValue: TransactionIntelligence.displayName(for: record))
         _categoryPrimary = State(initialValue: TransactionIntelligence.categoryPrimary(for: record) ?? "")
         _categoryDetailed = State(initialValue: TransactionIntelligence.categoryDetailed(for: record) ?? "")
@@ -3329,40 +3594,48 @@ struct TransactionDetailSheet: View {
     private var isDirty: Bool { draft != persistedDraft }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if layout.isStandardIPhone { phoneDetails } else { standardDetails }
-            }
-            .sheet(item: $presentedMatch) { match in
-                DuplicateChargeReviewSheet(alerts: [match]) { alert in
-                    onDismissMatch(alert)
-                    presentedMatch = nil
-                }
-            }
-            .sheet(isPresented: $showBusinessReview) { BusinessExpenseReviewSheet(transaction: record) }
-            .confirmationDialog(
-                "Reset this transaction?",
-                isPresented: $showResetConfirmation,
-                titleVisibility: .visible
-            ) {
-                Button("Reset to Plaid Data", role: .destructive) {
-                    Task { await reset() }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text(record.categoryRule == nil
-                    ? "Your merchant, category, cash-flow, and note corrections will be removed. The original Plaid transaction stays intact."
-                    : "Your corrections and the remembered category for this merchant will be removed. Matching transactions will return to their own saved or Plaid categories.")
+        Group {
+            if onBack != nil {
+                configuredDetails
+            } else {
+                NavigationStack { configuredDetails }
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(24)
+                    .presentationBackground(Color(hex: "#1C1C1E"))
             }
         }
-        .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
-        .presentationCornerRadius(24)
-        .presentationBackground(Color(hex: "#1C1C1E"))
         .onAppear {
             if record.categoryRule == nil && recurringPatternDetected {
                 rememberCategory = true
             }
+        }
+    }
+
+    private var configuredDetails: some View {
+        Group {
+            if layout.usesV3Appearance { phoneDetails } else { standardDetails }
+        }
+        .sheet(item: $presentedMatch) { match in
+            DuplicateChargeReviewSheet(alerts: [match]) { alert in
+                onDismissMatch(alert)
+                presentedMatch = nil
+            }
+        }
+        .sheet(isPresented: $showBusinessReview) { BusinessExpenseReviewSheet(transaction: record) }
+        .confirmationDialog(
+            "Reset this transaction?",
+            isPresented: $showResetConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Reset to Plaid Data", role: .destructive) {
+                Task { await reset() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(record.categoryRule == nil
+                ? "Your merchant, category, cash-flow, and note corrections will be removed. The original Plaid transaction stays intact."
+                : "Your corrections and the remembered category for this merchant will be removed. Matching transactions will return to their own saved or Plaid categories.")
         }
     }
 
@@ -3410,7 +3683,7 @@ struct TransactionDetailSheet: View {
             Task { await save() }
         } label: {
             if isSaving {
-                ProgressView().tint(Color.zifrGold)
+                MiloomLoadingIndicator()
             } else {
                 Text("Save").fontWeight(.semibold)
             }
@@ -3434,7 +3707,7 @@ struct TransactionDetailSheet: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 46)
             }
-            if layout.isStandardIPhone {
+            if layout.usesV3Appearance {
                 button.buttonStyle(.plain).foregroundStyle(.white)
                     .background(PhoneBentoStyle.red, in: RoundedRectangle(cornerRadius: 12))
             } else {
@@ -3444,10 +3717,19 @@ struct TransactionDetailSheet: View {
     }
 
     private var phoneDetails: some View {
-        PhoneReviewSheet(title: "Transaction Details", subtitle: record.companyName) {
+        PhoneReviewSheet(title: "Transaction Details", subtitle: record.companyName, isEmbedded: onBack != nil) {
             HStack(spacing: 6) {
-                cancelButton.buttonStyle(PhoneReviewButtonStyle(compact: true))
-                saveButton.buttonStyle(PhoneReviewButtonStyle(primary: true, compact: true))
+                if let onBack {
+                    DuoBackSlot(title: "Back to account", action: { if !isSaving { onBack() } }) {
+                        Button("Back", action: onBack)
+                            .buttonStyle(PhoneReviewButtonStyle(compact: true))
+                            .accessibilityLabel("Back to account")
+                            .disabled(isSaving)
+                    }
+                } else {
+                    cancelButton.buttonStyle(PhoneReviewButtonStyle(compact: true))
+                }
+                if canEdit { saveButton.buttonStyle(PhoneReviewButtonStyle(primary: true, compact: true)) }
             }
         } content: {
             phonePurchase
@@ -3466,17 +3748,19 @@ struct TransactionDetailSheet: View {
             PhoneReviewPanel(title: Text("Plaid details")) {
                 VStack(spacing: 0) { sourceRows }
             }
-            VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
-                Button { showBusinessReview = true } label: {
-                    PhoneCashFlowActionLabel(title: "Tax Opportunities", subtitle: "Review this purchase for business use")
-                }.buttonStyle(.plain)
-                businessReviewStatus
+            if canEdit {
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                    Button { showBusinessReview = true } label: {
+                        PhoneCashFlowActionLabel(title: "Tax Opportunities", subtitle: "Review this purchase for business use")
+                    }.buttonStyle(.plain)
+                    businessReviewStatus
+                }
+                PhoneReviewPanel(title: Text("Review & correct")) { correctionFields }
+                PhoneReviewPanel(title: Text("Cash-flow type")) { flowControls }
+                PhoneReviewPanel(title: Text("Note")) { noteField }
+                correctionFooter.font(.caption).padding(.horizontal, PhoneBentoSpacing.panelInset)
+                resetButton
             }
-            PhoneReviewPanel(title: Text("Review & correct")) { correctionFields }
-            PhoneReviewPanel(title: Text("Cash-flow type")) { flowControls }
-            PhoneReviewPanel(title: Text("Note")) { noteField }
-            correctionFooter.font(.caption).padding(.horizontal, PhoneBentoSpacing.panelInset)
-            resetButton
         }
     }
 
@@ -3567,7 +3851,7 @@ struct TransactionDetailSheet: View {
         )
     }
 
-    private var merchantMarkSize: CGFloat { layout.isStandardIPhone ? 38 : 54 }
+    private var merchantMarkSize: CGFloat { layout.usesV3Appearance ? 38 : 54 }
 
     @ViewBuilder
     private var merchantMark: some View {
@@ -3715,7 +3999,7 @@ struct TransactionDetailSheet: View {
         .frame(height: 44)
         .background(fieldBackground, in: RoundedRectangle(cornerRadius: 10))
 
-        if layout.isStandardIPhone {
+        if layout.usesV3Appearance {
             Button("Use Plaid category", action: restorePlaidCategory)
                 .font(.footnote).foregroundStyle(Color.zifrGold)
         }
@@ -3723,8 +4007,8 @@ struct TransactionDetailSheet: View {
         if !merchantKey.isEmpty {
             Toggle(isOn: $rememberCategory) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(layout.isStandardIPhone ? "Remember for this merchant" : "REMEMBER FOR THIS MERCHANT")
-                        .font(layout.isStandardIPhone ? .subheadline : .system(size: 10, weight: .bold))
+                    Text(layout.usesV3Appearance ? "Remember for this merchant" : "REMEMBER FOR THIS MERCHANT")
+                        .font(layout.usesV3Appearance ? .subheadline : .system(size: 10, weight: .bold))
                         .tracking(0.7)
                     Text(recurringPatternDetected
                         ? "Recurring activity detected. Matching transactions will use this category."
@@ -3734,7 +4018,7 @@ struct TransactionDetailSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .tint(layout.isStandardIPhone ? PhoneBentoStyle.activeReportTile : Color.zifrGold)
+            .tint(layout.usesV3Appearance ? PhoneBentoStyle.activeReportTile : Color.zifrGold)
             .frame(minHeight: 44)
         }
 
@@ -3790,7 +4074,7 @@ struct TransactionDetailSheet: View {
     }
 
     private var fieldBackground: Color {
-        layout.isStandardIPhone ? PhoneBentoStyle.financialTile : Color(hex: "#2C2C2E")
+        layout.usesV3Appearance ? PhoneBentoStyle.financialTile : Color(hex: "#2C2C2E")
     }
 
     private func sectionTitle(_ title: String, icon: String) -> some View {
@@ -3803,10 +4087,10 @@ struct TransactionDetailSheet: View {
     }
 
     private func fieldLabel(_ value: String) -> some View {
-        Text(value).textCase(layout.isStandardIPhone ? nil : .uppercase)
-            .font(layout.isStandardIPhone ? .footnote : .system(size: 9, weight: .bold))
-            .tracking(layout.isStandardIPhone ? 0 : 0.8)
-            .foregroundStyle(layout.isStandardIPhone ? PhoneBentoStyle.secondaryInk : Color.white.opacity(0.42))
+        Text(value).textCase(layout.usesV3Appearance ? nil : .uppercase)
+            .font(layout.usesV3Appearance ? .footnote : .system(size: 9, weight: .bold))
+            .tracking(layout.usesV3Appearance ? 0 : 0.8)
+            .foregroundStyle(layout.usesV3Appearance ? PhoneBentoStyle.secondaryInk : Color.white.opacity(0.42))
     }
 
     private func detailRow(_ label: String, _ value: String) -> some View {
@@ -3818,8 +4102,8 @@ struct TransactionDetailSheet: View {
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.trailing)
         }
-        .font(layout.isStandardIPhone ? .subheadline : .system(size: 12, weight: .medium))
-        .padding(.vertical, layout.isStandardIPhone ? 12 : 10)
+        .font(layout.usesV3Appearance ? .subheadline : .system(size: 12, weight: .medium))
+        .padding(.vertical, layout.usesV3Appearance ? 12 : 10)
         .overlay(alignment: .bottom) {
             Divider().overlay(Color.white.opacity(0.06))
         }
@@ -3829,7 +4113,7 @@ struct TransactionDetailSheet: View {
         Button {
             flowSelection = value
         } label: {
-            if layout.isStandardIPhone {
+            if layout.usesV3Appearance {
                 let selected = flowSelection == value
                 let shape = RoundedRectangle(cornerRadius: 12)
                 Text(label)
@@ -3888,12 +4172,12 @@ struct TransactionDetailSheet: View {
 
     @MainActor
     private func save() async {
-        guard isDirty else { return }
+        guard canEdit && isDirty else { return }
         isSaving = true
         saveError = nil
         do {
             try await onSave(draft)
-            dismiss()
+            if let onBack { onBack() } else { dismiss() }
         } catch {
             saveError = "Could not save this correction: \(error.localizedDescription)"
             isSaving = false
@@ -3902,11 +4186,12 @@ struct TransactionDetailSheet: View {
 
     @MainActor
     private func reset() async {
+        guard canEdit else { return }
         isSaving = true
         saveError = nil
         do {
             try await onReset()
-            dismiss()
+            if let onBack { onBack() } else { dismiss() }
         } catch {
             saveError = "Could not reset this transaction: \(error.localizedDescription)"
             isSaving = false
@@ -3958,7 +4243,7 @@ private struct DuplicateChargeReviewSheet: View {
 
     var body: some View {
         Group {
-            if layout.isStandardIPhone {
+            if layout.usesV3Appearance {
                 phoneReview
             } else {
                 legacyReview

@@ -968,6 +968,7 @@ private struct BriefingResourceSubheading: View {
 
 struct BriefingPreferencesSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.duoAdminDetailClose) private var duoAdminDetailClose
     @Environment(AppState.self) private var appState
     @State private var pushService = PushNotificationService.shared
     @State private var weekday = 1
@@ -994,133 +995,163 @@ struct BriefingPreferencesSheet: View {
     ]
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Notification delivery") {
-                    LabeledContent("In-app inbox", value: "Available")
-                    Text("Inbox alerts stay inside Miloom and remain available even when iPhone push notifications are off.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-
-                    LabeledContent("iPhone push", value: permissionLabel)
-                    LabeledContent("This device", value: registrationLabel)
-                    if pushService.authorizationStatus == .denied {
-                        Button("Open iPhone Settings") { openNotificationSettings() }
-                    } else if pushService.authorizationStatus == .notDetermined {
-                        Button("Enable Notifications") {
-                            Task { await pushService.enableWeeklyBriefings() }
+        Group {
+            if duoAdminDetailClose == nil {
+                NavigationStack {
+                    preferencesForm
+                        .navigationTitle("Automation & Alerts")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) { cancelButton }
+                            ToolbarItem(placement: .confirmationAction) { saveButton }
                         }
-                    } else if pushService.registrationStatus == .failed || pushService.registrationStatus == .notRegistered {
-                        Button("Retry Device Registration") {
-                            pushService.retryDeviceRegistration()
-                        }
-                    }
-                    Button {
-                        Task { await sendTestNotification() }
-                    } label: {
-                        Label("Send Private Test Notification", systemImage: "bell.badge")
-                    }
-                    Text("Test and lock-screen notifications never include merchant names, balances, account details, credentials, or documents.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    if let testMessage {
-                        Text(testMessage)
-                            .font(.footnote)
-                            .foregroundStyle(testMessage.hasPrefix("Test") ? .green : .red)
-                    }
-                    if pushService.registrationStatus == .failed {
-                        Text("This device could not register for push delivery. Check your connection, then retry. Your in-app inbox is still available.")
-                            .font(.footnote)
-                            .foregroundStyle(.orange)
-                    }
                 }
-
-                Section("Weekly briefing") {
-                    Toggle("Private weekly push", isOn: $weeklyEnabled)
-                        .tint(.zifrBlue)
-                    Picker("Day", selection: $weekday) {
-                        ForEach(weekdays, id: \.0) { Text($0.1).tag($0.0) }
+            } else {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("Automation & Alerts")
+                            .font(.callout.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        cancelButton.buttonStyle(PhoneReviewButtonStyle(compact: true))
+                        saveButton.buttonStyle(PhoneReviewButtonStyle(primary: true, compact: true))
                     }
-                    DatePicker("Time", selection: $time, displayedComponents: .hourAndMinute)
-                    LabeledContent("Last delivered", value: lastDeliveredLabel)
-                    LabeledContent("Next scheduled", value: nextScheduledLabel)
-                    Text("For a same-day test, choose a time at least 15 minutes ahead. Briefings are delivered within 15 minutes of the selected time.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("Immediate alerts") {
-                    Toggle("Immediate high-severity alerts", isOn: $criticalEnabled)
-                        .tint(.zifrBlue)
-                    Text("When enabled, urgent items can send a private push before your weekly briefing.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("Portfolio alert rules") {
-                    ForEach(AlertRuleType.allCases) { ruleType in
-                        Toggle(isOn: enabledBinding(for: ruleType)) {
-                            Label(ruleTitle(ruleType), systemImage: ruleIcon(ruleType))
-                        }
-                        .tint(.zifrBlue)
-
-                        if ruleType == .largeTransaction && isEnabled(ruleType) {
-                            HStack {
-                                Text("Minimum amount")
-                                Spacer()
-                                Text("$")
-                                    .foregroundStyle(.secondary)
-                                TextField("1,000", text: $largeTransactionThreshold)
-                                    .keyboardType(.decimalPad)
-                                    .multilineTextAlignment(.trailing)
-                                    .frame(maxWidth: 100)
-                            }
-                        }
-
-                        if ruleType == .balanceChange && isEnabled(ruleType) {
-                            HStack {
-                                Text("Minimum amount")
-                                Spacer()
-                                Text("$")
-                                    .foregroundStyle(.secondary)
-                                TextField("500", text: $balanceChangeThreshold)
-                                    .keyboardType(.decimalPad)
-                                    .multilineTextAlignment(.trailing)
-                                    .frame(maxWidth: 100)
-                            }
-                            HStack {
-                                Text("Minimum percent")
-                                Spacer()
-                                TextField("25", text: $balanceChangePercent)
-                                    .keyboardType(.decimalPad)
-                                    .multilineTextAlignment(.trailing)
-                                    .frame(maxWidth: 80)
-                                Text("%")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    Text("Transaction and balance alerts run after each successful Plaid sync and apply to newly received changes. Saving a rule does not start another sync or share additional financial data with Apple.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                if let errorMessage { Section { Text(errorMessage).foregroundStyle(.red) } }
-            }
-            .navigationTitle("Automation & Alerts")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(isSaving ? "Saving…" : "Save") { Task { await save() } }
-                        .disabled(isSaving || isLoadingRules || alertRules.isEmpty)
+                    .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+                    .padding(.top, PhoneBentoSpacing.tileInset)
+                    preferencesForm
+                        .scrollContentBackground(.hidden)
+                        .scrollIndicators(.hidden)
                 }
             }
-            .onAppear { load() }
-            .task {
-                await pushService.refreshAuthorizationStatus()
-                await refreshAlertRules()
+        }
+        .onAppear { load() }
+        .task {
+            await pushService.refreshAuthorizationStatus()
+            await refreshAlertRules()
+        }
+    }
+
+    private var cancelButton: some View {
+        Button("Cancel") { duoAdminDetailClose?() ?? dismiss() }
+    }
+
+    private var saveButton: some View {
+        Button(isSaving ? "Saving…" : "Save") { Task { await save() } }
+            .disabled(isSaving || isLoadingRules || alertRules.isEmpty)
+    }
+
+    private var preferencesForm: some View {
+        Form {
+            Section("Notification delivery") {
+                LabeledContent("In-app inbox", value: "Available")
+                Text("Inbox alerts stay inside Miloom and remain available even when iPhone push notifications are off.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                LabeledContent("iPhone push", value: permissionLabel)
+                LabeledContent("This device", value: registrationLabel)
+                if pushService.authorizationStatus == .denied {
+                    Button("Open iPhone Settings") { openNotificationSettings() }
+                } else if pushService.authorizationStatus == .notDetermined {
+                    Button("Enable Notifications") {
+                        Task { await pushService.enableWeeklyBriefings() }
+                    }
+                } else if pushService.registrationStatus == .failed || pushService.registrationStatus == .notRegistered {
+                    Button("Retry Device Registration") {
+                        pushService.retryDeviceRegistration()
+                    }
+                }
+                Button {
+                    Task { await sendTestNotification() }
+                } label: {
+                    Label("Send Private Test Notification", systemImage: "bell.badge")
+                }
+                Text("Test and lock-screen notifications never include merchant names, balances, account details, credentials, or documents.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                if let testMessage {
+                    Text(testMessage)
+                        .font(.footnote)
+                        .foregroundStyle(testMessage.hasPrefix("Test") ? .green : .red)
+                }
+                if pushService.registrationStatus == .failed {
+                    Text("This device could not register for push delivery. Check your connection, then retry. Your in-app inbox is still available.")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
             }
+
+            Section("Weekly briefing") {
+                Toggle("Private weekly push", isOn: $weeklyEnabled)
+                    .tint(.zifrBlue)
+                Picker("Day", selection: $weekday) {
+                    ForEach(weekdays, id: \.0) { Text($0.1).tag($0.0) }
+                }
+                DatePicker("Time", selection: $time, displayedComponents: .hourAndMinute)
+                LabeledContent("Last delivered", value: lastDeliveredLabel)
+                LabeledContent("Next scheduled", value: nextScheduledLabel)
+                Text("For a same-day test, choose a time at least 15 minutes ahead. Briefings are delivered within 15 minutes of the selected time.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Immediate alerts") {
+                Toggle("Immediate high-severity alerts", isOn: $criticalEnabled)
+                    .tint(.zifrBlue)
+                Text("When enabled, urgent items can send a private push before your weekly briefing.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Portfolio alert rules") {
+                ForEach(AlertRuleType.allCases) { ruleType in
+                    Toggle(isOn: enabledBinding(for: ruleType)) {
+                        Label(ruleTitle(ruleType), systemImage: ruleIcon(ruleType))
+                    }
+                    .tint(.zifrBlue)
+
+                    if ruleType == .largeTransaction && isEnabled(ruleType) {
+                        HStack {
+                            Text("Minimum amount")
+                            Spacer()
+                            Text("$")
+                                .foregroundStyle(.secondary)
+                            TextField("1,000", text: $largeTransactionThreshold)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                                .frame(maxWidth: 100)
+                        }
+                    }
+
+                    if ruleType == .balanceChange && isEnabled(ruleType) {
+                        HStack {
+                            Text("Minimum amount")
+                            Spacer()
+                            Text("$")
+                                .foregroundStyle(.secondary)
+                            TextField("500", text: $balanceChangeThreshold)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                                .frame(maxWidth: 100)
+                        }
+                        HStack {
+                            Text("Minimum percent")
+                            Spacer()
+                            TextField("25", text: $balanceChangePercent)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                                .frame(maxWidth: 80)
+                            Text("%")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Text("Transaction and balance alerts run after each successful Plaid sync and apply to newly received changes. Saving a rule does not start another sync or share additional financial data with Apple.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let errorMessage { Section { Text(errorMessage).foregroundStyle(.red) } }
         }
     }
 
@@ -1218,7 +1249,7 @@ struct BriefingPreferencesSheet: View {
                 preferences.criticalAlertsEnabled = criticalEnabled
                 appState.userPreferences = preferences
             }
-            await MainActor.run { dismiss() }
+            await MainActor.run { duoAdminDetailClose?() ?? dismiss() }
         } catch {
             errorMessage = "Could not save your automation settings. Please try again."
         }

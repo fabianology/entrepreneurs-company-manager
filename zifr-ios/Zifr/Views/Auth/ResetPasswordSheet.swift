@@ -12,7 +12,7 @@ struct ResetPasswordSheet: View {
     @State private var showSuccess = false
     
     var body: some View {
-        if layout.isStandardIPhone { phoneSheet } else { legacySheet }
+        if layout.usesV3Appearance { phoneSheet } else { legacySheet }
     }
 
     private var phoneSheet: some View {
@@ -34,7 +34,7 @@ struct ResetPasswordSheet: View {
                 }
                 if let errorMessage { Text(errorMessage).font(.footnote) }
                 Button(action: updatePassword) {
-                    if isSubmitting { ProgressView().tint(.white) } else { Text("Save password") }
+                    if isSubmitting { MiloomLoadingIndicator() } else { Text("Save password") }
                 }
                 .buttonStyle(PhoneAuthActionStyle())
                 .disabled(newPassword.isEmpty || confirmPassword.isEmpty || isSubmitting)
@@ -174,8 +174,7 @@ struct ResetPasswordSheet: View {
                         } label: {
                             HStack {
                                 if isSubmitting {
-                                    ProgressView()
-                                        .tint(.white)
+                                    MiloomLoadingIndicator()
                                 } else {
                                     Text("Save Password")
                                         .font(.system(size: 15, weight: .heavy))

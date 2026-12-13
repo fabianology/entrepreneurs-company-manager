@@ -14,7 +14,7 @@ struct ForgotPasswordSheet: View {
     }
     
     var body: some View {
-        if layout.isStandardIPhone { phoneSheet } else { legacySheet }
+        if layout.usesV3Appearance { phoneSheet } else { legacySheet }
     }
 
     private var phoneSheet: some View {
@@ -43,7 +43,7 @@ struct ForgotPasswordSheet: View {
                         }
                     }
                 } label: {
-                    if authViewModel.isLoading { ProgressView().tint(.white) }
+                    if authViewModel.isLoading { MiloomLoadingIndicator() }
                     else { Text("Send reset link") }
                 }
                 .buttonStyle(PhoneAuthActionStyle())
@@ -154,8 +154,7 @@ struct ForgotPasswordSheet: View {
                         } label: {
                             HStack {
                                 if authViewModel.isLoading {
-                                    ProgressView()
-                                        .tint(.white)
+                                    MiloomLoadingIndicator()
                                 } else {
                                     Text("Send Reset Link")
                                         .font(.system(size: 15, weight: .heavy))

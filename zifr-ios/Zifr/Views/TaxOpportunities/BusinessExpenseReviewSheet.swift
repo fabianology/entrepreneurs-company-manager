@@ -39,7 +39,7 @@ struct BusinessExpenseReviewSheet: View {
     var body: some View {
         NavigationStack {
             Group {
-                if layout.isStandardIPhone {
+                if layout.usesV3Appearance {
                     PhoneReviewSheet(title: "Business Review", subtitle: companies.first { $0.id == companyId }?.name) {
                         HStack(spacing: 6) {
                             Button("Done") { dismiss() }.buttonStyle(PhoneReviewButtonStyle(compact: true)).disabled(model.isBusy)
@@ -106,7 +106,7 @@ struct BusinessExpenseReviewSheet: View {
 
     @ViewBuilder
     private func reviewSection<Content: View>(_ title: Text?, @ViewBuilder content: () -> Content) -> some View {
-        if layout.isStandardIPhone {
+        if layout.usesV3Appearance {
             if let title {
                 PhoneReviewPanel(title: title, content: content)
             } else {
@@ -122,7 +122,7 @@ struct BusinessExpenseReviewSheet: View {
     private func reviewPicker<Value: Hashable, Options: View>(_ title: LocalizedStringKey, selection: Binding<Value>,
                                                               @ViewBuilder options: () -> Options) -> some View {
         let picker = Picker(title, selection: selection, content: options)
-        if layout.isStandardIPhone {
+        if layout.usesV3Appearance {
             let menu = picker.labelsHidden().pickerStyle(.menu).tint(.white)
                 .font(PhoneBentoStyle.rowTitle)
                 .background(.black.opacity(0.70), in: Capsule())
@@ -146,7 +146,7 @@ struct BusinessExpenseReviewSheet: View {
     @ViewBuilder
     private func reviewField(_ title: LocalizedStringKey, text: Binding<String>, lines: ClosedRange<Int>? = nil) -> some View {
         let field = TextField(title, text: text, axis: .vertical)
-        if layout.isStandardIPhone {
+        if layout.usesV3Appearance {
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
                 Text(title).font(.subheadline)
                 TextField("", text: text, axis: .vertical)
@@ -276,9 +276,9 @@ struct BusinessExpenseReviewSheet: View {
             Button("Dismiss suggestion") { save(decision: "dismissed") }.disabled(model.isBusy)
             if let review, review.decision != "unreviewed" { Button("Reopen for review") { save(decision: "unreviewed") }.disabled(model.isBusy) }
         }
-        if model.isBusy { ProgressView("Saving…") }
+        if model.isBusy { MiloomLoadingIndicator("Saving…") }
         if let error = model.error { Text(error).foregroundStyle(.orange) }
-        if layout.isStandardIPhone {
+        if layout.usesV3Appearance {
             Text(BusinessExpensePolicy.disclosure).font(.caption).foregroundStyle(.secondary)
                 .padding(.horizontal, PhoneBentoSpacing.panelInset)
         } else {
@@ -292,7 +292,7 @@ struct BusinessExpenseReviewSheet: View {
                 Text("Choose Entity").tag(nil as UUID?)
                 ForEach(companies) { Text($0.name).tag(Optional($0.id)) }
             }
-            if layout.isStandardIPhone {
+            if layout.usesV3Appearance {
                 HStack(spacing: 4) {
                     preset("Yes, business", value: "100", selected: basisPoints == 10_000)
                     preset("Partly", value: "50", selected: basisPoints.map { $0 < 10_000 } ?? false)
@@ -322,7 +322,7 @@ struct BusinessExpenseReviewSheet: View {
             }
             reviewField("Client, project, event, or travel purpose (optional)", text: $context)
             let confirm = Button(review?.decision == "confirmed" ? "Save business review" : "Confirm for Business") { save(decision: "confirmed") }.disabled(cannotConfirm)
-            if layout.isStandardIPhone { confirm.buttonStyle(PhoneReviewButtonStyle(primary: true)) } else { confirm }
+            if layout.usesV3Appearance { confirm.buttonStyle(PhoneReviewButtonStyle(primary: true)) } else { confirm }
         }
     }
 

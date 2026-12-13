@@ -306,7 +306,7 @@ struct MiloomDuoReportIconBar<Content: View>: View {
             .padding(.horizontal, 6)
             .background {
                 if #available(iOS 26.0, *) {
-                    Color.clear.glassEffect(.clear.interactive(), in: Capsule())
+                    Color.clear.miloomControlGlass(.clear.interactive(), in: Capsule())
                 } else {
                     Capsule().fill(.ultraThinMaterial)
                 }
@@ -381,8 +381,10 @@ struct MiloomDuoPortraitSheet<Content: View>: View {
     let onClose: () -> Void
     var showsCard = true
     var isInline = false
+    var glassTintOpacity: Double = 0
     @ViewBuilder let content: () -> Content
     @State private var dragOffset: CGFloat = 0
+    @Environment(MiloomDuoLayoutState.self) private var duoLayout
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AccessibilityFocusState private var titleFocused: Bool
 
@@ -407,7 +409,8 @@ struct MiloomDuoPortraitSheet<Content: View>: View {
         .clipShape(RoundedRectangle(cornerRadius: showsCard ? 20 : 0))
         .padding(.leading, isInline ? 12 : 20 + stretch)
         // Preserve the previous 44-point control row plus its 4-point top inset.
-        .padding([.top, .trailing, .bottom], isInline ? 12 : 48)
+        .padding([.top, .trailing], isInline ? 12 : 48)
+        .padding(.bottom, duoLayout.isDuoDevice ? 0 : (isInline ? 12 : 48))
         .frame(width: geometry.size.width + stretch, height: geometry.size.height)
         .background { if !isInline { clearGlass } }
         .overlay(alignment: .trailing) {
@@ -447,9 +450,11 @@ struct MiloomDuoPortraitSheet<Content: View>: View {
         let shape = UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0,
                                            bottomTrailingRadius: 28, topTrailingRadius: 28)
         if #available(iOS 26.0, *) {
-            Color.clear.glassEffect(.clear, in: shape)
+            shape.fill(.black.opacity(glassTintOpacity))
+                .glassEffect(.clear, in: shape)
         } else {
             shape.fill(.ultraThinMaterial)
+                .overlay { shape.fill(.black.opacity(glassTintOpacity)) }
         }
     }
 }
@@ -462,6 +467,7 @@ struct MiloomDuoBriefingFile<Content: View>: View {
     @Binding var isPresented: Bool
     var tabTopInset: CGFloat = 0
     var separatesControls = false
+    var glassTintOpacity: Double = 0
     var additionalControls: AnyView? = nil
     @ViewBuilder let content: () -> Content
     @State private var progress: CGFloat = 0
@@ -476,7 +482,8 @@ struct MiloomDuoBriefingFile<Content: View>: View {
                 if isPresented {
                     Color.clear.contentShape(Rectangle()).onTapGesture { settle(open: false) }
                         .accessibilityHidden(true).zIndex(1)
-                    MiloomDuoPortraitSheet(title: "Executive Briefing", onClose: { settle(open: false) }, showsCard: false) {
+                    MiloomDuoPortraitSheet(title: "Executive Briefing",
+                        onClose: { settle(open: false) }, showsCard: false, glassTintOpacity: glassTintOpacity) {
                         content()
                     }
                     .frame(width: frames.sheet.width, height: frames.sheet.height)
@@ -487,10 +494,10 @@ struct MiloomDuoBriefingFile<Content: View>: View {
                     if separatesControls {
                         VStack(spacing: 8) {
                             briefingButton
-                                .glassEffect(.regular.interactive(), in: Circle())
+                                .miloomControlGlass(.regular.interactive(), in: Circle())
                                 .simultaneousGesture(briefingDrag(travel: frames.travel))
                             if let additionalControls {
-                                additionalControls.glassEffect(.regular.interactive(), in: Circle())
+                                additionalControls.miloomControlGlass(.regular.interactive(), in: Circle())
                             }
                         }
                     } else {
@@ -499,7 +506,7 @@ struct MiloomDuoBriefingFile<Content: View>: View {
                             additionalControls
                         }
                         .padding(1)
-                        .glassEffect(.regular.interactive(), in: Capsule())
+                        .miloomControlGlass(.regular.interactive(), in: Capsule())
                         .simultaneousGesture(briefingDrag(travel: frames.travel))
                     }
                 }

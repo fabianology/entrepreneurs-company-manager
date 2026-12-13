@@ -235,6 +235,7 @@ struct PremiumSubscriptionCard: View {
             SubServiceHUD(
                 draft: $subDraft,
                 isNew: isNewSubService,
+                parentServiceName: sub.name,
                 companyId: sub.companyId,
                 institutions: institutions,
                 cards: cards,
@@ -274,6 +275,7 @@ struct PremiumSubscriptionCard: View {
             LinkedEmailHUD(
                 draft: $emailDraft,
                 isNew: isNewEmail,
+                parentServiceName: sub.name,
                 onSave: {
                     var modifiedSub = sub
                     var emails = modifiedSub.linkedEmails

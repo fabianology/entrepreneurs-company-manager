@@ -33,7 +33,9 @@ struct PhoneStandaloneLoanPage: View {
 
     private var header: some View {
         HStack(alignment: .top, spacing: PhoneBentoSpacing.label) {
-            headerButton("Back to financial report", symbol: "arrow.backward", action: onBack)
+            DuoBackSlot(title: "Back to Financials", action: onBack) {
+                headerButton("Back to financial report", symbol: "arrow.backward", action: onBack)
+            }
             VStack(spacing: PhoneBentoSpacing.label) {
                 Text(loan.name.isEmpty ? "Loan" : loan.name)
                     .font(PhoneBentoStyle.detailTitle).accessibilityAddTraits(.isHeader)

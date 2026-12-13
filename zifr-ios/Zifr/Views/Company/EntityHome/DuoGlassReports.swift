@@ -2,6 +2,7 @@ import SwiftUI
 
 // Content surfaces sit inside the existing Liquid Glass drawer.
 enum DuoGlassReportStyle {
+    static let portraitDrawerTintOpacity = 0.60
     static let panel = Color(hex: "#0D3729")
     static let tile = LinearGradient(
         colors: [Color.zifrGreen, panel],
@@ -23,6 +24,7 @@ enum DuoGlassReportStyle {
 }
 
 struct DuoGlassReportBody<Content: View>: View {
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -30,7 +32,10 @@ struct DuoGlassReportBody<Content: View>: View {
             VStack(alignment: .leading, spacing: 14, content: content)
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(DuoGlassReportStyle.panel, in: RoundedRectangle(cornerRadius: 19))
+                .background {
+                    if layout.isDuoDevice { PhoneReportSectionGlass() }
+                    else { RoundedRectangle(cornerRadius: 19).fill(DuoGlassReportStyle.panel) }
+                }
                 .overlay {
                     RoundedRectangle(cornerRadius: 19)
                         .strokeBorder(DuoGlassReportStyle.border, lineWidth: 1)
@@ -375,7 +380,7 @@ private struct DuoServiceChargeDetail: View {
             } else if historyUnavailable {
                 Text("Charge history unavailable.")
             } else {
-                ProgressView()
+                MiloomLoadingIndicator()
             }
         }
         .font(.subheadline)
@@ -411,6 +416,7 @@ struct DuoGlassReportHeading: View {
 }
 
 private struct DuoGlassMetricTile: View {
+    @Environment(MiloomDuoLayoutState.self) private var layout
     let label: String
     let value: String
     var prominent = false
@@ -420,18 +426,20 @@ private struct DuoGlassMetricTile: View {
         let shape = RoundedRectangle(cornerRadius: prominent ? 15 : 11)
         VStack(alignment: .leading, spacing: prominent ? 4 : 5) {
             Text(label)
-                .font(prominent ? .subheadline : .caption)
+                .font(layout.isDuoDevice ? PhoneBentoStyle.metricCaption : (prominent ? .subheadline : .caption))
                 .foregroundStyle(DuoGlassReportStyle.muted)
             Text(value)
                 .font(prominent ? .largeTitle.bold() : .headline)
                 .monospacedDigit()
-                .foregroundStyle(prominent ? Color.zifrGold : .white)
+                .foregroundStyle(layout.isDuoDevice ? (selected ? Color.white : PhoneBentoStyle.inactiveReportAmount) : (prominent ? Color.zifrGold : .white))
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(prominent ? 16 : 11)
         .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
         .background {
-            if selected {
+            if layout.isDuoDevice {
+                shape.fill(selected ? PhoneBentoStyle.activeReportTile : PhoneBentoStyle.inactiveReportTile)
+            } else if selected {
                 if #available(iOS 26.0, *) {
                     Color.clear.glassEffect(.clear, in: shape)
                 } else {
@@ -442,7 +450,9 @@ private struct DuoGlassMetricTile: View {
             }
         }
         .overlay {
-            if selected {
+            if layout.isDuoDevice {
+                if selected { shape.strokeBorder(PhoneBentoStyle.selectedReportOutline) }
+            } else if selected {
                 ZifrSheetCardOutline(shape: shape)
                     .allowsHitTesting(false)
             } else {

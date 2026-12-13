@@ -16,7 +16,7 @@ struct StackedInstitutionDeckView: View {
     let onEditCard: (FinancialCard) -> Void
     let onEditLoan: (Loan) -> Void
     
-    @State private var expandedInstId: UUID? = nil
+    @Binding var expandedInstId: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // Drag tracking for subscription-style pull animation
@@ -54,6 +54,7 @@ struct StackedInstitutionDeckView: View {
                 institutionSlice(index: index, inst: inst,
                                  peekHeight: index == expandedIndex ? walletHeight : 0,
                                  nextPeekHeight: index + 1 == expandedIndex ? walletHeight : 0)
+                    .id(inst.id)
             }
         }
         .padding(.bottom, 20)

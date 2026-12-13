@@ -74,7 +74,7 @@ struct CompanyCardView: View {
     var body: some View {
         if usesCompactLayout {
             compactCard
-        } else if duoLayout.isStandardIPhone {
+        } else if duoLayout.usesV3Appearance {
             phoneCard
         } else {
             standardCard
@@ -86,14 +86,14 @@ struct CompanyCardView: View {
         return VStack(spacing: PhoneBentoSpacing.item) {
             standardHeader
                 .padding(.horizontal, PhoneBentoSpacing.tileInset)
-                .frame(minHeight: 63)
+                .frame(minHeight: duoLayout.usesExpandedLandscape ? 55 : 63)
                 .background { PhoneDashboardHeaderGlass() }
 
             phoneShortcuts
 
             if !institutions.isEmpty {
                 InstitutionLogoStrip(institutions: institutions, onOpen: onOpenInstitution)
-                    .padding(.vertical, PhoneBentoSpacing.tileInset)
+                    .padding(.vertical, duoLayout.usesExpandedLandscape ? 6 : PhoneBentoSpacing.tileInset)
             }
         }
         .padding(PhoneBentoSpacing.panelInset)
@@ -146,7 +146,7 @@ struct CompanyCardView: View {
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: PhoneBentoSpacing.smallTileMinHeight)
             .background(PhoneBentoStyle.inactiveReportTile, in: RoundedRectangle(cornerRadius: 11))
             .contentShape(RoundedRectangle(cornerRadius: 9))
         }
@@ -332,7 +332,10 @@ struct CompanyCardView: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(companyHeaderFill, in: RoundedRectangle(cornerRadius: 12))
+            .background {
+                if duoLayout.isDuoDevice { PhoneDashboardHeaderGlass() }
+                else { RoundedRectangle(cornerRadius: 12).fill(companyHeaderFill) }
+            }
 
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 4) { compactShortcuts }
@@ -341,7 +344,10 @@ struct CompanyCardView: View {
         }
         .padding(7)
         .foregroundStyle(.white)
-        .background(cardBackdrop(cornerRadius: 16))
+        .background {
+            if duoLayout.isDuoDevice { PhoneReportSectionGlass() }
+            else { cardBackdrop(cornerRadius: 16) }
+        }
         .buttonStyle(.plain)
     }
 
@@ -367,7 +373,7 @@ struct CompanyCardView: View {
             }
             .font(.subheadline)
             .fixedSize(horizontal: true, vertical: false)
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: duoLayout.usesV3Appearance ? PhoneBentoSpacing.smallTileMinHeight : 44)
             .contentShape(Rectangle())
         }
         .disabled(action == nil)

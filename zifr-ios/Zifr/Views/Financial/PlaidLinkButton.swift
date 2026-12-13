@@ -37,8 +37,7 @@ struct PlaidLinkButton: View {
         Group {
             if isExchangingToken {
                 VStack(spacing: 16) {
-                    ProgressView()
-                        .progressViewStyle(CircularProgressViewStyle(tint: Color(hex: "#C1AA78")))
+                    MiloomLoadingIndicator()
                         .scaleEffect(1.5)
                         .padding(.bottom, 4)
                     
@@ -74,7 +73,7 @@ struct PlaidLinkButton: View {
                 } label: {
                     HStack(spacing: 12) {
                         if isLoading {
-                            ProgressView().tint(isReconnect ? Color(hex: "#C1AA78") : .white)
+                            MiloomLoadingIndicator()
                         } else if let iconAssetName {
                             Image(iconAssetName)
                                 .resizable()

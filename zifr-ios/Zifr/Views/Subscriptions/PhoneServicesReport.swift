@@ -5,10 +5,11 @@ struct PhoneServicesReport: View {
     let subscriptions: [Subscription]
     let institutions: [Institution]
     let cards: [FinancialCard]
-    let share: AnyView
+    let share: AnyView?
     let topInset: CGFloat
     let onOpen: (Subscription) -> Void
 
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @State private var selectedType: RecurringServiceType?
     @State private var selectedCycle: SubService.BillingCycle = .monthly
     @State private var selectedCurrency: String?
@@ -23,13 +24,18 @@ struct PhoneServicesReport: View {
     }
 
     var body: some View {
-        let summary = SubscriptionReceiptSummary(subscriptions: subscriptions, institutions: institutions, cards: cards)
+        let billedSubscriptions = layout.usesExpandedDuoDesign
+            ? subscriptions.map { SubscriptionRenewalScheduler.normalized($0) }
+            : subscriptions
+        let summary = SubscriptionReceiptSummary(subscriptions: billedSubscriptions, institutions: institutions, cards: cards)
         let currencies = Set(subscriptions.map(currencyCode)).sorted()
         let currency = selectedCurrency.flatMap { currencies.contains($0) ? $0 : nil } ?? currencies.first ?? "USD"
         let cycleCharges = summary.charges.filter { $0.currency == currency && $0.cycle == selectedCycle }
         let cycleIDs = Set(cycleCharges.map(\.subscriptionId))
         let cycleServices = subscriptions.filter { cycleIDs.contains($0.id) }
         let listCharges = cycleCharges.filter { selectedType == nil || $0.serviceType == selectedType }
+        let billedIDs = Set(summary.charges.map(\.subscriptionId))
+        let otherServices = subscriptions.filter { !billedIDs.contains($0.id) && (selectedType == nil || $0.resolvedServiceType == selectedType) }
         let grouped = Dictionary(grouping: listCharges, by: \.subscriptionId)
         let visible = cycleServices.filter { grouped[$0.id] != nil }
 
@@ -93,14 +99,33 @@ struct PhoneServicesReport: View {
                     .padding(.horizontal, PhoneBentoSpacing.panelInset)
                     .background { PhoneReportSectionGlass() }
                 }
+                if layout.isDuoDevice && !otherServices.isEmpty {
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                        Text("Services without active charges").phoneSectionHeading()
+                        VStack(spacing: 0) {
+                            ForEach(otherServices) { service in
+                                Button { onOpen(service) } label: {
+                                    HStack {
+                                        logo(service, size: 32)
+                                        Text(serviceName(service)).font(PhoneBentoStyle.rowTitle)
+                                        Spacer()
+                                        Image(systemName: "chevron.right").font(.caption)
+                                    }.frame(minHeight: 44).contentShape(Rectangle())
+                                }
+                            }
+                        }.padding(PhoneBentoSpacing.panelInset)
+                        .background { PhoneReportSectionGlass() }
+                    }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
             .padding(.top, topInset)
             .padding(.bottom, 96)
+            .duoSideScrollTarget(.subscriptions)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { PhoneReportLightLeak().ignoresSafeArea() }
+        .background { EntityReportBackdrop() }
         .scrollIndicators(.hidden)
         .buttonStyle(.plain)
         .foregroundStyle(.white)
@@ -148,9 +173,12 @@ struct PhoneServicesReport: View {
         let amount = charges.reduce(0) { $0 + $1.amount }
         let source = first.source
         let title = charges.count == 1 && first.addonID != nil ? first.name : serviceName(sub)
+        let usesDuoReportRows = layout.usesExpandedDuoDesign
         let paymentLabel: String
         if charges.contains(where: { $0.source.id != source.id }) {
             paymentLabel = "Multiple payment sources"
+        } else if usesDuoReportRows, let compactLabel = source.compactLabel {
+            paymentLabel = compactLabel
         } else if source.id.hasPrefix("card:"), source.label.hasPrefix("Paid From • ") {
             paymentLabel = String(source.label.dropFirst("Paid From • ".count))
         } else {
@@ -170,16 +198,39 @@ struct PhoneServicesReport: View {
                             Text(selectedCycle == .yearly ? "/yr" : "/mo").font(.caption).foregroundStyle(.secondary)
                         }.fixedSize()
                     }
-                    Text("\(selectedCycle.rawValue) · \(paymentLabel)")
-                        .font(PhoneBentoStyle.rowSubtitle).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    Group {
+                        if usesDuoReportRows {
+                            Text(dueLabel(for: charges))
+                            Text("Paid from: \(paymentLabel)")
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        } else {
+                            Text("\(selectedCycle.rawValue) · \(paymentLabel)")
+                        }
+                    }
+                    .font(PhoneBentoStyle.rowSubtitle)
+                    .foregroundStyle(PhoneBentoStyle.secondaryInk)
                 }
             }
-            .padding(.vertical, PhoneBentoSpacing.item)
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .padding(.vertical, usesDuoReportRows ? PhoneBentoSpacing.tileInset : PhoneBentoSpacing.item)
+            .frame(maxWidth: .infinity, minHeight: usesDuoReportRows ? 72 : 52, alignment: .leading)
             .contentShape(Rectangle())
         }
         .accessibilityHint("Opens service details")
         .accessibilityIdentifier("services.row.\(sub.id)")
+    }
+
+    private func dueLabel(for charges: [SubscriptionReceiptSummary.Charge]) -> LocalizedStringKey {
+        let calendar = Calendar.current
+        let dates = charges.compactMap(\.renewal).map { calendar.startOfDay(for: $0) }
+        guard let due = dates.min() else { return "Due date not set" }
+
+        let currentYear = calendar.isDate(due, equalTo: .now, toGranularity: .year)
+        let monthAndDay = Date.FormatStyle.dateTime.month(.abbreviated).day()
+        let date = due.formatted(currentYear ? monthAndDay : monthAndDay.year())
+        if dates.count < charges.count || Set(dates).count > 1 {
+            return "Next due \(date)"
+        }
+        return "Due \(date)"
     }
 
     private func logo(_ sub: Subscription, size: CGFloat) -> some View {

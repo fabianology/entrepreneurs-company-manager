@@ -1,5 +1,37 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var usesDarkDuoControls = false
+}
+
+@available(iOS 26.0, *)
+private struct MiloomControlGlass<Surface: Shape>: ViewModifier {
+    @Environment(\.usesDarkDuoControls) private var darkensGlass
+    let material: Glass
+    let shape: Surface
+    let duoTintOpacity: Double
+
+    func body(content: Content) -> some View {
+        if darkensGlass {
+            content.background {
+                // Composite the black layer over neutral glass at a fixed opacity.
+                shape.fill(.black.opacity(duoTintOpacity))
+                    .glassEffect(.clear.interactive(), in: shape)
+            }
+        } else {
+            content.glassEffect(material, in: shape)
+        }
+    }
+}
+
+@available(iOS 26.0, *)
+extension View {
+    func miloomControlGlass<Surface: Shape>(_ material: Glass, in shape: Surface,
+                                            duoTintOpacity: Double = 0.50) -> some View {
+        modifier(MiloomControlGlass(material: material, shape: shape, duoTintOpacity: duoTintOpacity))
+    }
+}
+
 struct MiloomFooterButton<Label: View, LegacyLabel: View>: View {
     @Environment(MiloomDuoLayoutState.self) private var duoLayout
     let borderShape: ButtonBorderShape
@@ -8,7 +40,18 @@ struct MiloomFooterButton<Label: View, LegacyLabel: View>: View {
     @ViewBuilder let legacyLabel: () -> LegacyLabel
 
     var body: some View {
-        if #available(iOS 26.0, *), duoLayout.isDuoDevice || duoLayout.usesPhoneAndPadGlassNavigation {
+        if #available(iOS 26.0, *), duoLayout.isDuoDevice {
+            Button(action: action) {
+                let isCircular = borderShape == .circle
+                label()
+                    .font(.system(size: 17, weight: .medium))
+                    .padding(.horizontal, isCircular ? 0 : 18)
+                    .frame(width: isCircular ? 50 : nil, height: 50)
+                    .contentShape(Capsule())
+                    .miloomControlGlass(.clear.interactive(), in: Capsule())
+            }
+            .buttonStyle(.plain)
+        } else if #available(iOS 26.0, *), duoLayout.usesPhoneAndPadGlassNavigation {
             Button(action: action, label: label)
                 .buttonStyle(.glass(.clear.tint(Color.zifrBG.opacity(0.45))))
                 .buttonBorderShape(borderShape)
@@ -17,6 +60,40 @@ struct MiloomFooterButton<Label: View, LegacyLabel: View>: View {
             Button(action: action, label: legacyLabel)
                 .buttonStyle(.plain)
         }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var duoFloatingFooterHeight: CGFloat = 0
+}
+
+extension View {
+    /// Reserve scroll travel for the controls while keeping the viewport full height.
+    @ViewBuilder
+    func floatingFooterOnDuo<Footer: View>(_ isDuo: Bool, spacing: CGFloat? = nil,
+                                           @ViewBuilder footer: () -> Footer) -> some View {
+        if isDuo {
+            modifier(DuoFloatingFooter(footer: footer()))
+        } else {
+            safeAreaInset(edge: .bottom, spacing: spacing, content: footer)
+        }
+    }
+}
+
+private struct DuoFloatingFooter<Footer: View>: ViewModifier {
+    @Environment(\.duoFloatingFooterHeight) private var outerHeight
+    @State private var height: CGFloat = 0
+    let footer: Footer
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.duoFloatingFooterHeight, outerHeight + height)
+            .contentMargins(.bottom, outerHeight + height, for: .scrollContent)
+            .overlay(alignment: .bottom) {
+                footer
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                    .padding(.bottom, outerHeight)
+            }
     }
 }
 
@@ -192,35 +269,7 @@ extension View {
     }
 }
 
-// MARK: - Shimmer effect for loading
-struct ShimmerModifier: ViewModifier {
-    @State private var phase: CGFloat = 0
 
-    func body(content: Content) -> some View {
-        content
-            .overlay {
-                LinearGradient(
-                    gradient: Gradient(colors: [
-                        .clear, Color.white.opacity(0.15), .clear
-                    ]),
-                    startPoint: .init(x: phase - 0.3, y: 0),
-                    endPoint: .init(x: phase + 0.3, y: 0)
-                )
-                .blendMode(.plusLighter)
-            }
-            .onAppear {
-                withAnimation(.linear(duration: 1.5).repeatForever(autoreverses: false)) {
-                    phase = 1.3
-                }
-            }
-    }
-}
-
-extension View {
-    func shimmer(active: Bool = true) -> some View {
-        active ? AnyView(modifier(ShimmerModifier())) : AnyView(self)
-    }
-}
 
 // MARK: - Zifr Plus Circle Component (Tab Bar style & color)
 struct ZifrPlusCircle: View {

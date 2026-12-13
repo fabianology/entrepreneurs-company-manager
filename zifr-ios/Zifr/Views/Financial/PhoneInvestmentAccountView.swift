@@ -4,8 +4,9 @@ struct PhoneInvestmentAccountView: View {
     let institution: Institution
     let account: InstitutionAccount
     let onBack: () -> Void
-    let onOpenDetails: () -> Void
+    let onOpenDetails: (() -> Void)?
     var backLabel = "Back to institution"
+    var onOpenTransaction: ((Transaction) -> Void)?
 
     @Environment(AppState.self) private var appState
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -25,6 +26,7 @@ struct PhoneInvestmentAccountView: View {
         let subtitle: String
         let amount: Double?
         let currency: String
+        var transaction: Transaction?
     }
 
     private var currency: String { DuoGlassReportStyle.currency(account.currency) }
@@ -74,7 +76,8 @@ struct PhoneInvestmentAccountView: View {
                   let date = SearchText.date(transaction.date) else { return nil }
             return Entry(id: transaction.id.uuidString, date: date, title: transaction.merchantName ?? transaction.name ?? "Transaction",
                          subtitle: transaction.pending == true ? "Pending" : "",
-                         amount: transaction.amount.map { -$0 }, currency: DuoGlassReportStyle.currency(transaction.currency))
+                         amount: transaction.amount.map { -$0 }, currency: DuoGlassReportStyle.currency(transaction.currency),
+                         transaction: transaction)
         }.sorted { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date }
     }
 
@@ -172,7 +175,15 @@ struct PhoneInvestmentAccountView: View {
                         .padding(.top, day == days.first ? 0 : PhoneBentoSpacing.item)
                     let entries = groups[day] ?? []
                     ForEach(entries) { entry in
-                        activityRow(entry)
+                        if let transaction = entry.transaction, let onOpenTransaction {
+                            Button { onOpenTransaction(transaction) } label: {
+                                activityRow(entry, opensDetails: true).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("finance.account.transaction.\(transaction.id)")
+                        } else {
+                            activityRow(entry)
+                        }
                         if entry.id != entries.last?.id { Divider().padding(.horizontal, PhoneBentoSpacing.panelInset) }
                     }
                 }
@@ -191,7 +202,7 @@ struct PhoneInvestmentAccountView: View {
             .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, PhoneBentoSpacing.tileInset)
     }
 
-    private func activityRow(_ entry: Entry) -> some View {
+    private func activityRow(_ entry: Entry, opensDetails: Bool = false) -> some View {
         let layout = dynamicType.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: PhoneBentoSpacing.tileInset))
         return layout {
@@ -203,6 +214,10 @@ struct PhoneInvestmentAccountView: View {
             if let amount = entry.amount {
                 Text((amount > 0 ? "+" : "") + DuoGlassReportStyle.amount(amount, currency: entry.currency))
                     .font(PhoneBentoStyle.rowTitle).monospacedDigit()
+            }
+            if opensDetails {
+                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
+                    .foregroundStyle(PhoneBentoStyle.secondaryInk).accessibilityHidden(true)
             }
         }
         .padding(.vertical, PhoneBentoSpacing.item)

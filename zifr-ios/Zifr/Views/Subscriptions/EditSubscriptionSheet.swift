@@ -13,7 +13,7 @@ struct EditSubscriptionSheet: View {
     @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var initialPhoneDraft: Subscription?
-    private var phoneEditor: Bool { !isNew && layout.isStandardIPhone }
+    private var phoneEditor: Bool { !isNew && layout.usesV3Appearance }
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @State private var resourceCredentialStatus = "checking"
@@ -853,66 +853,62 @@ struct EditSubscriptionSheet: View {
             } message: {
                 Text(saveError ?? "")
             }
-            .sheet(isPresented: $showSubServiceHUD) {
-                SubServiceHUD(
-                    draft: $subDraft,
-                    isNew: subDraftID == nil,
-                    companyId: sub.companyId,
-                    institutions: institutions,
-                    cards: cards,
-                    onSave: {
-                        var services = sub.subServices
-                        if let subDraftID {
-                            guard let idx = services.firstIndex(where: { $0.id == subDraftID }) else {
-                                showSubServiceHUD = false
-                                return
-                            }
-                            services[idx] = subDraft
-                        } else {
-                            services.append(subDraft)
-                        }
-                        sub.subServices = services
-                        showSubServiceHUD = false
-                    },
-                    onCancel: { showSubServiceHUD = false },
-                    onDelete: {
-                        if let subDraftID {
-                            sub.subServices.removeAll { $0.id == subDraftID }
-                        }
-                        showSubServiceHUD = false
-                    }
-                )
-                .presentationDetents([.fraction(0.70), .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(24)
-            }
-            .sheet(isPresented: $showEmailHUD) {
-                LinkedEmailHUD(
-                    draft: $emailDraft,
-                    isNew: emailDraftIndex == nil,
-                    onSave: {
-                        var emails = sub.linkedEmails
-                        if let idx = emailDraftIndex {
-                            emails[idx] = emailDraft
-                        } else {
-                            emails.append(emailDraft)
-                        }
-                        sub.linkedEmails = emails
-                        showEmailHUD = false
-                    },
-                    onCancel: { showEmailHUD = false },
-                    onDelete: {
-                        if let idx = emailDraftIndex { sub.linkedEmails.remove(at: idx) }
-                        showEmailHUD = false
-                    }
-                )
-                .presentationDetents([.fraction(0.70), .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(24)
-            }
             .sheet(isPresented: $showShareSheet) {
                 ShareEntitySheet(resourceId: sub.id, resourceType: "subscription", resourceTitle: sub.name.isEmpty ? "Subscription" : sub.name)
             }
+        }
+        .serviceEditorHUD(isPresented: $showSubServiceHUD, centersInEditor: true) {
+            SubServiceHUD(
+                draft: $subDraft,
+                isNew: subDraftID == nil,
+                parentServiceName: sub.name,
+                companyId: sub.companyId,
+                institutions: institutions,
+                cards: cards,
+                onSave: {
+                    var services = sub.subServices
+                    if let subDraftID {
+                        guard let idx = services.firstIndex(where: { $0.id == subDraftID }) else {
+                            showSubServiceHUD = false
+                            return
+                        }
+                        services[idx] = subDraft
+                    } else {
+                        services.append(subDraft)
+                    }
+                    sub.subServices = services
+                    showSubServiceHUD = false
+                },
+                onCancel: { showSubServiceHUD = false },
+                onDelete: {
+                    if let subDraftID {
+                        sub.subServices.removeAll { $0.id == subDraftID }
+                    }
+                    showSubServiceHUD = false
+                }
+            )
+        }
+        .serviceEditorHUD(isPresented: $showEmailHUD, centersInEditor: true) {
+            LinkedEmailHUD(
+                draft: $emailDraft,
+                isNew: emailDraftIndex == nil,
+                parentServiceName: sub.name,
+                onSave: {
+                    var emails = sub.linkedEmails
+                    if let idx = emailDraftIndex {
+                        emails[idx] = emailDraft
+                    } else {
+                        emails.append(emailDraft)
+                    }
+                    sub.linkedEmails = emails
+                    showEmailHUD = false
+                },
+                onCancel: { showEmailHUD = false },
+                onDelete: {
+                    if let idx = emailDraftIndex { sub.linkedEmails.remove(at: idx) }
+                    showEmailHUD = false
+                }
+            )
         }
     }
 
@@ -1050,18 +1046,184 @@ struct SubServicesSection: View {
 }
 
 
+
+extension View {
+    func serviceEditorHUD<HUD: View>(isPresented: Binding<Bool>,
+                                     centersInEditor: Bool = false,
+                                     @ViewBuilder content: @escaping () -> HUD) -> some View {
+        modifier(ServiceEditorHUDPresentation(isPresented: isPresented, centersInEditor: centersInEditor, hud: content))
+    }
+}
+
+private struct ServiceEditorHUDPresentation<HUD: View>: ViewModifier {
+    @Environment(MiloomDuoLayoutState.self) private var layout
+    @Binding var isPresented: Bool
+    let centersInEditor: Bool
+    @ViewBuilder let hud: () -> HUD
+
+    private var usesInlineHUD: Bool {
+        layout.usesExpandedLandscape || (centersInEditor && layout.usesV3Appearance)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityHidden(usesInlineHUD && isPresented)
+            .allowsHitTesting(!usesInlineHUD || !isPresented)
+            .overlay {
+                if usesInlineHUD && isPresented {
+                    GeometryReader { geometry in
+                        let inset = PhoneBentoSpacing.tileInset
+                        let availableWidth = max(0, geometry.size.width - 2 * inset)
+                        let width = centersInEditor ? availableWidth : min(max(350, geometry.size.width * 0.49), availableWidth)
+                        let height = centersInEditor
+                            ? min(geometry.size.height * 0.80, 560)
+                            : max(0, geometry.size.height - 2 * inset)
+                        ZStack(alignment: centersInEditor ? .center : .trailing) {
+                            Color.black.opacity(0.24)
+                                .ignoresSafeArea()
+                                .accessibilityHidden(true)
+                            hud()
+                                .frame(width: width, height: height)
+                                .clipShape(RoundedRectangle(cornerRadius: PhoneBentoStyle.panelRadius))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: PhoneBentoStyle.panelRadius)
+                                        .strokeBorder(.white.opacity(0.17))
+                                        .allowsHitTesting(false)
+                                }
+                                .shadow(color: .black.opacity(0.4), radius: 16)
+                                .padding(inset)
+                                .accessibilityElement(children: .contain)
+                                .accessibilityAddTraits(.isModal)
+                        }
+                    }
+                }
+            }
+            .sheet(isPresented: Binding(
+                get: { isPresented && !usesInlineHUD },
+                set: { if !usesInlineHUD { isPresented = $0 } }
+            )) {
+                hud()
+                    .presentationDetents([.fraction(0.70), .large])
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(PhoneBentoStyle.panelRadius)
+            }
+    }
+}
+
+private struct V3ServiceHUD<Content: View>: View {
+    let title: LocalizedStringKey
+    let parentServiceName: String
+    let isNew: Bool
+    let canSave: Bool
+    let showsProminentSave: Bool
+    var isSaving = false
+    let onSave: () -> Void
+    let onCancel: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: PhoneBentoSpacing.item) {
+                    header.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: PhoneBentoSpacing.item)
+                    actions
+                }
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                    header
+                    actions.frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+            .padding(.top, PhoneBentoSpacing.tileInset)
+            .padding(.bottom, PhoneBentoSpacing.item)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.section, content: content)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
+                    .padding(.top, PhoneBentoSpacing.item)
+                    .padding(.bottom, PhoneBentoSpacing.section)
+            }
+            .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .disabled(isSaving)
+        }
+        .foregroundStyle(.white)
+        .background { PhoneReportLightLeak() }
+        .interactiveDismissDisabled(isSaving)
+        .accessibilityAction(.escape) { if !isSaving { onCancel() } }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+            Text(title)
+                .font(PhoneBentoStyle.detailTitle)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("service.hud.title")
+            if !parentServiceName.isEmpty {
+                Text(parentServiceName)
+                    .font(.caption)
+                    .foregroundStyle(Color.zifrGold)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: PhoneBentoSpacing.item) {
+            Button("Cancel", action: onCancel)
+                .font(PhoneBentoStyle.rowTitle)
+                .padding(.horizontal, PhoneBentoSpacing.tileInset)
+                .frame(minHeight: 44)
+                .background {
+                    if #available(iOS 26.0, *) {
+                        Color.clear.miloomControlGlass(.clear.interactive(), in: Capsule(), duoTintOpacity: 0.40)
+                    } else {
+                        Capsule().fill(.white.opacity(0.10))
+                    }
+                }
+                .disabled(isSaving)
+                .accessibilityIdentifier("service.hud.cancel")
+            Button(isSaving ? "Adding…" : (isNew ? "Add" : "Save"), action: onSave)
+                .font(PhoneBentoStyle.rowTitle)
+                .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                .frame(minWidth: 44, minHeight: 44)
+                .background(canSave && showsProminentSave ? Color.zifrBG : .white.opacity(0.10), in: Capsule())
+                .disabled(!canSave || isSaving)
+                .accessibilityIdentifier("service.hud.confirm")
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct V3ServiceHUDColumns<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: PhoneBentoSpacing.item))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: PhoneBentoSpacing.item))
+        layout { content() }
+    }
+}
+
 // MARK: – Sub Service HUD
 
 struct SubServiceHUD: View {
     @Binding var draft: SubService
     let isNew: Bool
+    var parentServiceName = ""
     let companyId: UUID
     let institutions: [Institution]
     let cards: [FinancialCard]
     let onSave: () -> Void
     let onCancel: () -> Void
     var onDelete: (() -> Void)? = nil
+    var isSaving = false
 
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @State private var initialDraft: SubService? = nil
     @State private var showPaymentPicker = false
 
@@ -1069,6 +1231,7 @@ struct SubServiceHUD: View {
         guard let initial = initialDraft else { return isNew && !draft.name.isEmpty }
         return draft.name != initial.name ||
                draft.paymentMethod != initial.paymentMethod ||
+               draft.paymentMethodId != initial.paymentMethodId ||
                draft.cost != initial.cost ||
                draft.billingCycle != initial.billingCycle ||
                draft.renewsOn != initial.renewsOn ||
@@ -1093,6 +1256,155 @@ struct SubServiceHUD: View {
 
 
     var body: some View {
+        Group {
+            if layout.usesV3Appearance { v3Editor }
+            else { legacyEditor }
+        }
+        .onAppear { if initialDraft == nil { initialDraft = draft } }
+        .sheet(isPresented: $showPaymentPicker) {
+            PaymentMethodPickerView(
+                currentMethod: draft.paymentMethod,
+                currentMethodId: draft.paymentMethodId,
+                companyId: companyId,
+                institutions: institutions,
+                cards: cards,
+                sourceName: draft.name,
+                onSelect: { id, name in
+                    draft.paymentMethodId = id
+                    draft.paymentMethod = name
+                }
+            )
+            .presentationDetents([.fraction(0.70), .large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(PhoneBentoStyle.panelRadius)
+        }
+    }
+
+    private var billingCycle: Binding<SubService.BillingCycle> {
+        Binding(get: { draft.billingCycle }, set: { cycle in
+            draft.billingCycle = cycle
+            if let renewsOn = draft.renewsOn {
+                draft.renewsOn = SubscriptionRenewalScheduler.nextDueDate(
+                    from: renewsOn, cycle: cycle == .yearly ? .yearly : .monthly
+                )
+            }
+        })
+    }
+
+    private var v3Editor: some View {
+        V3ServiceHUD(title: isNew ? "New subservice" : "Edit subservice",
+            parentServiceName: parentServiceName, isNew: isNew,
+            canSave: !draft.name.trimmingCharacters(in: .whitespaces).isEmpty,
+            showsProminentSave: isNew || isDirty, isSaving: isSaving, onSave: onSave, onCancel: onCancel) {
+            PhoneReviewPanel(title: Text("Service details")) {
+                PhoneReviewField("Name") {
+                    TextField("e.g. Video archive", text: $draft.name)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("service.hud.name")
+                }
+                PhoneReviewField("Service type") {
+                    Menu {
+                        Picker("Service type", selection: $draft.serviceType) {
+                            ForEach(RecurringServiceType.allCases) { type in
+                                Text(serviceTypeLabel(type)).tag(type)
+                            }
+                        }
+                    } label: {
+                        fieldChoice(serviceTypeLabel(draft.serviceType), symbol: "chevron.up.chevron.down")
+                    }
+                    .accessibilityLabel("Service type")
+                    .accessibilityValue(Text(serviceTypeLabel(draft.serviceType)))
+                }
+            }
+            PhoneReviewPanel(title: Text("Billing")) {
+                PhoneReviewField("Paid from") {
+                    Button { showPaymentPicker = true } label: {
+                        fieldChoice(draft.paymentMethod.isEmpty ? "Choose a payment source" : paymentMethodWithInstitution(for: draft),
+                                    symbol: "chevron.forward")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("service.hud.payment-source")
+                }
+                V3ServiceHUDColumns {
+                    PhoneReviewField("Cost") {
+                        HStack(spacing: PhoneBentoSpacing.label) {
+                            Text("$").foregroundStyle(PhoneBentoStyle.secondaryInk)
+                            DoubleField(placeholder: "0.00", value: $draft.cost)
+                                .accessibilityIdentifier("service.hud.cost")
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                        Text("Cycle").font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        PhoneReportPillPicker(options: SubService.BillingCycle.allCases, selection: billingCycle) {
+                            Text($0.rawValue)
+                        }
+                        .accessibilityLabel("Billing cycle")
+                    }
+                }
+                PhoneReviewField("Renews on") {
+                    DatePicker("Renews on", selection: renewsOnBinding, displayedComponents: .date)
+                        .labelsHidden()
+                        .datePickerStyle(.compact)
+                        .tint(.zifrGold)
+                }
+                PhoneReviewField {
+                    Toggle("Autopay", isOn: Binding(
+                        get: { draft.autoPay == .auto },
+                        set: { draft.autoPay = $0 ? .auto : .manual }
+                    ))
+                    .tint(.zifrBG)
+                }
+            }
+            PhoneReviewPanel(title: Text("Status & purpose")) {
+                PhoneReviewField {
+                    Toggle(isOn: Binding(
+                        get: { draft.status == .active },
+                        set: { draft.status = $0 ? .active : .paused }
+                    )) {
+                        Text(draft.status.rawValue)
+                    }
+                    .tint(.zifrBG)
+                    .accessibilityLabel("Service active")
+                }
+                PhoneReviewField("Purpose") {
+                    TextField("What is this service for?", text: $draft.purpose, axis: .vertical)
+                        .lineLimit(2...4)
+                        .autocorrectionDisabled()
+                        .padding(.vertical, PhoneBentoSpacing.item)
+                }
+            }
+            if !isNew, let onDelete {
+                Button(role: .destructive, action: onDelete) {
+                    Label("Delete subservice", systemImage: "trash")
+                        .font(PhoneBentoStyle.rowTitle)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                        .frame(minHeight: 44)
+                        .background(PhoneBentoStyle.red, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func serviceTypeLabel(_ type: RecurringServiceType) -> String {
+        type == .automatic ? "Automatic · \(draft.resolvedServiceType.title)" : type.title
+    }
+
+    private func fieldChoice(_ title: String, symbol: String) -> some View {
+        HStack {
+            Text(title).lineLimit(1)
+            Spacer(minLength: PhoneBentoSpacing.label)
+            Image(systemName: symbol)
+                .font(.caption)
+                .foregroundStyle(PhoneBentoStyle.secondaryInk)
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .foregroundStyle(.white)
+    }
+
+    private var legacyEditor: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
@@ -1338,24 +1650,6 @@ struct SubServiceHUD: View {
                         .disabled(draft.name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
-            .onAppear { initialDraft = draft }
-            .sheet(isPresented: $showPaymentPicker) {
-                PaymentMethodPickerView(
-                    currentMethod: draft.paymentMethod,
-                    currentMethodId: draft.paymentMethodId,
-                    companyId: companyId,
-                    institutions: institutions,
-                    cards: cards,
-                    sourceName: draft.name,
-                    onSelect: { id, name in
-                        draft.paymentMethodId = id
-                        draft.paymentMethod = name
-                    }
-                )
-                .presentationDetents([.fraction(0.70), .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(24)
-            }
         }
     }
 
@@ -1559,7 +1853,9 @@ struct LinkedEmailsSection: View {
 struct LinkedEmailHUD: View {
     @Binding var draft: LinkedEmail
     let isNew: Bool
+    var parentServiceName = ""
 
+    @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(AppState.self) private var appState
     private var allInstitutions: [Institution] { appState.institutions }
 
@@ -1572,6 +1868,7 @@ struct LinkedEmailHUD: View {
     let onSave: () -> Void
     let onCancel: () -> Void
     var onDelete: (() -> Void)? = nil
+    var isSaving = false
 
     @State private var initialDraft: LinkedEmail? = nil
 
@@ -1700,6 +1997,83 @@ struct LinkedEmailHUD: View {
 
 
     var body: some View {
+        Group {
+            if layout.usesV3Appearance { v3Editor }
+            else { legacyEditor }
+        }
+        .onAppear { if initialDraft == nil { initialDraft = draft } }
+    }
+
+    private var v3Editor: some View {
+        V3ServiceHUD(title: isNew ? "Linked email" : "Edit linked email",
+            parentServiceName: parentServiceName, isNew: isNew,
+            canSave: !draft.email.trimmingCharacters(in: .whitespaces).isEmpty,
+            showsProminentSave: isNew || isDirty, isSaving: isSaving, onSave: onSave, onCancel: onCancel) {
+            PhoneReviewPanel(title: Text("Access")) {
+                ZifrAutocompleteField(label: "Email address", placeholder: "name@example.com",
+                    text: $draft.email, keyboardType: .emailAddress, textContentType: .emailAddress,
+                    suggestions: allLogins, usesV3Appearance: true)
+                V3ServiceHUDColumns {
+                    PhoneReviewField("Provider") {
+                        TextField("Gmail, iCloud…", text: $draft.provider).autocorrectionDisabled()
+                    }
+                    PhoneReviewField("Access method") {
+                        TextField("Google SSO, Password…", text: $draft.accessMethod).autocorrectionDisabled()
+                    }
+                }
+            }
+            PhoneReviewPanel(title: Text("Usage")) {
+                PhoneReviewField("Used for") {
+                    TextField("Billing, admin…", text: $draft.usedFor).autocorrectionDisabled()
+                }
+                v3Usage
+                PhoneReviewField("Notes") {
+                    TextField("Add notes…", text: notesBinding, axis: .vertical)
+                        .lineLimit(2...4)
+                        .autocorrectionDisabled()
+                        .padding(.vertical, PhoneBentoSpacing.item)
+                }
+            }
+            if !isNew, let onDelete {
+                Button(role: .destructive, action: onDelete) {
+                    Label("Delete email", systemImage: "trash")
+                        .font(PhoneBentoStyle.rowTitle)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                        .frame(minHeight: 44)
+                        .background(PhoneBentoStyle.red, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var v3Usage: some View {
+        let services = computedServices
+        let existingTags = legacyTags
+        return PhoneReviewField("Used in") {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                if services.isEmpty && existingTags.isEmpty {
+                    Text("Appears when this address is used by a service.")
+                        .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+                ForEach(services, id: \.self) { service in
+                    LabeledContent(service.name) {
+                        Text(service.role == .primary ? "Login" : "Linked")
+                            .foregroundStyle(Color.zifrGold)
+                    }
+                }
+                ForEach(Array(existingTags.enumerated()), id: \.offset) { _, service in
+                    Text(service).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+            }
+            .font(.footnote)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, PhoneBentoSpacing.item)
+        }
+    }
+
+    private var legacyEditor: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
@@ -1805,7 +2179,6 @@ struct LinkedEmailHUD: View {
                         .disabled(draft.email.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
-            .onAppear { initialDraft = draft }
         }
     }
 }
@@ -1953,7 +2326,7 @@ struct PaymentMethodPickerView: View {
 
     var body: some View {
         Group {
-            if layout.isStandardIPhone { phonePicker } else { legacyPicker }
+            if layout.usesV3Appearance { phonePicker } else { legacyPicker }
         }
         .alert("Edit Custom Entry", isPresented: $showEditAlert) {
             TextField("Entry Name", text: $editedItemName)

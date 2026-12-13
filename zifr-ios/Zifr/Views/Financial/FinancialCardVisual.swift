@@ -551,6 +551,8 @@ struct FinancialCardDetailPanel: View {
     let card: FinancialCard
     let canAccessCredentials: Bool
     var phoneFinanceLayout = false
+    var isInLandscapePane = false
+    var closeRequest = 0
     var onEdit: (() -> Void)?
     let origin: WalletCardOrigin?
     let onReturn: (WalletCardReturn) -> Void
@@ -579,10 +581,11 @@ struct FinancialCardDetailPanel: View {
         if phoneFinanceLayout {
             let credentials = canAccessCredentials && appState.portfolioUserID == card.userId
             PhoneStackCardTransition(card: card, canAccessCredentials: credentials, showsNumberOnFace: isCredit,
-                                    stackOrigin: origin, dismiss: dismiss) { inFlight, close in
+                                    stackOrigin: origin, closeRequest: closeRequest, dismiss: dismiss) { inFlight, close in
                 PhoneFinancialCardPage(card: card, isCredit: isCredit, canAccessCredentials: credentials,
                                       services: paysForServices, paidFrom: paidFromWithInstitution,
-                                      cardInFlight: inFlight, onEdit: onEdit, dismiss: close)
+                                      cardInFlight: inFlight, onEdit: onEdit,
+                                      isInLandscapePane: isInLandscapePane, dismiss: close)
             }
         } else {
             walletPanel

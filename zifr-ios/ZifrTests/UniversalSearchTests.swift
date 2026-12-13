@@ -1615,10 +1615,11 @@ final class UniversalSearchTests: XCTestCase {
 private struct SearchSheetTestHost<Content: View>: View {
     let content: Content
     @State private var showing = false
+    @State private var layout = MiloomDuoLayoutState()
     var body: some View {
         Color.zifrBG.ignoresSafeArea()
             .overlay(alignment: .topLeading) { Text("Miloom").font(.largeTitle.bold()).padding(24) }
-            .sheet(isPresented: $showing) { content }
+            .sheet(isPresented: $showing) { content.environment(layout) }
             .task {
                 try? await Task.sleep(for: .milliseconds(100))
                 showing = true

@@ -12,7 +12,7 @@ struct EditInstitutionSheet: View {
     @Environment(MiloomDuoLayoutState.self) private var layout
     @State private var showsCards = true
     @State private var showsLoans = false
-    private var phoneStyle: Bool { layout.isStandardIPhone && !isNew }
+    private var phoneStyle: Bool { layout.usesV3Appearance && !isNew }
 
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
@@ -432,8 +432,7 @@ struct EditInstitutionSheet: View {
                                                 VStack(spacing: 4) {
                                                     HStack(spacing: 6) {
                                                         if isSyncing {
-                                                            ProgressView()
-                                                                .tint(.white)
+                                                            MiloomLoadingIndicator()
                                                                 .scaleEffect(0.8)
                                                             Text("Syncing...")
                                                         } else if syncSuccess {
@@ -767,7 +766,7 @@ struct EditInstitutionSheet: View {
                         Button(action: syncInstitution) {
                             HStack {
                                 Text(isSyncing ? "Syncing…" : syncSuccess ? "Sync complete" : "Sync available data")
-                                if isSyncing { ProgressView() }
+                                if isSyncing { MiloomLoadingIndicator() }
                             }
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             .contentShape(Rectangle())

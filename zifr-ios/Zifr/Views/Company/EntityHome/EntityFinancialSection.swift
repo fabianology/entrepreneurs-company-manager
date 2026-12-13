@@ -730,8 +730,7 @@ struct TransactionFeedView: View {
                 if isSyncing && filteredTransactions.isEmpty {
                     // Full-screen loading state on first sync
                     VStack(spacing: 20) {
-                        ProgressView()
-                            .progressViewStyle(CircularProgressViewStyle(tint: Color(hex: "#C1AA78")))
+                        MiloomLoadingIndicator()
                             .scaleEffect(1.5)
                         Text("Syncing transactions...")
                             .font(.system(size: 16, weight: .semibold))
@@ -769,7 +768,7 @@ struct TransactionFeedView: View {
                         } label: {
                             HStack(spacing: 8) {
                                 if isSyncing {
-                                    ProgressView().tint(.white).scaleEffect(0.8)
+                                    MiloomLoadingIndicator().scaleEffect(0.8)
                                 } else {
                                     Image(systemName: "arrow.clockwise")
                                 }
@@ -901,8 +900,7 @@ struct TransactionFeedView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     if isSyncing {
                         HStack(spacing: 6) {
-                            ProgressView()
-                                .progressViewStyle(CircularProgressViewStyle(tint: Color(hex: "#C1AA78")))
+                            MiloomLoadingIndicator()
                                 .scaleEffect(0.75)
                             Text("Syncing")
                                 .font(.system(size: 12))

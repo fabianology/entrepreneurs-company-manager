@@ -239,37 +239,59 @@ struct LiveVoicePanel: View {
     let microphoneMuted: Bool
     var isListening = false
     var isSpeaking = false
+    var status: LocalizedStringKey?
     let onToggleMicrophone: () -> Void
     let onType: () -> Void
     let onEnd: () -> Void
     var body: some View {
+        if let status {
+            GeometryReader { geometry in
+                panel(orbHeight: min(240, max(86, geometry.size.height * 0.38)),
+                      transcriptHeight: min(230, geometry.size.height * 0.36), status: status)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else {
+            panel(orbHeight: 280, transcriptHeight: 230, status: nil)
+        }
+    }
+
+    private func panel(orbHeight: CGFloat, transcriptHeight: CGFloat, status: LocalizedStringKey?) -> some View {
         VStack(spacing: 14) {
             PulsingOrbView(volume: inputVolume, outputVolume: outputVolume, inputPitch: inputPitch,
                            isActive: isActive,
                            activity: !isActive ? .idle : isSpeaking ? .speaking
                                : isListening && !microphoneMuted ? .listening : .idle)
-                .frame(height: 280)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        ForEach(entries) { entry in
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(entry.speaker == .user ? "You" : "Miloom")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(entry.speaker == .user ? Color.white.opacity(0.45) : Color.orange.opacity(0.9))
-                                Text(entry.text + (entry.interrupted ? " …" : ""))
-                                    .font(.system(size: 16))
-                                    .foregroundStyle(.white.opacity(entry.speaker == .user ? 0.7 : 0.95))
+                .frame(height: orbHeight)
+            if let status {
+                Text(status)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("duo.gemini.voice.status")
+            }
+            if status == nil || !entries.isEmpty {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            ForEach(entries) { entry in
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(entry.speaker == .user ? "You" : "Miloom")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(entry.speaker == .user ? Color.white.opacity(0.45) : Color.orange.opacity(0.9))
+                                    Text(entry.text + (entry.interrupted ? " …" : ""))
+                                        .font(.system(size: 16))
+                                        .foregroundStyle(.white.opacity(entry.speaker == .user ? 0.7 : 0.95))
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .id(entry.id)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .id(entry.id)
                         }
+                        .padding(.horizontal, 28)
                     }
-                    .padding(.horizontal, 28)
-                }
-                .frame(maxHeight: 230)
-                .onChange(of: entries) { _, entries in
-                    if let last = entries.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                    .frame(maxHeight: transcriptHeight)
+                    .onChange(of: entries) { _, entries in
+                        if let last = entries.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                    }
                 }
             }
             HStack(spacing: 20) {

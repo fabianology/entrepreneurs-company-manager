@@ -40,7 +40,9 @@ struct EntityHomeView: View {
     var tabSelectorBottomInset: CGFloat?
     var vaultPresentation: DocumentListView.Presentation = .combined
     var vaultCategorySelection: Binding<String>?
+    var vaultLandscapeSelection: Binding<UUID?>?
     var vaultTopContentInset: CGFloat?
+    var financialReportMonth: Binding<CashFlowMonth>?
     var phoneReportShare: AnyView?
     var phoneReportNavigation: AnyView?
     
@@ -137,6 +139,7 @@ struct EntityHomeView: View {
                 canEdit: canEdit,
                 canAccessCredentials: canAccessCredentials,
                 phoneReportShare: phoneReportShare,
+                reportMonth: financialReportMonth,
                 onSelectCard: onSelectFinancialCard
             )
             .id("financialSection")
@@ -164,6 +167,7 @@ struct EntityHomeView: View {
                 canEdit: canEdit,
                 presentation: vaultPresentation,
                 categorySelection: vaultCategorySelection,
+                landscapeSelection: vaultLandscapeSelection,
                 topContentInset: vaultTopContentInset,
                 phoneReportShare: phoneReportShare,
                 phoneReportNavigation: phoneReportNavigation

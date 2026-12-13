@@ -129,7 +129,7 @@ struct SearchDocumentViewer: View {
             Group {
                 if let data { SearchDocumentContent(data: data, page: page) }
                 else if failed { ContentUnavailableView("Document unavailable", systemImage: "doc", description: Text("The file could not be opened. Check your connection and try again.")) }
-                else { ProgressView("Opening page \(page)…") }
+                else { MiloomLoadingIndicator("Opening page \(page)…") }
             }
             .navigationTitle(document.name).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
