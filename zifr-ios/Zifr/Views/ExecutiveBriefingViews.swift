@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 
 struct OwnerHealthBriefingDashboard: View {
     @Environment(AppState.self) private var appState
@@ -203,6 +204,9 @@ private struct ExecutiveBriefingReceipt: View {
     let onShowTransactions: () -> Void
     let onShowCategories: () -> Void
     let onShowAccounts: () -> Void
+    var onShowIncome: ((String, String?) -> Void)? = nil
+    var onShowDebt: (() -> Void)? = nil
+    var onShowAsset: ((DuoAssetKind?, String) -> Void)? = nil
     let onShowReview: () -> Void
     let onShowReminders: () -> Void
     let onExploreConnections: () -> Void
@@ -211,10 +215,15 @@ private struct ExecutiveBriefingReceipt: View {
     @State private var billsExpanded = false
     @State private var subscriptionsExpanded = false
 
-    var preparedFinancials: [ExecutiveCurrencySummary]? = nil
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var showsLargestExpenses = false
+    @State private var showPayments = false
+    @State private var vaultCategory: String?
+    @State private var showAllNotices = false
+    var preparedReport: DuoBriefingReport? = nil
 
     private var financials: [ExecutiveCurrencySummary] {
-        preparedFinancials ?? ExecutiveBriefingSnapshot.financials(records: snapshot.records, now: now, month: financialMonth)
+        preparedReport?.financials ?? ExecutiveBriefingSnapshot.financials(records: snapshot.records, now: now, month: financialMonth)
     }
 
     private var transactionCount: Int {
@@ -233,6 +242,14 @@ private struct ExecutiveBriefingReceipt: View {
     }
 
     var body: some View {
+        if appearance == .duo, let preparedReport {
+            duoOverview(preparedReport)
+        } else {
+            receipt
+        }
+    }
+
+    private var receipt: some View {
         VStack(alignment: .leading, spacing: 16) {
             receiptHeader
             dashedDivider
@@ -901,6 +918,1119 @@ private struct ExecutiveBriefingReceipt: View {
     private func receiptAmounts(_ values: [String: Double], empty: String) -> String {
         guard !values.isEmpty else { return empty }
         return values.keys.sorted().map { receiptMoney(values[$0] ?? 0, $0) }.joined(separator: "\n")
+    }
+}
+
+// MARK: - Duo executive overview
+
+private extension ExecutiveBriefingReceipt {
+    var twoColumns: Bool {
+        expansion?.wrappedValue == true && !typeSize.isAccessibilitySize
+    }
+
+    func duoOverview(_ report: DuoBriefingReport) -> some View {
+        let metrics = ExecutiveCardMetrics(snapshot: snapshot, now: now)
+        let columns = twoColumns
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+            : AnyLayout(VStackLayout(spacing: 12))
+        let active = report.financials.filter { summary in
+            !summary.insight.records.isEmpty || (financialMonth.isCurrent(at: now, calendar: .current)
+                && report.incomeSources[summary.currency]?.contains { $0.detected != nil } == true)
+        }
+        return VStack(alignment: .leading, spacing: 12) {
+            overviewHeader
+            if showsLoadingArtwork { ReportLoadingArtwork() }
+            if let warning = metrics.coverageNote(for: snapshot) {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline).foregroundStyle(Color.miloomGold)
+            }
+            if !notices.isEmpty { priorityNotices }
+
+            if active.isEmpty {
+                briefingPanel {
+                    Label("No posted transactions in \(financialMonth.title())", systemImage: "calendar")
+                        .font(.subheadline).foregroundStyle(appearance.fadedInk)
+                    transactionsLink
+                }
+            }
+            ForEach(active) { summary in
+                columns {
+                    cashFlow(summary, days: report.dailyCashFlow[summary.currency] ?? [])
+                    if !summary.insight.expenseCategories.isEmpty {
+                        spending(summary, dayCount: report.dailyCashFlow[summary.currency]?.count ?? 0)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            if snapshot.unassignedTransactionCount > 0 {
+                note("\(snapshot.unassignedTransactionCount) unassigned transactions are excluded from totals.")
+            }
+            columns {
+                positionPanel(report.balances)
+                servicesPanel(metrics)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            columns {
+                vaultPanel(metrics)
+                if twoColumns {
+                    connectionsPanel
+                } else {
+                    overviewLink("Explore connections", icon: "point.3.connected.trianglepath.dotted", action: onExploreConnections)
+                        .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                        .padding(.vertical, PhoneBentoSpacing.label)
+                        .background(PhoneBentoStyle.inactiveReportTile, in: RoundedRectangle(cornerRadius: 16))
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            if snapshot.isLoaded && !snapshot.loadIssue && snapshot.connectionIssueCount == 0 {
+                note(snapshot.coverage)
+            }
+        }
+        .padding(fillsCompactPage ? 10 : 14)
+        .foregroundStyle(.white)
+        .background(appearance.paper)
+        .clipShape(fillsCompactPage ? AnyShape(Rectangle()) : appearance.panelShape)
+        .overlay {
+            if !fillsCompactPage { appearance.panelShape.stroke(.white.opacity(0.12), lineWidth: 1) }
+        }
+    }
+
+    var overviewHeader: some View {
+        let layout = twoColumns
+            ? AnyLayout(HStackLayout(spacing: 12))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+        return layout {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Executive Briefing")
+                        .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    let date = now.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+                    let time = now.formatted(date: .omitted, time: .shortened)
+                    let stamp = Text("\(date) · \(time)")
+                    if notices.isEmpty && snapshot.isLoaded && !snapshot.loadIssue && snapshot.connectionIssueCount == 0 {
+                        let clear = Label("No urgent notices", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(appearance.fadedInk, DuoBriefingTrend.mint)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 5) { stamp; Text("·"); clear }.fixedSize()
+                            VStack(alignment: .leading, spacing: 3) { stamp; clear }
+                        }
+                        .font(.subheadline).foregroundStyle(appearance.fadedInk)
+                    } else {
+                        stamp.font(.subheadline).foregroundStyle(appearance.fadedInk)
+                    }
+                }
+                Spacer(minLength: 0)
+                if !twoColumns, let expansion { expandButton(expansion) }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    scopePicker.fixedSize(horizontal: true, vertical: false)
+                    monthPicker.fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    scopePicker
+                    monthPicker
+                }
+            }
+            if twoColumns, let expansion { expandButton(expansion) }
+        }
+        .padding(.horizontal, 3)
+        .padding(.top, 2)
+    }
+
+    func expandButton(_ binding: Binding<Bool>) -> some View {
+        DuoBriefingExpansionButton(expanded: binding)
+            .background(.white.opacity(0.07), in: Circle())
+    }
+
+    var scopePicker: some View {
+        Menu {
+            Picker("Briefing profile", selection: $selectedScope) {
+                ForEach(visibleScopes) { scope in Text(scope.rawValue).tag(scope) }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: selectedScope == .business ? "briefcase" : "person")
+                    .foregroundStyle(Color.miloomGold)
+                Text(selectedScope.rawValue)
+                Image(systemName: "chevron.down").font(.caption.weight(.semibold))
+            }
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 14).frame(minHeight: 44)
+            .background(PhoneBentoStyle.inactiveReportTile, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Briefing profile")
+        .accessibilityValue(selectedScope.rawValue)
+    }
+
+    var monthPicker: some View {
+        MiloomMonthPicker(selection: $financialMonth, anchorDate: now, usesPhoneFinanceStyle: true, usesBriefingAccent: true)
+            .accessibilityLabel("Report month")
+    }
+
+    var priorityNotices: some View {
+        briefingPanel {
+            HStack {
+                Label("Needs attention", systemImage: "exclamationmark.circle.fill")
+                    .font(.headline).foregroundStyle(Color.miloomGold)
+                Spacer()
+                Text(notices.count.formatted()).font(.subheadline.bold())
+                    .padding(.horizontal, 9).padding(.vertical, 3)
+                    .background(PhoneBentoStyle.red, in: Capsule())
+            }
+            ForEach(notices.prefix(showAllNotices ? notices.count : 1)) { notice in
+                Button { onOpenUrgent(notice) } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(notice.title).font(PhoneBentoStyle.rowTitle)
+                            note("\(notice.entityName) · \(notice.detail)")
+                        }
+                        Spacer(minLength: 4)
+                        chevron
+                    }
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            if notices.count > 1 {
+                disclosure(showAllNotices ? "Show fewer" : "Show all \(notices.count) notices",
+                           value: "", expanded: $showAllNotices)
+            }
+        }
+    }
+
+    func cashFlow(_ summary: ExecutiveCurrencySummary, days: [DuoCashFlowDay]) -> some View {
+        let current = summary.insight.current
+        let currency = summary.currency
+        let sign = current.net > 0.005 ? "+" : ""
+        return briefingPanel {
+            HStack {
+                Text("Net cash flow").font(.subheadline.weight(.medium))
+                Spacer()
+                Text(currency).font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(appearance.fadedInk)
+            .accessibilityAddTraits(.isHeader)
+            Text(sign + receiptMoney(current.net, currency))
+                .font(PhoneBentoStyle.primaryAmount).monospacedDigit()
+                .minimumScaleFactor(0.6).lineLimit(1)
+                .padding(.top, -8)
+                .accessibilityIdentifier("duo.briefing.net")
+            let pair = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+            pair {
+                flowValue("Money in", amount: receiptMoney(current.moneyIn, currency), incoming: true)
+                flowValue("Money out", amount: receiptMoney(current.moneyOut, currency), incoming: false)
+            }
+            if summary.refunds > 0 {
+                note("Income \(receiptMoney(summary.income, currency))  ·  Refunds \(receiptMoney(summary.refunds, currency))")
+            }
+            if let report = preparedReport {
+                DuoIncomeOverview(report: report, currency: currency, days: days) { source in
+                    onShowIncome?(currency, source)
+                }
+                .id(financialMonth)
+            }
+            if twoColumns { Spacer(minLength: 0) }
+            Divider()
+            transactionsLink
+        }
+    }
+
+    func flowValue(_ title: LocalizedStringKey, amount: String, incoming: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Image(systemName: incoming ? "arrow.down.left" : "arrow.up.right")
+                    .foregroundStyle(incoming ? DuoBriefingTrend.mint : Color.miloomGold)
+                    .accessibilityHidden(true)
+                Text(title).foregroundStyle(.white.opacity(0.8))
+            }
+            .font(.subheadline.weight(.medium))
+            ViewThatFits(in: .horizontal) {
+                Text(amount).fixedSize()
+                Text(amount).lineLimit(1).minimumScaleFactor(0.7)
+            }
+            .font(.headline).monospacedDigit()
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(PhoneBentoSpacing.tileInset)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PhoneBentoStyle.inactiveReportTile, in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .combine)
+    }
+
+    var transactionsLink: some View {
+        overviewLink("View transactions", icon: "list.bullet.rectangle", count: transactionCount, action: onShowTransactions)
+    }
+
+    func spending(_ summary: ExecutiveCurrencySummary, dayCount: Int) -> some View {
+        let insight = summary.insight
+        let change = insight.current.moneyOut - insight.previous.moneyOut
+        let currency = summary.currency
+        let sourceCount = preparedReport?.incomeSources[currency]?.filter { !$0.received.isEmpty }.count ?? 0
+        let rows = twoColumns && sourceCount >= 3 ? 5 : 3
+        return briefingPanel {
+            HStack {
+                Text("Spending").font(.subheadline.weight(.medium))
+                Spacer()
+                Text(currency).font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(appearance.fadedInk)
+            .accessibilityAddTraits(.isHeader)
+            Text(receiptMoney(insight.current.moneyOut, currency))
+                .font(PhoneBentoStyle.primaryAmount).monospacedDigit()
+                .minimumScaleFactor(0.6).lineLimit(1)
+                .padding(.top, -8)
+                .accessibilityIdentifier("duo.briefing.spending")
+            if insight.previous.moneyOut > 0 {
+                let comparison = financialMonth.isCurrent(at: now) ? "this time last month" : "last month"
+                if abs(change) < 0.005 {
+                    note("Same spending as \(comparison)")
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Image(systemName: change > 0 ? "arrow.up.right" : "arrow.down.right")
+                            .foregroundStyle(change > 0 ? Color.miloomGold : DuoBriefingTrend.mint)
+                            .accessibilityHidden(true)
+                        Text("\(receiptMoney(abs(change), currency)) \(change > 0 ? "more" : "less") than \(comparison)")
+                            .foregroundStyle(appearance.fadedInk)
+                    }
+                    .font(.footnote.weight(.medium))
+                }
+            }
+            DuoSpendingTrend(expenses: insight.expenseRecords, dayCount: dayCount, month: financialMonth, currency: currency,
+                             extended: rows > 3)
+                .id(financialMonth)
+            PhoneReportPillPicker(options: [false, true], selection: $showsLargestExpenses) { largest in
+                largest ? Text("Largest expenses") : Text("Top categories")
+            }
+            if showsLargestExpenses {
+                let expenses = insight.expenseRecords.sorted {
+                    abs($0.transaction.amount ?? 0) > abs($1.transaction.amount ?? 0)
+                }
+                ForEach(expenses.prefix(rows)) { record in
+                    let category = TransactionIntelligence.categoryPrimary(for: record) ?? "Uncategorized"
+                    overviewValue(TransactionIntelligence.displayName(for: record),
+                                  receiptMoney(abs(record.transaction.amount ?? 0), currency),
+                                  amountFont: .headline, detail: "\(category.replacingOccurrences(of: "_", with: " ").capitalized) · \(record.shortDateLabel)")
+                        .padding(.vertical, 3)
+                }
+            } else {
+                ForEach(insight.expenseCategories.prefix(rows), id: \.key) { item in
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(item.label).font(.subheadline)
+                            Spacer(minLength: 0)
+                            Text(item.share, format: .percent.precision(.fractionLength(0...1)))
+                                .font(.footnote).foregroundStyle(appearance.fadedInk)
+                            Text(receiptMoney(item.amount, currency)).font(.headline)
+                                .frame(minWidth: 72, alignment: .trailing)
+                        }
+                        .monospacedDigit()
+                        ProgressView(value: min(1, max(0, item.share)))
+                            .tint(Color.zifrGreen).accessibilityHidden(true)
+                    }
+                    .padding(.vertical, rows > 3 ? 7 : 4)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            if twoColumns { Spacer(minLength: 0) }
+            Divider()
+            overviewLink("See all spending categories", icon: "chart.bar", action: onShowCategories)
+        }
+    }
+
+    func positionPanel(_ balances: DuoBriefingBalances) -> some View {
+        let currencies = balances.position.keys.sorted()
+        return briefingPanel {
+            Text("Financial position").font(.headline).accessibilityAddTraits(.isHeader)
+            if currencies.isEmpty {
+                note("No cash, savings or retirement balances recorded.")
+            }
+            ForEach(currencies, id: \.self) { currency in
+                if currencies.count > 1 || currency != "USD" {
+                    Text(currency).font(.subheadline.weight(.medium)).foregroundStyle(appearance.fadedInk)
+                }
+                DuoPositionChart(currency: currency, amounts: balances.position[currency] ?? [:]) { kind in
+                    onShowAsset?(kind, currency)
+                }
+            }
+            Divider()
+            let owed = balances.owed()
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                Button(action: onShowDebt ?? onShowAccounts) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Debt").font(.subheadline)
+                            Spacer()
+                            Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(Color.miloomGold)
+                        }
+                        Text(receiptAmounts(owed, empty: "$0"))
+                            .font(.title2.bold()).monospacedDigit().minimumScaleFactor(0.7)
+                            .lineLimit(max(1, owed.count))
+                    }
+                    .padding(PhoneBentoSpacing.tileInset)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .modifier(PhoneReportTileSurface(selected: true, cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Shows debt breakdown")
+                .accessibilityIdentifier("duo.briefing.debt")
+                recurringTile("Credit available", amounts: balances.creditAvailable)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            if twoColumns { Spacer(minLength: 0) }
+            Divider()
+            overviewLink("Asset breakdown", icon: "building.columns",
+                         count: balances.bankRows[.accounts]?.values.reduce(0) { $0 + $1.count } ?? 0,
+                         action: onShowAccounts)
+        }
+    }
+
+    func servicesPanel(_ metrics: ExecutiveCardMetrics) -> some View {
+        let upcoming = metrics.upcoming
+        let services = activeServices.sorted {
+            ($0.nextRenewalAt ?? .distantFuture) < ($1.nextRenewalAt ?? .distantFuture)
+        }
+        let pair = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
+        return briefingPanel {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Services").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("Fixed costs").font(.subheadline).foregroundStyle(appearance.fadedInk)
+            }
+            pair {
+                recurringTile("Monthly", amounts: monthlyRecurringTotals)
+                recurringTile("Yearly", amounts: yearlyRecurringTotals)
+            }
+            if !services.isEmpty {
+                CommandCenterLogoStrip(items: services, previousLabel: "Previous services", nextLabel: "More services") { service in
+                    Button { onOpenResource(.subscription, service.id) } label: {
+                        serviceLogo(service, size: PhoneBentoStyle.reportLogoSize)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(service.name.isEmpty ? "Unnamed service" : service.name)
+                    .accessibilityHint("Opens service details")
+                    .accessibilityIdentifier("duo.briefing.service.\(service.id)")
+                }
+            }
+            if snapshot.supplementalCount > 0 {
+                note(BriefingFormat.count(snapshot.supplementalCount, "active add-on"))
+            }
+            Divider()
+            if upcoming.groups.isEmpty {
+                note("No scheduled payments in the next 7 days.")
+            } else {
+                disclosure("Due in the next 7 days", value: receiptAmounts(metrics.scheduledCosts, empty: "—"),
+                           expanded: $showPayments)
+                note("\(upcoming.chargeCount) due · \(upcoming.atRiskCount) may fall short · \(upcoming.unknownCount) unverified")
+                if showPayments {
+                    ForEach(upcoming.groups) { group in
+                        overviewValue(group.sourceName, coverageTitle(group.status), detail: coverageDetail(group))
+                    }
+                }
+            }
+            if metrics.scheduleIncompleteCount > 0 {
+                note("\(metrics.scheduleIncompleteCount) payments have incomplete schedules.")
+            }
+            if snapshot.unknownBillingCount > 0 {
+                note("\(snapshot.unknownBillingCount) billing cycles are excluded from the monthly estimate.")
+            }
+            serviceList(.bill, expanded: $billsExpanded)
+            serviceList(.subscription, expanded: $subscriptionsExpanded)
+        }
+    }
+
+    func recurringTile(_ title: LocalizedStringKey, amounts: [String: Double]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.subheadline).foregroundStyle(.white.opacity(0.8))
+            Text(receiptAmounts(amounts, empty: "—"))
+                .font(.title2.bold()).monospacedDigit()
+                .minimumScaleFactor(0.7)
+                .lineLimit(max(1, amounts.count))
+        }
+        .padding(PhoneBentoSpacing.tileInset)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PhoneBentoStyle.inactiveReportTile, in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    func serviceLogo(_ service: Subscription, size: CGFloat) -> some View {
+        let initial = String(service.name.prefix(1)).uppercased()
+        if let website = service.website, !website.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            FaviconImage(website: website, size: size, fallbackInitial: initial)
+                .accessibilityHidden(true)
+        } else {
+            let tint = service.resolvedServiceType == .bill ? Color.miloomGold : DuoBriefingTrend.mint
+            Text(initial.isEmpty ? "?" : initial)
+                .font(.headline.bold()).foregroundStyle(tint)
+                .frame(width: size, height: size)
+                .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: size * 0.28))
+                .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder
+    func serviceList(_ type: RecurringServiceType, expanded: Binding<Bool>) -> some View {
+        let services = activeServices.filter { $0.resolvedServiceType == type }
+        if !services.isEmpty {
+            Divider()
+            let cost = receiptAmounts(monthlyEquivalentTotals(for: services), empty: "—")
+            disclosure(BriefingFormat.count(services.count, type == .bill ? "bill" : "subscription"),
+                       value: "\(cost)/mo", expanded: expanded)
+            if expanded.wrappedValue {
+                ForEach(services) { service in
+                    HStack(spacing: 10) {
+                        serviceLogo(service, size: 32)
+                        DuoBriefingRow(title: service.name,
+                            detail: service.nextRenewalAt.map { "Due \($0.formatted(date: .abbreviated, time: .omitted))" }
+                                ?? service.nextRenewal.map { "Due \($0)" } ?? service.billingCycle,
+                            amount: receiptMoney(service.cost, service.currency)
+                        ) { onOpenResource(.subscription, service.id) }
+                    }
+                }
+            }
+        }
+    }
+
+    // Preview the ownership links that the graph creates for this profile.
+    var connectionsPanel: some View {
+        let financials = snapshot.institutions.count + snapshot.cards.count + snapshot.loans.count
+        let count = financials + snapshot.subscriptions.count + snapshot.documents.count
+        return briefingPanel {
+            HStack {
+                Text("Connections").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Text(BriefingFormat.count(count, "record")).font(.subheadline)
+            }
+            Button(action: onExploreConnections) {
+                VStack(spacing: 10) {
+                    HStack(spacing: 0) {
+                        VStack(spacing: 6) {
+                            Image(systemName: selectedScope == .business ? "briefcase" : "person")
+                                .font(.title2.weight(.medium)).foregroundStyle(Color.miloomGold)
+                                .frame(width: 48, height: 48)
+                                .background(Color.miloomGold.opacity(0.12), in: Circle())
+                                .overlay { Circle().strokeBorder(Color.miloomGold.opacity(0.6)) }
+                            Text(selectedScope.rawValue).font(.subheadline.weight(.semibold))
+                        }
+                        .frame(minWidth: 80)
+                        VStack(spacing: 0) {
+                            connectionBranch("Financials", "building.columns", financials, position: -1)
+                            connectionBranch("Services", "square.stack.3d.up", snapshot.subscriptions.count, position: 0)
+                            connectionBranch("Vault", "lock.shield", snapshot.documents.count, position: 1)
+                        }
+                    }
+                    Divider()
+                    HStack(spacing: 10) {
+                        Image(systemName: "point.3.connected.trianglepath.dotted").foregroundStyle(Color.miloomGold)
+                        Text("Explore connections").font(PhoneBentoStyle.rowTitle)
+                        Spacer()
+                        chevron
+                    }
+                    .frame(minHeight: 40)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Explore connections")
+            .accessibilityValue("\(selectedScope.rawValue), \(financials) financial records, \(snapshot.subscriptions.count) services, \(snapshot.documents.count) documents")
+        }
+    }
+
+    func connectionBranch(_ title: String, _ icon: String, _ count: Int, position: Int) -> some View {
+        HStack(spacing: 0) {
+            GeometryReader { proxy in
+                let w = proxy.size.width
+                let h = proxy.size.height
+                Path { path in
+                    path.move(to: CGPoint(x: w, y: h / 2))
+                    path.addLine(to: CGPoint(x: w / 2, y: h / 2))
+                    if position == 0 {
+                        path.addLine(to: CGPoint(x: 0, y: h / 2))
+                        path.move(to: CGPoint(x: w / 2, y: 0))
+                    }
+                    path.addLine(to: CGPoint(x: w / 2, y: position > 0 ? 0 : h))
+                }
+                .stroke(Color.miloomGold.opacity(0.65), style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
+            }
+            .frame(width: 48)
+            Image(systemName: icon).font(.subheadline).foregroundStyle(Color.miloomGold)
+                .frame(width: 32, height: 32)
+                .background(PhoneBentoStyle.inactiveReportTile, in: Circle())
+            Text(title).font(.subheadline).padding(.leading, 9)
+            Spacer(minLength: 4)
+            Text(count.formatted()).font(.headline).monospacedDigit()
+        }
+        .frame(minHeight: 44)
+    }
+
+    func vaultPanel(_ metrics: ExecutiveCardMetrics) -> some View {
+        let groups = Dictionary(grouping: snapshot.documents, by: \.landscapeVaultType)
+        let names = groups.keys.sorted()
+        let current = vaultCategory.flatMap { names.contains($0) ? $0 : nil } ?? names.first
+        let limit = typeSize.isAccessibilitySize ? 1 : 3
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: max(1, min(limit, names.count)))
+        return briefingPanel {
+            HStack {
+                Text("Vault").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Text(BriefingFormat.count(snapshot.documents.count, "document")).font(.subheadline)
+            }
+            if snapshot.documents.isEmpty {
+                note("No documents saved.")
+            } else {
+                if metrics.datedDocumentCount == 0 {
+                    note("No expiration dates recorded.")
+                } else {
+                    overviewValue("Expired", metrics.expiredDocuments.count.formatted())
+                    overviewValue("Expiring in 60 days", metrics.expiringDocuments.count.formatted())
+                    note(BriefingFormat.count(metrics.datedDocumentCount, "document") + " with expiration dates")
+                }
+                LazyVGrid(columns: columns, spacing: 8) {
+                    ForEach(names, id: \.self) { name in
+                        vaultTile(name, count: groups[name]?.count ?? 0, selected: current == name)
+                    }
+                }
+                if let vaultCategory = current, let documents = groups[vaultCategory] {
+                    ForEach(documents.sorted { ($0.expiresAt ?? .distantFuture) < ($1.expiresAt ?? .distantFuture) }) { document in
+                        Divider()
+                        DuoBriefingRow(title: document.name,
+                            detail: document.expiresAt.map { "Expiration · \($0.formatted(date: .abbreviated, time: .omitted))" } ?? vaultCategory,
+                            amount: ""
+                        ) { onOpenResource(.document, document.id) }
+                    }
+                }
+            }
+        }
+    }
+
+    func vaultTile(_ name: String, count: Int, selected: Bool) -> some View {
+        Button {
+            vaultCategory = name
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Image(systemName: CompanyDocument.icon(for: name))
+                        .font(.title3).foregroundStyle(Color.miloomGold)
+                    Spacer(minLength: 2)
+                    Text(count.formatted()).font(.headline).monospacedDigit()
+                }
+                Text(name).font(PhoneBentoStyle.rowTitle)
+            }
+            .padding(PhoneBentoSpacing.tileInset)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(PhoneReportTileSurface(selected: selected, cornerRadius: 12))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
+        .accessibilityValue(BriefingFormat.count(count, "document"))
+        .accessibilityHint(selected ? "Showing documents" : "Show documents")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("duo.briefing.vault.\(name)")
+    }
+
+    func briefingPanel<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10, content: content)
+            .padding(.horizontal, PhoneBentoSpacing.panelInset)
+            .padding(.vertical, PhoneBentoSpacing.tileInset)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { PhoneReportSectionGlass() }
+    }
+
+    func note(_ message: String) -> some View {
+        Text(message).font(.footnote).foregroundStyle(appearance.fadedInk)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    func overviewValue(_ title: String, _ value: String, amountFont: Font = PhoneBentoStyle.rowTitle, detail: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title).font(.subheadline)
+                Spacer(minLength: 0)
+                Text(value).font(amountFont).multilineTextAlignment(.trailing).monospacedDigit()
+            }
+            if let detail { note(detail) }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    var chevron: some View {
+        Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
+            .foregroundStyle(appearance.fadedInk).accessibilityHidden(true)
+    }
+
+    func overviewLink(_ title: LocalizedStringKey, icon: String, count: Int? = nil,
+                      action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon).foregroundStyle(Color.miloomGold).frame(width: 20)
+                Text(title).font(PhoneBentoStyle.rowTitle)
+                Spacer(minLength: 0)
+                if let count { Text(count.formatted()).font(.subheadline).foregroundStyle(appearance.fadedInk) }
+                chevron
+            }
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    func disclosure(_ title: String, value: String, expanded: Binding<Bool>) -> some View {
+        Button {
+            expanded.wrappedValue.toggle()
+        } label: {
+            HStack(spacing: 8) {
+                Text(title)
+                Spacer(minLength: 0)
+                if !value.isEmpty { Text(value).monospacedDigit().multilineTextAlignment(.trailing) }
+                DisclosureStateChevron(isExpanded: expanded.wrappedValue)
+                    .font(.caption.weight(.semibold)).foregroundStyle(appearance.fadedInk)
+            }
+            .font(PhoneBentoStyle.rowTitle).frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(expanded.wrappedValue ? "Expanded" : "Collapsed")
+    }
+}
+
+// MARK: - Duo chart scrubbing
+
+/// Use travel, not display refresh rate, to space the light ticks. A new data
+/// point takes priority and stationary fingers never produce repeated impacts.
+struct DuoScrubCadence {
+    enum Pulse { case tick, point }
+    private var lastPosition: CGPoint?
+    private var lastPoint: Int?
+    private var lastPulse = -Double.infinity
+    private var lastAccent = -Double.infinity
+
+    mutating func advance(to position: CGPoint, point: Int?, time: TimeInterval) -> Pulse? {
+        let previous = lastPosition ?? position
+        let changed = point != nil && point != lastPoint
+        lastPoint = point
+        if lastPosition == nil { lastPosition = position }
+        let pulse: Pulse
+        if changed && time - lastAccent >= 0.045 {
+            pulse = .point
+            lastAccent = time
+        } else {
+            guard time - lastPulse >= 0.035,
+                  hypot(position.x - previous.x, position.y - previous.y) >= 5 else { return nil }
+            pulse = .tick
+        }
+        lastPosition = position
+        lastPulse = time
+        return pulse
+    }
+}
+
+/// Decline vertical pans before recognition, leaving the surrounding report
+/// scroll view in control. The user can change direction once scrubbing starts.
+@available(iOS 18, *)
+private struct DuoChartScrub: UIGestureRecognizerRepresentable {
+    let circular: Bool
+    let finish: () -> Void
+    let inspect: (CGPoint) -> Int?
+
+    @MainActor
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        let circular: Bool
+        var cadence = DuoScrubCadence()
+        let light = UIImpactFeedbackGenerator(style: .light)
+        let accent = UIImpactFeedbackGenerator(style: .medium)
+
+        init(circular: Bool) { self.circular = circular }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let velocity = pan.velocity(in: pan.view)
+            return circular || abs(velocity.x) > abs(velocity.y)
+        }
+
+        // The comparison chart can be wider than its pane. Allow its own
+        // horizontal scroll view to move while the user explores the bars.
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            guard let scroll = other.view as? UIScrollView, other === scroll.panGestureRecognizer else { return false }
+            return scroll.contentSize.width > scroll.bounds.width + 1
+        }
+
+        func move(to position: CGPoint, point: Int?) {
+            let location = CGPoint(x: position.x, y: circular ? position.y : 0)
+            switch cadence.advance(to: location, point: point, time: ProcessInfo.processInfo.systemUptime) {
+            case .tick:
+                light.impactOccurred(intensity: 0.32)
+                light.prepare()
+            case .point:
+                accent.impactOccurred(intensity: 0.85)
+                accent.prepare()
+            case nil: break
+            }
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator(circular: circular)
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        let coordinator = context.coordinator
+        switch pan.state {
+        case .began:
+            coordinator.cadence = DuoScrubCadence()
+            coordinator.light.prepare()
+            coordinator.accent.prepare()
+            fallthrough
+        case .changed:
+            let position = context.converter.localLocation
+            coordinator.move(to: position, point: inspect(position))
+        case .ended, .cancelled, .failed:
+            finish()
+        default: break
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func duoChartScrub(circular: Bool = false, finish: @escaping () -> Void = {},
+                       inspect: @escaping (CGPoint) -> Int?) -> some View {
+        if #available(iOS 18, *) {
+            gesture(DuoChartScrub(circular: circular, finish: finish, inspect: inspect))
+        } else {
+            self
+        }
+    }
+}
+
+/// All three daily charts use numerical x axes. Swift Charts supplies the
+/// coordinate conversion so the drag follows the same padded plot as a tap.
+struct DuoDayScrubber: View {
+    let proxy: ChartProxy
+    let bounds: ClosedRange<Int>
+    let select: (Int, Bool) -> Void
+    var isLandmark: (Int) -> Bool = { _ in true }
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let frame = proxy.plotFrame {
+                let origin = geometry[frame].minX
+                let index: (CGPoint) -> Int = { location in
+                    let x: Double = proxy.value(atX: location.x - origin) ?? Double(bounds.lowerBound)
+                    return min(bounds.upperBound, max(bounds.lowerBound, Int(x.rounded())))
+                }
+                Rectangle().fill(.clear).contentShape(Rectangle())
+                    .onTapGesture { point in select(index(point), true) }
+                    .duoChartScrub { point in
+                        let value = index(point)
+                        select(value, false)
+                        return isLandmark(value) ? value : nil
+                    }
+            }
+        }
+    }
+}
+
+
+private extension DuoAssetKind {
+    var color: Color {
+        switch self {
+        case .cash: return .miloomGold
+        case .savings: return .zifrGreen
+        case .retirement: return PhoneBentoStyle.inactiveReportAmount
+        }
+    }
+}
+
+private struct DuoPositionChart: View {
+    let currency: String
+    let amounts: [DuoAssetKind: Double]
+    let open: (DuoAssetKind?) -> Void
+    @State private var preview: DuoAssetKind?
+
+    private func sector(_ point: CGPoint, total: Double) -> DuoAssetKind? {
+        let x = point.x - 67, y = point.y - 67
+        guard hypot(x, y) >= 43 else { return nil }
+        let angle = atan2(x, -y)
+        let fraction = (angle < 0 ? angle + 2 * .pi : angle) / (2 * .pi)
+        var threshold = Double(fraction) * total
+        for kind in DuoAssetKind.allCases {
+            threshold -= amounts[kind, default: 0]
+            if threshold < 0 { return kind }
+        }
+        return nil
+    }
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let total = amounts.values.reduce(0, +)
+        let drawRing = total > 0 && currency != "Unknown currency" && amounts.values.allSatisfy { $0 >= 0 }
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 14)) : AnyLayout(HStackLayout(spacing: 14))
+        layout {
+            if drawRing {
+                Chart(DuoAssetKind.allCases.filter { amounts[$0, default: 0] > 0 }, id: \.self) { kind in
+                    SectorMark(angle: .value("Balance", amounts[kind, default: 0]),
+                               innerRadius: .ratio(0.77), angularInset: 1.6)
+                        .cornerRadius(4)
+                        .foregroundStyle(kind.color)
+                }
+                .frame(width: 134, height: 134)
+                .accessibilityHidden(true)
+                .overlay {
+                    VStack(spacing: 3) {
+                        Text(preview?.rawValue ?? "Total").font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        Text(money(preview.flatMap { amounts[$0] } ?? total)).font(.headline.bold()).monospacedDigit()
+                            .lineLimit(1).minimumScaleFactor(0.55)
+                    }
+                    .frame(width: 89)
+                    .accessibilityElement(children: .combine)
+                }
+                .contentShape(Circle())
+                .onTapGesture { open(sector($0, total: total)) }
+                .duoChartScrub(circular: true, finish: { preview = nil }) { point in
+                    preview = sector(point, total: total)
+                    return preview.flatMap { DuoAssetKind.allCases.firstIndex(of: $0) }
+                }
+                .accessibilityIdentifier("duo.assets.donut")
+            }
+            VStack(spacing: 0) {
+                ForEach(DuoAssetKind.allCases, id: \.self) { kind in
+                    Button { open(kind) } label: {
+                        HStack(spacing: 5) {
+                            Circle().fill(amounts[kind] == nil ? .gray : kind.color).frame(width: 9, height: 9)
+                            Text(kind.rawValue).font(.subheadline)
+                            Spacer(minLength: 0)
+                            Text(amounts[kind].map(money) ?? "—").font(PhoneBentoStyle.rowTitle)
+                                .monospacedDigit().multilineTextAlignment(.trailing)
+                            if amounts[kind] != nil {
+                                Image(systemName: "chevron.forward").font(.caption2.bold())
+                                    .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                            }
+                        }
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(amounts[kind] == nil)
+                    .accessibilityIdentifier("duo.assets.\(kind.rawValue)")
+                    .accessibilityHint("Show accounts by institution")
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func money(_ amount: Double) -> String {
+        guard currency != "Unknown currency" else { return amount.formatted() }
+        return amount.formatted(.currency(code: currency).precision(.fractionLength(0...2)))
+    }
+}
+
+struct DuoSpendingTrend: View {
+    let expenses: [ResolvedTransaction]
+    let dayCount: Int
+    let month: CashFlowMonth
+    let currency: String
+    var category: String? = nil
+    var extended = false
+    @State private var weekly = false
+    @State private var selected: Int?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private func label(_ period: DuoSpendingPeriod) -> String {
+        let name = month.start(in: .current)?.formatted(.dateTime.month(.abbreviated)) ?? ""
+        let range = period.firstDay == period.lastDay ? "\(period.firstDay)" : "\(period.firstDay)–\(period.lastDay)"
+        let amount = currency == "Unknown currency" ? period.amount.formatted()
+            : period.amount.formatted(.currency(code: currency).precision(.fractionLength(0...2)))
+        return "\(name) \(range) · \(amount)"
+    }
+
+    var body: some View {
+        let periods = DuoSpendingPeriod.series(expenses: expenses, dayCount: dayCount, weekly: weekly)
+        if let last = periods.last {
+            let focus = periods.first { $0.id == selected } ?? periods.last { $0.amount > 0 } ?? last
+            VStack(alignment: .leading, spacing: 5) {
+                if let category {
+                    Text("\(category) spending").font(.subheadline.weight(.semibold))
+                }
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+                layout {
+                    PhoneReportPillPicker(options: [false, true], selection: $weekly) { isWeekly in
+                        isWeekly ? Text("Weekly") : Text("Daily")
+                    }
+                    .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 156)
+                    .onChange(of: weekly) { _, _ in selected = nil }
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                    Text(label(focus)).font(.subheadline.weight(.semibold)).monospacedDigit()
+                        .multilineTextAlignment(.trailing)
+                        .accessibilityIdentifier("duo.spending.focus")
+                }
+                plot(periods, focus: focus)
+                if periods.count > 1 {
+                    let name = month.start(in: .current)?.formatted(.dateTime.month(.abbreviated)) ?? ""
+                    HStack {
+                        Text("\(name) 1")
+                        Spacer()
+                        Text(weekly ? "Tap or drag a week" : "Tap or drag a day")
+                        Spacer()
+                        Text("\(name) \(dayCount)")
+                    }
+                    .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    .accessibilityHidden(true)
+                }
+            }
+        }
+    }
+
+    private func plot(_ periods: [DuoSpendingPeriod], focus: DuoSpendingPeriod) -> some View {
+        let step = weekly ? 7 : 1
+        let count = periods.count
+        let tint = Color.miloomGold
+        return Chart {
+            RuleMark(y: .value("Zero", 0))
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                .foregroundStyle(.white.opacity(0.25))
+            ForEach(periods) { period in
+                let index = (period.firstDay - 1) / step
+                AreaMark(x: .value("Period", index), y: .value("Spending", period.amount))
+                    .foregroundStyle(LinearGradient(colors: [tint.opacity(0.32), tint.opacity(0.02)],
+                                                    startPoint: .top, endPoint: .bottom))
+                LineMark(x: .value("Period", index), y: .value("Spending", period.amount))
+                    .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                    .foregroundStyle(tint)
+                if weekly || period.id == focus.id {
+                    PointMark(x: .value("Period", index), y: .value("Spending", period.amount))
+                        .foregroundStyle(tint).symbolSize(period.id == focus.id ? 52 : 18)
+                }
+            }
+            if selected != nil {
+                RuleMark(x: .value("Selected", (focus.firstDay - 1) / step)).foregroundStyle(tint.opacity(0.5))
+            }
+        }
+        .chartXAxis(.hidden).chartYAxis(.hidden)
+        .chartXScale(domain: 0...max(1, count - 1), range: .plotDimension(startPadding: 5, endPadding: 5))
+        .chartYScale(domain: 0...max(0.01, periods.map(\.amount).max() ?? 0),
+                     range: .plotDimension(startPadding: 6, endPadding: 6))
+        .frame(height: extended ? 110 : category == nil ? 62 : 56)
+        .chartOverlay { proxy in
+            DuoDayScrubber(proxy: proxy, bounds: 0...max(0, count - 1)) { index, tapped in
+                let id = periods[index].id
+                selected = tapped && selected == id ? nil : id
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("duo.spending.trend")
+        .accessibilityLabel(weekly ? "Weekly spending" : "Daily spending")
+        .accessibilityValue(label(focus))
+        .accessibilityHint("Adjust to explore spending")
+        .accessibilityAdjustableAction { direction in
+            let index = (focus.firstDay - 1) / step
+            switch direction {
+            case .increment: selected = periods[min(count - 1, index + 1)].id
+            case .decrement: selected = periods[max(0, index - 1)].id
+            @unknown default: break
+            }
+        }
+    }
+}
+
+
+struct DuoBriefingTrend: View {
+    static let mint = Color(hex: "#71CFB2")
+    let days: [DuoCashFlowDay]
+    let month: CashFlowMonth
+    let currency: String
+    var expanded = false
+    @State private var selectedDay: Int?
+
+    private var focused: DuoCashFlowDay? {
+        days.first { $0.day == selectedDay }
+    }
+
+    private func label(_ day: Int) -> String {
+        let name = month.start(in: .current)?.formatted(.dateTime.month(.abbreviated)) ?? ""
+        return "\(name) \(day)"
+    }
+
+    private func value(_ day: DuoCashFlowDay) -> String {
+        let money = currency == "Unknown currency" ? day.net.formatted() : day.net.formatted(.currency(code: currency))
+        return "\(label(day.day)) · \(money)"
+    }
+
+    var body: some View {
+        VStack(spacing: 5) {
+            Chart {
+                RuleMark(y: .value("Zero", 0))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                    .foregroundStyle(.white.opacity(0.25))
+                ForEach(days) { point in
+                    AreaMark(x: .value("Day", point.day), y: .value("Net cash flow", point.net))
+                        .foregroundStyle(LinearGradient(colors: [Self.mint.opacity(0.32), Self.mint.opacity(0.02)],
+                                                        startPoint: .top, endPoint: .bottom))
+                    LineMark(x: .value("Day", point.day), y: .value("Net cash flow", point.net))
+                        .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                        .foregroundStyle(Self.mint)
+                }
+                if let focused {
+                    RuleMark(x: .value("Selected day", focused.day))
+                        .foregroundStyle(.white.opacity(0.5))
+                }
+                if let point = focused ?? days.last {
+                    PointMark(x: .value("Day", point.day), y: .value("Net cash flow", point.net))
+                        .foregroundStyle(Self.mint).symbolSize(55)
+                }
+            }
+            .chartXAxis(.hidden)
+            .chartYAxis(.hidden)
+            .chartXScale(domain: 1...days.count, range: .plotDimension(startPadding: 5, endPadding: 5))
+            .chartYScale(range: .plotDimension(startPadding: 6, endPadding: 6))
+            .frame(minHeight: 86, idealHeight: 86, maxHeight: expanded ? 260 : 86)
+            .chartOverlay { proxy in
+                DuoDayScrubber(proxy: proxy, bounds: 1...days.count) { day, tapped in
+                    selectedDay = tapped && selectedDay == day ? nil : day
+                }
+            }
+            HStack {
+                Text(label(1))
+                Spacer()
+                if let focused {
+                    Text(value(focused)).foregroundStyle(Self.mint).monospacedDigit()
+                } else {
+                    Text("Tap or drag a day")
+                }
+                Spacer()
+                Text(label(days.count))
+            }
+            .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Cumulative net cash flow")
+        .accessibilityIdentifier("duo.briefing.trend")
+        .accessibilityValue((focused ?? days.last).map(value) ?? "")
+        .accessibilityHint("Adjust to explore daily totals")
+        .accessibilityAdjustableAction { direction in
+            let day = selectedDay ?? days.count
+            switch direction {
+            case .increment: selectedDay = min(days.count, day + 1)
+            case .decrement: selectedDay = max(1, day - 1)
+            @unknown default: break
+            }
+        }
     }
 }
 
@@ -1620,7 +2750,9 @@ enum BriefingFormat {
 
 
 enum DuoBriefingDetail {
-    case transactions, categories, accounts
+    case transactions, categories, debt
+    case income(String, String?)
+    case assets(DuoAssetKind?, String?)
 }
 
 struct DuoBriefingFilters {
@@ -1631,14 +2763,22 @@ struct DuoBriefingFilters {
     }
 
     enum Records: String, CaseIterable {
-        case accounts = "Accounts"
+        case accounts = "All assets"
+        case cash = "Cash"
+        case savings = "Savings"
+        case retirement = "Retirement"
+        case debt = "Debt"
         case cards = "Cards"
         case loans = "Loans"
+
+        var asset: DuoAssetKind? { DuoAssetKind(rawValue: rawValue) }
+        var isAsset: Bool { self == .accounts || asset != nil }
     }
 
     var categoryKeys: [String: String] = [:]
     var flows: [String: Flow] = [:]
-    var records: Records?
+    var records: Records = .accounts
+    var assetCurrency: String?
 }
 
 struct DuoBriefingReportPage<Content: View>: View {
@@ -1740,43 +2880,362 @@ struct DuoBriefingRow: View {
     }
 }
 
-struct DuoBriefingAccounts: View {
-    typealias Records = DuoBriefingFilters.Records
-    let snapshot: ExecutiveBriefingSnapshot
-    @Binding var selection: Records?
+private struct DuoDebtBreakdown: View {
+    typealias Category = DuoBriefingBalances.Category
+    typealias Debt = DuoBriefingBalances.Debt
+    @State private var highlightedDebt: [String: Category] = [:]
+    let balances: DuoBriefingBalances
     let onOpen: (ResourceKind, UUID) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-    private var active: Records {
-        if let selection { return selection }
-        if !snapshot.institutions.isEmpty { return .accounts }
-        if !snapshot.cards.isEmpty { return .cards }
-        return snapshot.loans.isEmpty ? .accounts : .loans
+    var body: some View {
+        let currencies = balances.owed().keys.sorted()
+        let unused = balances.revolving.keys.filter { !currencies.contains($0) }.sorted()
+        if currencies.isEmpty {
+            DuoBriefingList {
+                Label("No outstanding balances recorded", systemImage: "checkmark.circle")
+                    .font(.headline).frame(maxWidth: .infinity, minHeight: 108)
+            }
+        }
+        ForEach(unused, id: \.self) { currency in
+            if let credit = balances.revolving[currency], credit.limit > 0 {
+                utilization(credit, currency: currency)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(PhoneBentoSpacing.panelInset)
+                    .background { PhoneReportSectionGlass() }
+            }
+        }
+        ForEach(currencies, id: \.self) { currency in
+            let lines = balances.debts.filter { $0.currency == currency }
+            let groups = Dictionary(grouping: lines, by: \.category)
+            let totals = groups.mapValues { $0.reduce(0) { $0 + $1.balance } }
+            let categories = Category.allCases.filter { totals[$0] != nil }
+                .sorted { totals[$0, default: 0] > totals[$1, default: 0] }
+            let total = lines.reduce(0) { $0 + $1.balance }
+            summary(categories, totals: totals, total: total, currency: currency)
+            ForEach(categories, id: \.self) { category in
+                let debts = groups[category] ?? []
+                HStack {
+                    Label(category.rawValue, systemImage: icon(category))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white, Color.miloomGold)
+                    Spacer()
+                    Text(money(totals[category, default: 0], currency))
+                        .font(.subheadline.bold()).monospacedDigit()
+                }
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                DuoBriefingList {
+                    ForEach(debts) { line in
+                        if line.id != debts.first?.id { Divider() }
+                        debtRow(line)
+                    }
+                }
+            }
+        }
+
     }
 
-    private func count(_ section: Records) -> String {
+    private func money(_ value: Double, _ currency: String) -> String {
+        currency == "USD" ? value.formatted(.currency(code: currency).precision(.fractionLength(0...2)))
+            : BriefingFormat.money(value, currency)
+    }
+
+    private func tint(_ category: Category) -> Color {
+        switch category {
+        case .cards: return .miloomGold
+        case .loans: return .zifrGreen
+        case .creditLines: return PhoneBentoStyle.inactiveReportAmount
+        case .overdrafts: return Color(hex: "#A63830")
+        }
+    }
+
+    private func icon(_ category: Category) -> String {
+        switch category {
+        case .cards: return "creditcard"
+        case .loans: return "banknote"
+        case .creditLines: return "chart.line.uptrend.xyaxis"
+        case .overdrafts: return "building.columns"
+        }
+    }
+
+    private func summary(_ categories: [Category], totals: [Category: Double], total: Double,
+                         currency: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            let header = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+            header {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Total owed").font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    Text(money(total, currency)).font(.title.bold()).monospacedDigit()
+                        .minimumScaleFactor(0.7).lineLimit(2)
+                        .accessibilityIdentifier("duo.debt.total")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if let credit = balances.revolving[currency] {
+                    utilization(credit, currency: currency)
+                }
+            }
+            Chart(categories, id: \.self) { category in
+                BarMark(x: .value("Balance", totals[category, default: 0]),
+                        y: .value("Debt", "Total"), height: .ratio(1))
+                    .foregroundStyle(tint(category))
+            }
+            .chartXAxis(.hidden).chartYAxis(.hidden)
+            .chartXScale(domain: 0...total)
+            .frame(height: 14).clipShape(Capsule())
+            .overlay {
+                GeometryReader { geo in
+                    Rectangle().fill(.clear).contentShape(Rectangle())
+                        .duoChartScrub { point in
+                            var remaining = min(1, max(0, point.x / max(geo.size.width, 1))) * total
+                            for (index, category) in categories.enumerated() {
+                                remaining -= totals[category, default: 0]
+                                if remaining <= 0 || index == categories.count - 1 {
+                                    highlightedDebt[currency] = category
+                                    return index
+                                }
+                            }
+                            return nil
+                        }
+                }
+            }
+            .accessibilityHidden(true)
+            if let category = highlightedDebt[currency], let amount = totals[category] {
+                Text(category.rawValue + " · " + money(amount, currency)).font(.subheadline.bold())
+            }
+            let layout = typeSize.isAccessibilitySize || categories.count > 2
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 20))
+            layout {
+                ForEach(categories, id: \.self) { category in
+                    HStack(spacing: 5) {
+                        Circle().fill(tint(category)).frame(width: 9, height: 9)
+                        Text(category.rawValue)
+                        Text((totals[category, default: 0] / total).formatted(.percent.precision(.fractionLength(0...1))))
+                            .fontWeight(.semibold).monospacedDigit()
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .font(.subheadline)
+        }
+        .padding(PhoneBentoSpacing.panelInset)
+        .background { PhoneReportSectionGlass() }
+    }
+
+    private func utilization(_ credit: DuoBriefingBalances.RevolvingCredit, currency: String) -> some View {
+        let alignment: HorizontalAlignment = typeSize.isAccessibilitySize ? .leading : .trailing
+        return VStack(alignment: alignment, spacing: 4) {
+            Text("Debt-to-credit").font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            if let ratio = credit.debtToCredit {
+                Text(ratio.formatted(.percent.precision(.fractionLength(0...1))))
+                    .font(.title.bold()).monospacedDigit().foregroundStyle(Color.miloomGold)
+                    .accessibilityIdentifier("duo.debt.ratio")
+                Text("\(money(credit.used, currency)) of \(money(credit.limit, currency)) revolving credit")
+                    .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                if credit.missingLimit {
+                    Text("Excludes accounts without limits.").font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                }
+            } else {
+                Text("No limit recorded").font(.subheadline)
+            }
+        }
+        .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("duo.debt.utilization")
+    }
+
+    private func symbol(_ line: Debt) -> String {
+        guard line.category == .loans else { return icon(line.category) }
+        let words = Set(line.name.lowercased().split { !$0.isLetter })
+        if !words.isDisjoint(with: ["home", "mortgage", "house"]) { return "house" }
+        if !words.isDisjoint(with: ["auto", "vehicle", "car"]) { return "car" }
+        if !words.isDisjoint(with: ["student", "education"]) { return "graduationcap" }
+        return icon(line.category)
+    }
+
+    private func debtRow(_ line: Debt) -> some View {
+        let suffix = line.last4.flatMap { $0.isEmpty ? nil : "•••• \($0.suffix(4))" }
+        let due = line.nextPayment.map { "Due " + $0.formatted(date: .abbreviated, time: .omitted) }
+        let status = ExecutiveBriefingSnapshot.isActive(line.status) ? nil : line.status
+        let detail = [line.institution, suffix, due, status].compactMap { $0 }
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+        return Button { onOpen(line.kind, line.resourceID) } label: {
+            HStack(spacing: 12) {
+                if let url = line.website, !url.isEmpty {
+                    FaviconImage(website: url, size: 34, fallbackInitial: String((line.institution ?? line.name).prefix(1)))
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: symbol(line)).font(.headline).foregroundStyle(Color.miloomGold)
+                        .frame(width: 36, height: 36)
+                        .background(PhoneBentoStyle.inactiveReportTile, in: RoundedRectangle(cornerRadius: 9))
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    layout {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(line.name).font(PhoneBentoStyle.rowTitle)
+                            if !detail.isEmpty {
+                                Text(detail).font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(money(line.balance, line.currency)).font(.headline.bold()).monospacedDigit()
+                            .layoutPriority(1)
+                    }
+                    if line.category == .loans, line.principal >= line.balance {
+                        meter(1 - line.balance / line.principal, label: "paid off", tint: .zifrGreen)
+                    } else if line.limit > 0 {
+                        meter(line.balance / line.limit, label: "credit used", tint: .miloomGold)
+                    }
+                }
+                Image(systemName: "chevron.forward").font(.caption2.bold())
+                    .foregroundStyle(PhoneBentoStyle.secondaryInk).accessibilityHidden(true)
+            }
+            .padding(.vertical, 11).frame(minHeight: 62).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("duo.debt.row.\(line.id)")
+    }
+
+    private func meter(_ share: Double, label: String, tint: Color) -> some View {
+        HStack(spacing: 10) {
+            ProgressView(value: min(1, share)).tint(tint).accessibilityHidden(true)
+            Text(share.formatted(.percent.precision(.fractionLength(0...1))) + " " + label)
+                .font(.caption).monospacedDigit().foregroundStyle(PhoneBentoStyle.secondaryInk)
+                .layoutPriority(1)
+        }
+    }
+}
+
+
+struct DuoBriefingAccounts: View {
+    let snapshot: ExecutiveBriefingSnapshot
+    let balances: DuoBriefingBalances
+    @Environment(\.dynamicTypeSize) private var typeSize
+    typealias Records = DuoBriefingFilters.Records
+    @Binding var selection: Records
+    @Binding var assetCurrency: String?
+    let onOpen: (ResourceKind, UUID) -> Void
+
+    private var currencies: [String] { balances.assets.keys.sorted() }
+    private var currency: String? {
+        if let assetCurrency, currencies.contains(assetCurrency) { return assetCurrency }
+        return currencies.count == 1 ? currencies.first : nil
+    }
+
+    private func rows(_ bank: Institution, section: Records) -> [InstitutionAccount] {
+        balances.accounts(at: bank.id, kind: section.asset, currency: currency)
+    }
+
+    private func tile(_ section: Records) -> some View {
+        let values: [String: Double]
+        let caption: String
         switch section {
-        case .accounts: return snapshot.institutions.reduce(0) { $0 + $1.accounts.count }.formatted()
-        case .cards: return snapshot.cards.count.formatted()
-        case .loans: return snapshot.loans.count.formatted()
+        case .accounts, .cash, .savings, .retirement:
+            let totals: [String: Double]
+            if let kind = section.asset {
+                totals = balances.position.compactMapValues { $0[kind] }
+            } else {
+                totals = balances.assets
+            }
+            values = totals.filter { currency == nil || $0.key == currency }
+            let count = snapshot.institutions.reduce(0) { $0 + rows($1, section: section).count }
+            caption = BriefingFormat.count(count, "account")
+        case .cards:
+            values = balances.owed(.cards)
+            caption = "Credit card debt"
+        case .loans:
+            values = balances.owed(.loans).merging(balances.owed(.creditLines), uniquingKeysWith: +)
+            caption = "Borrowed balance"
+        case .debt:
+            values = balances.owed()
+            caption = BriefingFormat.count(balances.debts.count, "balance")
+        }
+        return Button { selection = section } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    if let kind = section.asset {
+                        Circle().fill(kind.color).frame(width: 9, height: 9)
+                    }
+                    Text(section.rawValue).font(.subheadline.weight(.medium))
+                }
+                if values.isEmpty {
+                    Text(section.isAsset ? "—" : "$0").font(.title2.bold())
+                }
+                ForEach(values.keys.sorted(), id: \.self) { code in
+                    let value = values[code, default: 0]
+                    Text(code == "USD" ? value.formatted(.currency(code: code).precision(.fractionLength(0...2)))
+                         : BriefingFormat.money(value, code))
+                        .font(.title2.bold()).monospacedDigit().minimumScaleFactor(0.65)
+                        .lineLimit(code == "USD" ? 1 : 2)
+                        .foregroundStyle(selection == section ? .white : PhoneBentoStyle.inactiveReportAmount)
+                }
+                Text(caption).font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            }
+            .padding(PhoneBentoSpacing.tileInset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .modifier(PhoneReportTileSurface(selected: selection == section, cornerRadius: 11))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selection == section ? .isSelected : [])
+        .accessibilityIdentifier("duo.briefing.filter.\(section.rawValue)")
+    }
+
+    @ViewBuilder private var tiles: some View {
+        let sections = Records.allCases.filter { $0.isAsset == selection.isAsset }
+        if typeSize.isAccessibilitySize {
+            VStack(spacing: 8) { ForEach(sections, id: \.self) { tile($0) } }
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { ForEach(sections, id: \.self) { tile($0) } }
+                    .frame(minWidth: selection.isAsset ? 640 : 500)
+                    .fixedSize(horizontal: false, vertical: true)
+                VStack(spacing: 8) {
+                    if selection.isAsset {
+                        HStack(spacing: 8) { tile(.accounts); tile(.cash) }
+                        HStack(spacing: 8) { tile(.savings); tile(.retirement) }
+                    } else {
+                        tile(.debt)
+                        HStack(spacing: 8) { tile(.cards); tile(.loans) }
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
     var body: some View {
-        DuoBriefingReportPage(title: "ACCOUNTS, CARDS & LOANS",
+        DuoBriefingReportPage(title: selection.isAsset ? "ASSET BREAKDOWN" : "DEBT BREAKDOWN",
                               subtitle: "\(snapshot.scope.rawValue) · Latest saved balances") {
-            DuoBriefingTiles(selected: active, value: count) { selection = $0 }
+            if selection.isAsset && currencies.count > 1 {
+                Picker("Currency", selection: $assetCurrency) {
+                    Text("All currencies").tag(String?.none)
+                    ForEach(currencies, id: \.self) { code in Text(code).tag(Optional(code)) }
+                }
+                .tint(.white)
+            }
+            tiles
                 .padding(PhoneBentoSpacing.panelInset)
                 .background { PhoneReportSectionGlass() }
-            switch active {
-            case .accounts:
-                if snapshot.institutions.isEmpty { empty("No accounts") }
-                ForEach(snapshot.institutions) { bank in
-                    bankSection(bank)
+            switch selection {
+            case .debt:
+                DuoDebtBreakdown(balances: balances, onOpen: onOpen)
+            case .accounts, .cash, .savings, .retirement:
+                let institutions = snapshot.institutions.filter {
+                    !rows($0, section: selection).isEmpty || (selection == .accounts && $0.accounts.isEmpty)
+                }
+                if institutions.isEmpty { empty("No matching accounts") }
+                ForEach(institutions) { bank in
+                    bankSection(bank, accounts: rows(bank, section: selection))
                 }
             case .cards:
-                if snapshot.cards.isEmpty { empty("No cards") }
-                else {
-                    Text("Card balances").phoneSectionHeading()
+                if snapshot.cards.isEmpty && balances.bankRows[.cards] == nil { empty("No cards") }
+                if !snapshot.cards.isEmpty {
+                    Text("Card balances · \(snapshot.cards.count)").phoneSectionHeading()
                     DuoBriefingList {
                         ForEach(snapshot.cards) { card in
                             if card.id != snapshot.cards.first?.id { Divider() }
@@ -1784,16 +3243,16 @@ struct DuoBriefingAccounts: View {
                                 title: (card.name.isEmpty ? "Card" : card.name) + masked(card.last4),
                                 detail: [card.institutionName, card.type, card.status].compactMap { $0 }
                                     .filter { !$0.isEmpty }.joined(separator: " · "),
-                                amount: storedBalance(card.balance)
+                                amount: storedBalance(card.balance, kind: .card, id: card.id)
                             ) { onOpen(.card, card.id) }
                         }
                     }
-                    currencyNote
                 }
+                importedSections(.cards)
             case .loans:
-                if snapshot.loans.isEmpty { empty("No loans") }
-                else {
-                    Text("Remaining balances").phoneSectionHeading()
+                if snapshot.loans.isEmpty && balances.bankRows[.loans] == nil { empty("No loans") }
+                if !snapshot.loans.isEmpty {
+                    Text("Remaining balances · \(snapshot.loans.count)").phoneSectionHeading()
                     DuoBriefingList {
                         ForEach(snapshot.loans) { loan in
                             if loan.id != snapshot.loans.first?.id { Divider() }
@@ -1801,31 +3260,61 @@ struct DuoBriefingAccounts: View {
                                 title: loan.name.isEmpty ? "Loan" : loan.name,
                                 detail: [loan.lender, loan.role, loan.status].compactMap { $0 }
                                     .filter { !$0.isEmpty }.joined(separator: " · "),
-                                amount: storedBalance(loan.remainingBalance)
+                                amount: storedBalance(loan.remainingBalance, kind: .loan, id: loan.id)
                             ) { onOpen(.loan, loan.id) }
                         }
                     }
-                    currencyNote
                 }
+                importedSections(.loans)
             }
+            if !selection.isAsset && balances.assumesUSD { currencyNote }
         }
         .accessibilityIdentifier("duo.briefing.accounts")
     }
 
-    private func bankSection(_ bank: Institution) -> some View {
+    private func importedSections(_ ledger: DuoBriefingBalances.Ledger) -> some View {
+        ForEach(snapshot.institutions) { bank in
+            if let rows = balances.bankRows[ledger]?[bank.id] {
+                bankSection(bank, accounts: rows)
+            }
+        }
+    }
+
+    private func bankSection(_ bank: Institution, accounts: [InstitutionAccount]) -> some View {
         VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
-            Text(bank.name).phoneSectionHeading()
+            HStack(spacing: 8) {
+                if let url = bank.loginUrl, !url.isEmpty {
+                    FaviconImage(website: url, size: 22, fallbackInitial: String(bank.name.prefix(1)))
+                        .accessibilityHidden(true)
+                }
+                Text(bank.name).font(.headline)
+                Spacer()
+                if selection.isAsset, let currency, !accounts.isEmpty {
+                    let subtotal = accounts.filter { ExecutiveBriefingSnapshot.isActive($0.status) }
+                        .reduce(0) { $0 + $1.balance }
+                    if let kind = selection.asset, let total = balances.position[currency]?[kind],
+                       total > 0, subtotal >= 0, subtotal < total {
+                        Text((subtotal / total).formatted(.percent.precision(.fractionLength(0...1))))
+                            .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    }
+                    Text(currency == "Unknown currency" ? subtotal.formatted() : DuoGlassReportStyle.amount(subtotal, currency: currency))
+                        .font(.headline.bold()).monospacedDigit()
+                }
+            }
+            .padding(.horizontal, PhoneBentoSpacing.panelInset)
             DuoBriefingList {
-                if bank.isDisconnected || bank.accounts.isEmpty {
-                    DuoBriefingRow(title: bank.isDisconnected ? "Reconnect required" : "No saved accounts",
+                if bank.isDisconnected || accounts.isEmpty {
+                    DuoBriefingRow(title: bank.isDisconnected ? "Reconnect required" : bank.accounts.isEmpty ? "No saved accounts" : "See cards and loans",
                                     detail: bank.name, amount: "") { onOpen(.institution, bank.id) }
                 }
-                ForEach(bank.accounts) { account in
-                    if bank.isDisconnected || account.id != bank.accounts.first?.id { Divider() }
+                ForEach(accounts) { account in
+                    if bank.isDisconnected || account.id != accounts.first?.id { Divider() }
                     let name = account.name.isEmpty ? account.type : account.name
-                    let basis = account.availableBalance == nil ? "Balance" : "Available balance"
-                    let balance = account.availableBalance ?? account.balance
+                    let balance = account.balance
                     let currency = ExecutiveBriefingSnapshot.currency(account.currency)
+                    let basis = ExecutiveBriefingSnapshot.isActive(account.status)
+                        ? account.availableBalance.map { "Available " + BriefingFormat.money($0, currency) } ?? "Balance"
+                        : account.status
                     DuoBriefingRow(
                         title: name + masked(account.last4),
                         detail: name == account.type ? basis : "\(account.type) · \(basis)",
@@ -1843,12 +3332,16 @@ struct DuoBriefingAccounts: View {
         return " · •••• \(digits.suffix(4))"
     }
 
-    private func storedBalance(_ value: Double) -> String {
-        value.formatted(.number.precision(.fractionLength(2)))
+    private func storedBalance(_ value: Double, kind: ResourceKind, id: UUID) -> String {
+        guard let line = balances.debts.first(where: { $0.kind == kind && $0.resourceID == id }) else {
+            return value.formatted(.number.precision(.fractionLength(2)))
+        }
+        return line.currency == "Unknown currency" ? BriefingFormat.money(value, line.currency)
+            : DuoGlassReportStyle.amount(value, currency: line.currency)
     }
 
     private var currencyNote: some View {
-        Text("These balances are saved without a currency.")
+        Text("Debt balances without a linked currency are shown in USD.")
             .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
             .padding(.horizontal, PhoneBentoSpacing.panelInset)
     }
@@ -1998,15 +3491,18 @@ struct DuoInlineBriefingView: View {
                                 else { activeHUD = .categories }
                             },
                             onShowAccounts: {
-                                if layout.isDuoDevice { onShowDuoDetail(.accounts) }
+                                if layout.isDuoDevice { onShowDuoDetail(.assets(nil, nil)) }
                                 else { activeHUD = .accounts }
                             },
+                            onShowIncome: { onShowDuoDetail(.income($0, $1)) },
+                            onShowDebt: { onShowDuoDetail(.debt) },
+                            onShowAsset: { kind, currency in onShowDuoDetail(.assets(kind, currency)) },
                             onShowReview: { activeHUD = .review },
                             onShowReminders: { showingReminders = true },
                             onExploreConnections: onExploreConnections,
                             onOpenResource: onOpenHealthResource,
                             onOpenUrgent: openUrgent,
-                            preparedFinancials: report.financials, expansion: expansion
+                            preparedReport: report, expansion: expansion
                         )
                         .environment(\.dashboardBriefingAppearance, layout.isDuoDevice ? .duo : .receipt)
                         .modifier(DuoReceiptReveal(store: store))

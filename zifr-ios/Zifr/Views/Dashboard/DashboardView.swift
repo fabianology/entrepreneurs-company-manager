@@ -446,12 +446,15 @@ struct DashboardView: View {
                        report.key.month == duoBriefing.month, report.key.scope == duoBriefing.scope,
                        accessController.permits(.ownerBriefing, appState: appState, userId: currentUserId) {
                         switch briefingDetail {
+                        case let .income(currency, source):
+                            DuoIncomeDetails(report: report, currency: currency, initialSource: source)
                         case .categories:
                             DuoBriefingSpendingCategories(report: report, categoryKeys: $briefingFilters.categoryKeys)
                         case .transactions:
                             DuoBriefingTransactions(report: report, filters: $briefingFilters.flows)
-                        case .accounts:
-                            DuoBriefingAccounts(snapshot: report.snapshot, selection: $briefingFilters.records,
+                        case .assets, .debt:
+                            DuoBriefingAccounts(snapshot: report.snapshot, balances: report.balances,
+                                                selection: $briefingFilters.records, assetCurrency: $briefingFilters.assetCurrency,
                                                 onOpen: openHealthResource)
                         }
                     } else {
@@ -1713,6 +1716,13 @@ struct DashboardView: View {
                 vm: vm, store: duoBriefing, isActive: isActive,
                 onShowDuoDetail: { detail in
                     briefingFilters = DuoBriefingFilters()
+                    switch detail {
+                    case .debt: briefingFilters.records = .debt
+                    case let .assets(kind, currency):
+                        briefingFilters.records = kind.flatMap { DuoBriefingFilters.Records(rawValue: $0.rawValue) } ?? .accounts
+                        briefingFilters.assetCurrency = currency
+                    default: break
+                    }
                     briefingDetail = detail
                 },
                 onOpenResource: openBriefingResource,

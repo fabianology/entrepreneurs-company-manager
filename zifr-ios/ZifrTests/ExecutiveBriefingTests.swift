@@ -3,6 +3,121 @@ import SwiftUI
 @testable import Zifr
 
 final class ExecutiveBriefingTests: XCTestCase {
+    func testDuoPositionMatchesScopedBankAccountsAndExcludesDebt() {
+        let owner = UUID(), company = UUID()
+        let first = Institution(userId: owner, companyId: company, accounts: [
+            InstitutionAccount(type: "Checking", balance: 300, availableBalance: 250),
+            InstitutionAccount(type: "Savings", balance: 440),
+            InstitutionAccount(type: "CD", balance: 60),
+            InstitutionAccount(type: "Roth IRA", balance: 1200),
+            InstitutionAccount(type: "Savings", balance: 70, currency: "EUR"),
+            InstitutionAccount(type: "Savings", balance: 50, status: "Closed"),
+            InstitutionAccount(type: "Credit Card", balance: 30)
+        ])
+        let second = Institution(userId: owner, companyId: company, accounts: [
+            InstitutionAccount(type: "Money Market", balance: 70),
+            InstitutionAccount(type: "401(k)", balance: 200)
+        ])
+        let balances = DuoBriefingBalances(institutions: [first, second], cards: [], loans: [])
+        XCTAssertEqual(balances.position["USD"], [.cash: 300, .savings: 570, .retirement: 1400])
+        XCTAssertEqual(balances.position["EUR"], [.savings: 70])
+        for kind in DuoAssetKind.allCases {
+            let accounts = [first, second].flatMap { balances.accounts(at: $0.id, kind: kind, currency: "USD") }
+            XCTAssertEqual(accounts.reduce(0) { $0 + $1.balance }, balances.position["USD"]?[kind])
+        }
+        XCTAssertEqual(balances.accounts(at: first.id, kind: .savings, currency: "USD").count, 2)
+        XCTAssertEqual(balances.accounts(at: first.id, kind: nil, currency: nil).count, 6)
+    }
+
+    func testDuoDebtToCreditUsesKnownActiveRevolvingLimitsOnly() throws {
+        let owner = UUID(), company = UUID()
+        let card = FinancialCard(userId: owner, companyId: company, balance: 485)
+        let cards = [
+            card, FinancialCard(userId: owner, companyId: company, limit: 1000),
+            FinancialCard(userId: owner, companyId: company, status: "Frozen", limit: 3000, balance: 900),
+            FinancialCard(userId: owner, companyId: company, balance: 90)
+        ]
+        let bank = Institution(userId: owner, companyId: company, accounts: [
+            InstitutionAccount(type: "Credit Card", balance: 485, limit: 8000, linkedCardId: card.id.uuidString),
+            InstitutionAccount(type: "Line of Credit", balance: 515, limit: 1000),
+            InstitutionAccount(type: "Credit Card", balance: 800, currency: "EUR", limit: 500),
+            InstitutionAccount(type: "Credit Card", balance: 50, currency: "CAD"),
+            InstitutionAccount(type: "Credit Card", balance: -50, currency: "GBP", limit: 450)
+        ])
+        let loan = Loan(userId: owner, companyId: company, remainingBalance: 15000)
+        let report = DuoBriefingBalances(institutions: [bank], cards: cards, loans: [loan])
+        let usd = try XCTUnwrap(report.revolving["USD"])
+        XCTAssertEqual(usd.limit, 10000)
+        XCTAssertEqual(usd.used, 1000)
+        XCTAssertEqual(usd.debtToCredit, 0.1)
+        XCTAssertTrue(usd.missingLimit)
+        XCTAssertEqual(report.revolving["EUR"]?.debtToCredit, 1.6)
+        XCTAssertNil(report.revolving["CAD"]?.debtToCredit)
+        XCTAssertEqual(report.revolving["GBP"]?.debtToCredit, 0)
+    }
+
+    func testDuoDebtUsesOutstandingBorrowingAndExcludesReceivables() {
+        let owner = UUID(), company = UUID()
+        func loan(_ role: String, _ amount: Double, status: String = "Active") -> Loan {
+            Loan(userId: owner, companyId: company, role: role, remainingBalance: amount, status: status)
+        }
+        let loans = [loan("Borrower", 300), loan("Bank Loan", 80, status: "Default"),
+                     loan("Lender", 500), loan("I'm Lending", 240), loan("Borrower", 60, status: "Paid Off"),
+                     loan("Borrower", 0)]
+        let cards = [
+            FinancialCard(userId: owner, companyId: company, status: "Frozen", limit: 1000, balance: 55),
+            FinancialCard(userId: owner, companyId: company, type: "Debit", balance: 300),
+            FinancialCard(userId: owner, companyId: company, balance: -10)
+        ]
+        let report = DuoBriefingBalances(institutions: [], cards: cards, loans: loans)
+        XCTAssertEqual(report.owed(), ["USD": 435])
+        XCTAssertEqual(report.owed(.loans), ["USD": 380])
+        XCTAssertEqual(report.debts.map(\.balance), [300, 80, 55])
+        XCTAssertTrue(report.creditAvailable.isEmpty)
+        XCTAssertTrue(report.assumesUSD)
+    }
+
+    func testDuoDebtResolvesCardAndLoanAliasesAndSeparatesCurrencies() {
+        let owner = UUID(), company = UUID()
+        let card = FinancialCard(userId: owner, companyId: company, limit: 1400, balance: 380)
+        let loan = Loan(userId: owner, companyId: company, remainingBalance: 600, plaidAccountId: "loan-1")
+        let bank = Institution(userId: owner, companyId: company, name: "Sample", accounts: [
+            InstitutionAccount(name: "Cash", balance: 100, availableBalance: 50),
+            InstitutionAccount(name: "Reserve", type: "Savings", balance: 320, currency: "EUR"),
+            InstitutionAccount(type: "Credit Card", balance: 380, currency: "EUR", linkedCardId: card.id.uuidString),
+            InstitutionAccount(plaidAccountId: "loan-1", plaidAccountType: "loan", type: "Auto",
+                               balance: 600, currency: "CAD"),
+            InstitutionAccount(type: "Credit Card", balance: 60)
+        ])
+        let report = DuoBriefingBalances(institutions: [bank], cards: [card], loans: [loan])
+        XCTAssertEqual(report.assets, ["EUR": 320, "USD": 100])
+        XCTAssertEqual(report.owed(), ["EUR": 380, "USD": 60, "CAD": 600])
+        XCTAssertEqual(report.creditAvailable, ["EUR": 1020])
+        XCTAssertEqual(report.debts.count, 3)
+        XCTAssertEqual(report.bankRows[.accounts]?[bank.id]?.count, 2)
+        XCTAssertEqual(report.bankRows[.cards]?[bank.id]?.count, 1)
+        XCTAssertNil(report.bankRows[.loans]?[bank.id])
+        XCTAssertFalse(report.assumesUSD)
+        XCTAssertEqual(report.debts.first?.resourceID, loan.id)
+        XCTAssertEqual(report.debts.last?.resourceID, bank.id)
+    }
+
+    func testDuoDebtIncludesBankOnlyBalancesAndDoesNotTreatCreditAsCash() {
+        let bank = Institution(userId: UUID(), companyId: UUID(), accounts: [
+            InstitutionAccount(type: "Line of Credit", balance: 1200),
+            InstitutionAccount(type: "Checking", balance: -80),
+            InstitutionAccount(type: "Credit Card", balance: -50),
+            InstitutionAccount(type: "Debit Card", balance: 500),
+            InstitutionAccount(type: "Mortgage", balance: 3000)
+        ])
+        let report = DuoBriefingBalances(institutions: [bank], cards: [], loans: [])
+        XCTAssertEqual(report.assets, ["USD": -80])
+        XCTAssertEqual(report.owed(.creditLines), ["USD": 1200])
+        XCTAssertEqual(report.owed(.overdrafts), ["USD": 80])
+        XCTAssertEqual(report.owed(), ["USD": 4280])
+        XCTAssertTrue(DuoBriefingBalances(institutions: [], cards: [], loans: []).debts.isEmpty)
+    }
+
     func testPhoneInvestmentTilesIncludeLegacyAndPlaidAccountsByCurrency() throws {
         let owner = UUID(), company = UUID()
         let bank = Institution(userId: owner, companyId: company, name: "SoFi", accounts: [
@@ -593,6 +708,60 @@ final class ExecutiveBriefingTests: XCTestCase {
         XCTAssertEqual(snapshot.financials.first { $0.currency == "EUR" }?.insight.current.net, -70)
     }
 
+    func testDuoDailyCashFlowCarriesBalancesAndMatchesPostedTotals() throws {
+        let state = AppState()
+        let company = Company(userId: owner, name: "Business", structure: "LLC")
+        state.companies = [company]
+        var income = transaction(company: company.id, amount: -120)
+        income.date = "2027-08-01"
+        let expense = transaction(company: company.id, amount: 200)
+        let refund = transaction(company: company.id, amount: -30)
+        let transfer = transaction(company: company.id, amount: 900)
+        var pending = transaction(company: company.id, amount: -600)
+        pending.pending = true
+        var other = transaction(company: company.id, amount: 150)
+        other.currency = "EUR"
+        state.transactions = [income, expense, refund, transfer, pending, other]
+        state.transactionOverrides = [
+            TransactionOverride(userId: owner, transactionId: refund.id, flowOverride: .refund),
+            TransactionOverride(userId: owner, transactionId: transfer.id, flowOverride: .transfer)
+        ]
+        let snapshot = ExecutiveBriefingSnapshot(appState: state, scope: .business, now: now)
+        let usd = try XCTUnwrap(snapshot.financials.first { $0.currency == "USD" })
+        let days = DuoCashFlowDay.series(for: usd.insight, month: CashFlowMonth(containing: now), now: now)
+        XCTAssertEqual(days.count, 30)
+        XCTAssertEqual(days.first?.net, 120)
+        XCTAssertEqual(days.first { $0.day == 19 }?.net, 120)
+        XCTAssertEqual(days.first { $0.day == 20 }?.net, -50)
+        XCTAssertEqual(days.last?.net, usd.insight.current.net)
+        let daily = DuoSpendingPeriod.series(expenses: usd.insight.expenseRecords, dayCount: days.count, weekly: false)
+        XCTAssertEqual(daily.count, 30)
+        XCTAssertEqual(daily[19].amount, 200)
+        XCTAssertEqual(daily[20].amount, 0)
+        let weekly = DuoSpendingPeriod.series(expenses: usd.insight.expenseRecords, dayCount: days.count, weekly: true)
+        XCTAssertEqual(weekly.map(\.amount), [0, 0, 200, 0, 0])
+        XCTAssertEqual(weekly.last?.lastDay, 30)
+        XCTAssertEqual(weekly.reduce(0) { $0 + $1.amount }, usd.insight.current.moneyOut)
+    }
+
+    func testDuoTrendCoversPastLeapMonthAndSkipsEmptyMonths() throws {
+        let state = AppState()
+        let company = Company(userId: owner, name: "Business", structure: "LLC")
+        state.companies = [company]
+        var expense = transaction(company: company.id, amount: 50)
+        expense.date = "2024-02-29"
+        state.transactions = [expense]
+        let snapshot = ExecutiveBriefingSnapshot(appState: state, scope: .business, now: now)
+        let month = CashFlowMonth(year: 2024, month: 2)
+        let past = try XCTUnwrap(ExecutiveBriefingSnapshot.financials(records: snapshot.records, now: now, month: month).first)
+        let days = DuoCashFlowDay.series(for: past.insight, month: month, now: now)
+        XCTAssertEqual(days.count, 29)
+        XCTAssertEqual(days.first?.net, 0)
+        XCTAssertEqual(days.last?.net, -50)
+        let current = try XCTUnwrap(snapshot.financials.first)
+        XCTAssertTrue(DuoCashFlowDay.series(for: current.insight, month: CashFlowMonth(containing: now), now: now).isEmpty)
+    }
+
     func testExecutiveSummaryUsesCalendarMonthAndSamePointLastMonth() throws {
         let state = AppState()
         let company = Company(userId: owner, name: "Business", structure: "LLC")
@@ -1070,5 +1239,139 @@ final class ExecutiveBriefingTests: XCTestCase {
             sourceType: .institution, sourceId: bank.id, kind: kind, severity: severity,
             title: "Notice", summary: "Action needed", actionType: "open_source", state: .open,
             fingerprint: UUID().uuidString, createdAt: now, updatedAt: now)
+    }
+}
+
+private extension ExecutiveBriefingTests {
+    func incomeRecord(_ date: String, _ amount: Double = 2100, name: String = "Studio Payroll",
+                      account: String = "checking", pending: Bool = false,
+                      flow: TransactionFlowOverride? = nil) -> ResolvedTransaction {
+        var tx = transaction(company: owner, amount: -amount)
+        tx.date = date
+        tx.name = name
+        tx.accountId = account
+        tx.pending = pending
+        return ResolvedTransaction(transaction: tx, companyId: owner, companyName: "Studio",
+                                   accountName: account, institutionName: "Bank",
+                                   override: flow.map { TransactionOverride(userId: owner, transactionId: tx.id, flowOverride: $0) })
+    }
+
+    func forecast(_ records: [ResolvedTransaction], asOf: String = "2027-08-14",
+                  month: Int = 8, rules: [String: DuoIncomeRule] = [:]) throws -> DuoIncomeProjection {
+        let date = try XCTUnwrap(CashFlowInsightEngine.parseDate(asOf, calendar: Calendar(identifier: .gregorian)))
+        let period = CashFlowMonth(year: 2027, month: month)
+        let sources = DuoIncomeSource.group(records, month: period, now: date, owner: owner)
+        return DuoIncomeProjection(sources: sources, rules: rules, month: period, now: date)
+    }
+}
+
+extension ExecutiveBriefingTests {
+    func testDuoIncomeExcludesRefundsTransfersDuplicatesAndPending() throws {
+        let pay = incomeRecord("2027-08-13")
+        let report = try forecast([incomeRecord("2027-07-16"), incomeRecord("2027-07-30"), pay, pay,
+                                   incomeRecord("2027-08-10", 50, flow: .refund),
+                                   incomeRecord("2027-08-10", 60, flow: .transfer),
+                                   incomeRecord("2027-08-10", 70, pending: true),
+                                   incomeRecord("2027-08-09", 80, flow: .ignored),
+                                   incomeRecord("2027-08-07", 300, name: "Client payment")])
+        XCTAssertEqual(report.received, 2400)
+        XCTAssertEqual(report.projected, 4500)
+        XCTAssertEqual(report.nextPaycheck?.source.detected, .biweekly)
+        XCTAssertEqual(report.expected.count, 1)
+        XCTAssertEqual(report.sources.map(\.total), [2100, 300])
+    }
+
+    func testDuoIncomeReplacesEstimateAndSeparatesNextMonth() throws {
+        let records = ["2027-07-16","2027-07-30","2027-08-13","2027-08-27"].map { incomeRecord($0) }
+        let report = try forecast(records, asOf: "2027-08-27")
+        XCTAssertEqual(report.projected, 4200)
+        XCTAssertTrue(report.expected.isEmpty)
+        XCTAssertEqual(report.nextPaycheck.map { Calendar.current.component(.month, from: $0.date) }, 9)
+        let past = try forecast(records, month: 7)
+        XCTAssertEqual(past.received, 4200)
+        XCTAssertNil(past.nextPaycheck)
+        XCTAssertTrue(past.expected.isEmpty)
+        let missed = try forecast(Array(records.dropLast()), asOf: "2027-08-30")
+        XCTAssertNil(missed.nextPaycheck)
+    }
+
+    func testDuoIncomeWeeklyMedianAndManualSettings() throws {
+        let records = [incomeRecord("2027-07-23"), incomeRecord("2027-07-30", 7000),
+                       incomeRecord("2027-08-06"), incomeRecord("2027-08-13")]
+        let result = try forecast(records)
+        XCTAssertEqual(result.expected.map(\.amount), [2100, 2100])
+        let id = try XCTUnwrap(result.sources.first?.id)
+        let rules = [id: DuoIncomeRule(kind: .business, frequency: .biweekly)]
+        let edited = try forecast(records, rules: DuoIncomeRule.read(JSONEncoder().encode(rules)))
+        XCTAssertNil(edited.nextPaycheck)
+        XCTAssertEqual(edited.remaining, 2100)
+        let once = try forecast(records, rules: [id: DuoIncomeRule(kind: .once)])
+        XCTAssertEqual(once.projected, once.received)
+    }
+
+    func testDuoIncomeRequiresStableHistoryPerAccount() throws {
+        let split = try forecast([incomeRecord("2027-07-16", account: "other"),
+                                  incomeRecord("2027-07-30"), incomeRecord("2027-08-13")])
+        XCTAssertNil(split.nextPaycheck)
+        let varying = try forecast([incomeRecord("2027-07-16", 100), incomeRecord("2027-07-30", 700),
+                                    incomeRecord("2027-08-13", 5000)])
+        XCTAssertEqual(varying.remaining, 0)
+        XCTAssertNil(varying.nextPaycheck)
+    }
+
+    func testDuoIncomeCalendarSchedulesBeforeFirstPayment() throws {
+        let twice = try forecast(["2027-06-15","2027-06-30","2027-07-15","2027-07-31"].map { incomeRecord($0) })
+        XCTAssertEqual(twice.nextPaycheck?.source.detected, .twice)
+        XCTAssertEqual(twice.expected.map { Calendar.current.component(.day, from: $0.date) }, [15,31])
+        let monthly = try forecast(["2027-05-31","2027-06-30","2027-07-31"].map { incomeRecord($0) })
+        XCTAssertEqual(monthly.nextPaycheck?.source.detected, .monthly)
+        XCTAssertEqual(monthly.projected, 2100)
+    }
+}
+
+extension ExecutiveBriefingTests {
+    func testDuoIncomeSameDayDepositsHaveSeparateIdentities() throws {
+        let result = try forecast([incomeRecord("2027-08-13", 120), incomeRecord("2027-08-13", 260)])
+        XCTAssertEqual(Set(result.posted.map(\.id)).count, 2)
+        XCTAssertEqual(result.projected, 380)
+        XCTAssertTrue(result.expected.isEmpty)
+    }
+
+    func testDuoIncomeUnknownPayerNeedsManualSchedule() throws {
+        let records = ["2027-07-16", "2027-07-30", "2027-08-13"].map { incomeRecord($0, name: "Direct deposit") }
+        let result = try forecast(records)
+        XCTAssertEqual(result.received, 2100)
+        XCTAssertTrue(result.expected.isEmpty)
+        let id = try XCTUnwrap(result.sources.first?.id)
+        let edited = try forecast(records, rules: [id: DuoIncomeRule(kind: .paycheck, frequency: .biweekly)])
+        XCTAssertEqual(edited.projected, 4200)
+        XCTAssertEqual(edited.nextPaycheck?.amount, 2100)
+    }
+}
+
+extension ExecutiveBriefingTests {
+    func testDuoScrubUsesDistanceForLightTicksAndAccentsOnlyNewPoints() {
+        var cadence = DuoScrubCadence()
+        func move(_ x: CGFloat, point: Int?, at time: Double) -> DuoScrubCadence.Pulse? {
+            cadence.advance(to: CGPoint(x: x, y: 0), point: point, time: time)
+        }
+        XCTAssertEqual(move(0, point: 0, at: 0), .point)
+        XCTAssertNil(move(0, point: 0, at: 0.1))
+        XCTAssertNil(move(4, point: 0, at: 0.2))
+        XCTAssertEqual(move(5, point: 0, at: 0.3), .tick)
+        XCTAssertEqual(move(10, point: 0, at: 0.4), .tick)
+        XCTAssertEqual(move(11, point: 1, at: 0.45), .point)
+        XCTAssertNil(move(11, point: 1, at: 0.5))
+        XCTAssertEqual(move(6, point: 0, at: 0.55), .point)
+    }
+
+    func testDuoScrubLimitsRapidImpactsAndRearmsDepositAfterLeaving() {
+        var cadence = DuoScrubCadence()
+        XCTAssertNil(cadence.advance(to: .zero, point: nil, time: 0))
+        XCTAssertEqual(cadence.advance(to: CGPoint(x: 6, y: 0), point: nil, time: 0.1), .tick)
+        XCTAssertNil(cadence.advance(to: CGPoint(x: 12, y: 0), point: nil, time: 0.11))
+        XCTAssertEqual(cadence.advance(to: CGPoint(x: 17, y: 0), point: 4, time: 0.15), .point)
+        XCTAssertNil(cadence.advance(to: CGPoint(x: 18, y: 0), point: nil, time: 0.16))
+        XCTAssertEqual(cadence.advance(to: CGPoint(x: 17, y: 0), point: 4, time: 0.26), .point)
     }
 }

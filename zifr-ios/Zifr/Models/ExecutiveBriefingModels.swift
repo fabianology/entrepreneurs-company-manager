@@ -886,12 +886,270 @@ struct DuoBriefingKey: Hashable, Sendable {
     }
 }
 
+/// Closing net cash flow for each calendar day, including days with no movement.
+/// The report actor supplies the same posted, scoped records as the transaction list.
+struct DuoCashFlowDay: Identifiable, Sendable {
+    let day: Int
+    let net: Double
+    var id: Int { day }
+
+    static func series(for insight: CashFlowInsightSnapshot, month: CashFlowMonth, now: Date) -> [Self] {
+        let calendar = Calendar(identifier: .gregorian)
+        guard insight.current.transactionCount > 0,
+              let start = month.start(in: calendar),
+              let days = calendar.range(of: .day, in: .month, for: start) else { return [] }
+        let end = month.isCurrent(at: now, calendar: calendar) ? calendar.component(.day, from: now) : days.count
+        let byDay = Dictionary(grouping: insight.records) { record in
+            Int(record.transaction.date.split(separator: "-").last ?? "") ?? 0
+        }
+        var total = 0.0
+        return (1...end).map { day in
+            if let records = byDay[day] {
+                total += CashFlowInsightEngine.periodSummary(for: records).net
+            }
+            return Self(day: day, net: total)
+        }
+    }
+}
+
+/// Spending is a period total, unlike the running net cash flow above.
+/// Seven-day intervals start on the first of the report month and end at the reporting cutoff.
+struct DuoSpendingPeriod: Identifiable, Sendable {
+    let firstDay: Int
+    let lastDay: Int
+    let amount: Double
+    var id: Int { firstDay }
+
+    static func series(expenses: [ResolvedTransaction], dayCount: Int, weekly: Bool) -> [Self] {
+        guard dayCount > 0 else { return [] }
+        var daily = Array(repeating: 0.0, count: dayCount)
+        for record in expenses {
+            guard let day = Int(record.transaction.date.prefix(10).suffix(2)),
+                  (1...dayCount).contains(day) else { continue }
+            daily[day - 1] += abs(record.transaction.amount ?? 0)
+        }
+        let step = weekly ? 7 : 1
+        return stride(from: 0, to: dayCount, by: step).map { start in
+            let end = min(start + step, dayCount)
+            return Self(firstDay: start + 1, lastDay: end, amount: daily[start..<end].reduce(0, +))
+        }
+    }
+}
+
+enum DuoAssetKind: String, CaseIterable, Sendable {
+    case cash = "Cash"
+    case savings = "Savings"
+    case retirement = "Retirement"
+
+    static func classify(_ account: InstitutionAccount) -> Self? {
+        guard ExecutiveBriefingSnapshot.isActive(account.status) else { return nil }
+        let type = account.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ["checking", "cash management", "depository"].contains(type) { return .cash }
+        if ["savings", "cd", "money market"].contains(type) { return .savings }
+        if type.contains("401") || type.contains("ira") || type.contains("retirement") || type.contains("pension") {
+            return .retirement
+        }
+        return nil
+    }
+}
+
+/// One read-only projection for the Duo position, record tiles and debt report.
+struct DuoBriefingBalances: Sendable {
+    enum Category: String, CaseIterable {
+        case cards = "Credit cards"
+        case loans = "Loans"
+        case creditLines = "Lines of credit"
+        case overdrafts = "Overdrafts"
+    }
+
+    struct Debt: Identifiable, Sendable {
+        let id: String
+        let category: Category
+        let kind: ResourceKind
+        let resourceID: UUID
+        let name: String
+        let institution: String?
+        let website: String?
+        let last4: String?
+        let currency: String
+        let balance: Double
+        var limit: Double = 0
+        var principal: Double = 0
+        var nextPayment: Date?
+        var status = ""
+    }
+
+    enum Ledger { case accounts, cards, loans }
+    private(set) var bankRows: [Ledger: [UUID: [InstitutionAccount]]] = [:]
+    private(set) var debts: [Debt] = []
+    private(set) var assets: [String: Double] = [:]
+    private(set) var position: [String: [DuoAssetKind: Double]] = [:]
+
+    func accounts(at bank: UUID, kind: DuoAssetKind?, currency: String?) -> [InstitutionAccount] {
+        (bankRows[.accounts]?[bank] ?? []).filter { account in
+            (kind == nil || DuoAssetKind.classify(account) == kind)
+                && (currency == nil || ExecutiveBriefingSnapshot.currency(account.currency) == currency)
+        }
+    }
+    private(set) var creditAvailable: [String: Double] = [:]
+
+    struct RevolvingCredit: Sendable {
+        private(set) var used: Double = 0
+        private(set) var limit: Double = 0
+        private(set) var missingLimit = false
+        var debtToCredit: Double? { limit > 0 ? used / limit : nil }
+
+        mutating func include(balance: Double, limit: Double) {
+            guard limit > 0 else {
+                missingLimit = true
+                return
+            }
+            used += max(0, balance)
+            self.limit += limit
+        }
+    }
+
+    private(set) var revolving: [String: RevolvingCredit] = [:]
+    private(set) var assumesUSD = false
+
+    func owed(_ category: Category? = nil) -> [String: Double] {
+        debts.reduce(into: [:]) { sums, line in
+            if category == nil || line.category == category {
+                sums[line.currency, default: 0] += line.balance
+            }
+        }
+    }
+
+    init(institutions: [Institution], cards: [FinancialCard], loans: [Loan],
+         connections: [ResourceConnection] = [], overrides: [String: UUID] = [:]) {
+        let links = InstitutionRelationships(institutions: institutions, cards: cards, loans: loans,
+                                             connections: connections, companyOverrides: overrides)
+        let banks = Dictionary(grouping: institutions, by: \.id)
+        func bank(_ kind: ResourceKind, _ id: UUID) -> Institution? {
+            let ids = links.banks(for: kind, id: id)
+            guard ids.count == 1, let key = ids.first else { return nil }
+            return banks[key]?.first
+        }
+        func key(_ text: String?) -> String {
+            (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        func plaid(_ id: String?) -> String? {
+            guard let id, !id.isEmpty else { return nil }
+            return id
+        }
+
+        let accounts = institutions.flatMap(\.accounts)
+        let byPlaid = Dictionary(grouping: accounts.filter { plaid($0.plaidAccountId) != nil },
+                                 by: { $0.plaidAccountId ?? "" })
+        let byCard = Dictionary(grouping: accounts, by: { $0.linkedCardId.flatMap(UUID.init(uuidString:)) })
+        let ids = Set(cards.map(\.id))
+        var seen = Set<String>()
+        // A standalone card or loan has no currency field. Keep the briefing's USD
+        // convention only when no linked bank record supplies a currency.
+        func code(_ account: InstitutionAccount?) -> String {
+            ExecutiveBriefingSnapshot.currency(account?.currency ?? "USD")
+        }
+        for card in cards where key(card.type).contains("credit") {
+            let linked = byCard[card.id]?.first
+            let source = plaid(card.plaidAccountId) ?? plaid(linked?.plaidAccountId)
+            if let source, !seen.insert(source).inserted { continue }
+            let account = linked ?? source.flatMap { byPlaid[$0]?.first }
+            let currency = code(account)
+            let limit = card.limit > 0 ? card.limit : (account?.limit ?? 0)
+            if ExecutiveBriefingSnapshot.isActive(card.status) {
+                if limit > 0 {
+                    creditAvailable[currency, default: 0] += max(0, limit - card.balance)
+                }
+                revolving[currency, default: RevolvingCredit()].include(balance: card.balance, limit: limit)
+                if account == nil && limit > 0 { assumesUSD = true }
+            }
+            guard card.balance > 0 else { continue }
+            if account == nil { assumesUSD = true }
+            let issuer = bank(.card, card.id)
+            debts.append(Debt(id: "card-\(card.id)", category: .cards, kind: .card, resourceID: card.id,
+                              name: card.name.isEmpty ? "Credit card" : card.name,
+                              institution: issuer?.name ?? card.institutionName, website: issuer?.loginUrl,
+                              last4: card.last4, currency: currency, balance: card.balance,
+                              limit: limit, status: card.status))
+        }
+        for loan in loans {
+            let source = plaid(loan.plaidAccountId)
+            if let source, !seen.insert(source).inserted { continue }
+            // Current records use Borrower. Bank Loan is its legacy equivalent.
+            guard ["borrower", "bank loan"].contains(key(loan.role)), loan.remainingBalance > 0,
+                  key(loan.status) != "paid off", loan.paidOffDate == nil else { continue }
+            let account = source.flatMap { byPlaid[$0]?.first }
+            if account == nil { assumesUSD = true }
+            let lender = bank(.loan, loan.id)
+            debts.append(Debt(id: "loan-\(loan.id)", category: .loans, kind: .loan, resourceID: loan.id,
+                              name: loan.name.isEmpty ? "Loan" : loan.name,
+                              institution: lender?.name ?? loan.lender, website: lender?.loginUrl,
+                              last4: account?.last4, currency: code(account), balance: loan.remainingBalance,
+                              principal: loan.principalAmount, nextPayment: loan.nextPaymentAt, status: loan.status))
+        }
+        // Include debts imported only as bank accounts. Never add linked balances twice.
+        for bank in institutions {
+            for account in bank.accounts {
+                let type = key(account.type)
+                let family = key(account.plaidAccountType)
+                let currency = code(account)
+                let category: Category
+                if let source = plaid(account.plaidAccountId), !seen.insert(source).inserted { continue }
+                let linked = account.linkedCardId.flatMap(UUID.init(uuidString:)).map(ids.contains) ?? false
+                if type.contains("line of credit") || type == "credit line" {
+                    category = .creditLines
+                } else if type.contains("credit card") || family == "credit" || type == "credit" {
+                    if linked { continue }
+                    category = .cards
+                } else if family == "loan" || type.contains("loan") || ["mortgage", "student", "auto"].contains(type) {
+                    category = .loans
+                } else {
+                    if type.contains("debit") {
+                        if !linked { bankRows[.cards, default: [:]][bank.id, default: []].append(account) }
+                        continue
+                    }
+                    bankRows[.accounts, default: [:]][bank.id, default: []].append(account)
+                    guard ExecutiveBriefingSnapshot.isActive(account.status) else { continue }
+                    assets[currency, default: 0] += account.balance
+                    if let kind = DuoAssetKind.classify(account) {
+                        position[currency, default: [:]][kind, default: 0] += account.balance
+                    }
+                    guard account.balance < 0, family == "depository" || ["checking", "savings", "cash management", "depository"].contains(type) else { continue }
+                    category = .overdrafts
+                }
+                if category != .overdrafts {
+                    let ledger: Ledger = category == .cards ? .cards : .loans
+                    bankRows[ledger, default: [:]][bank.id, default: []].append(account)
+                }
+                if (category == .cards || category == .creditLines), ExecutiveBriefingSnapshot.isActive(account.status) {
+                    revolving[currency, default: RevolvingCredit()].include(balance: account.balance, limit: account.limit)
+                    if category == .cards, account.limit > 0 {
+                        creditAvailable[currency, default: 0] += max(0, account.limit - account.balance)
+                    }
+                }
+                let balance = category == .overdrafts ? -account.balance : account.balance
+                guard balance > 0, key(account.status) != "paid off" else { continue }
+                debts.append(Debt(id: "bank-\(bank.id)-\(account.id)", category: category,
+                                  kind: .institution, resourceID: bank.id,
+                                  name: account.name.isEmpty ? account.type : account.name,
+                                  institution: bank.name, website: bank.loginUrl, last4: account.last4,
+                                  currency: currency, balance: balance, limit: account.limit, status: account.status))
+            }
+        }
+        debts.sort { $0.balance > $1.balance }
+    }
+}
+
+
 struct DuoBriefingReport: Sendable {
+    let balances: DuoBriefingBalances
     let key: DuoBriefingKey
     let snapshot: ExecutiveBriefingSnapshot
     let health: OwnerHealthSnapshot
     let notices: [ExecutiveUrgentNotice]
     let financials: [ExecutiveCurrencySummary]
+    let incomeSources: [String: [DuoIncomeSource]]
+    let dailyCashFlow: [String: [DuoCashFlowDay]]
     let generatedAt: Date
     let builtOnMainThread: Bool
 }
@@ -918,9 +1176,19 @@ actor DuoBriefingBuilder {
             ? snapshot.financials
             : ExecutiveBriefingSnapshot.financials(records: snapshot.records, now: now, month: key.month)
         try Task.checkCancellation()
+        let dailyCashFlow = Dictionary(uniqueKeysWithValues: financials.map {
+            ($0.currency, DuoCashFlowDay.series(for: $0.insight, month: key.month, now: now))
+        })
+        let sources = Dictionary(grouping: snapshot.records, by: {
+            ExecutiveBriefingSnapshot.currency($0.transaction.currency)
+        }).mapValues { DuoIncomeSource.group($0, month: key.month, now: now, owner: key.userID) }
         return DuoBriefingReport(
+            balances: DuoBriefingBalances(institutions: snapshot.institutions, cards: snapshot.cards,
+                                          loans: snapshot.loans, connections: input.resourceConnections,
+                                          overrides: input.localCompanyOverrides),
             key: key, snapshot: snapshot, health: health, notices: notices,
-            financials: financials, generatedAt: now, builtOnMainThread: Thread.isMainThread
+            financials: financials, incomeSources: sources, dailyCashFlow: dailyCashFlow,
+            generatedAt: now, builtOnMainThread: Thread.isMainThread
         )
     }
 }

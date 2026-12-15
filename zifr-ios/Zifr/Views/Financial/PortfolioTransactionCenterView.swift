@@ -124,7 +124,7 @@ struct ResolvedTransaction: Identifiable, Equatable {
     var id: UUID { transaction.id }
     var accountId: String { transaction.accountId }
 
-    fileprivate var shortDateLabel: String {
+    var shortDateLabel: String {
         let value = transaction.date
         let input = DateFormatter()
         input.locale = Locale(identifier: "en_US_POSIX")
@@ -272,7 +272,7 @@ enum CashFlowInsightEngine {
         )
     }
 
-    private static func periodSummary(for records: [ResolvedTransaction]) -> CashFlowPeriodSummary {
+    static func periodSummary(for records: [ResolvedTransaction]) -> CashFlowPeriodSummary {
         var moneyOut = 0.0
         var moneyIn = 0.0
         var transactionCount = 0
@@ -335,7 +335,7 @@ enum CashFlowInsightEngine {
         }
     }
 
-    private static func parseDate(_ value: String, calendar: Calendar) -> Date? {
+    static func parseDate(_ value: String, calendar: Calendar) -> Date? {
         let components = value.split(separator: "-", omittingEmptySubsequences: false)
         guard components.count == 3,
               let year = Int(components[0]),
@@ -363,6 +363,7 @@ struct MiloomMonthPicker: View {
     let anchorDate: Date
     var usesSearchGlass = false
     var usesPhoneFinanceStyle = false
+    var usesBriefingAccent = false
 
     private var months: [CashFlowMonth] {
         CashFlowMonth.recent(from: anchorDate)
@@ -405,7 +406,14 @@ struct MiloomMonthPicker: View {
         }
         .buttonStyle(.plain)
         .tint(Color.miloomGold)
-        .background { pickerGlass(Capsule()) }
+        .background {
+            if usesBriefingAccent {
+                Capsule().fill(PhoneBentoStyle.activeReportTile)
+                    .overlay { Capsule().strokeBorder(PhoneBentoStyle.selectedReportOutline, lineWidth: 1) }
+            } else {
+                pickerGlass(Capsule())
+            }
+        }
         .shadow(color: usesSearchGlass ? Color.black.opacity(0.4) : .clear,
                 radius: 6, x: 0, y: 3)
         .accessibilityLabel("Choose transaction month")
@@ -2739,6 +2747,7 @@ private struct SpendingComparisonChart: View {
     let month: CashFlowMonth
     let selectedID: String?
     let currency: String
+    var showsMonthRoles = false
     let onSelect: (SpendingComparisonCategory) -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -2754,12 +2763,14 @@ private struct SpendingComparisonChart: View {
                 : AnyLayout(HStackLayout(spacing: PhoneBentoSpacing.panelInset))
             legendLayout {
                 Label {
-                    Text(monthLabel(month))
+                    Text(showsMonthRoles
+                         ? (month == .current ? "Current month · " : "Selected month · ") + monthLabel(month)
+                         : monthLabel(month))
                 } icon: {
                     RoundedRectangle(cornerRadius: 2).fill(barColor).frame(width: 10, height: 10)
                 }
                 Label {
-                    Text(monthLabel(previousMonth))
+                    Text(showsMonthRoles ? "Previous month · " + monthLabel(previousMonth) : monthLabel(previousMonth))
                 } icon: {
                     Capsule().fill(Color.miloomGold).frame(width: 14, height: 2)
                 }
@@ -2836,7 +2847,7 @@ private struct SpendingComparisonChart: View {
             GeometryReader { geometry in
                 if let anchor = proxy.plotFrame {
                     let plot = geometry[anchor]
-                    HStack(spacing: 0) {
+                    let controls = HStack(spacing: 0) {
                         ForEach(categories) { category in
                             Button { onSelect(category) } label: {
                                 Color.clear
@@ -2853,7 +2864,19 @@ private struct SpendingComparisonChart: View {
                         }
                     }
                     .frame(width: plot.width, height: geometry.size.height)
-                    .position(x: plot.midX, y: geometry.size.height / 2)
+                    if showsMonthRoles {
+                        controls.duoChartScrub { point in
+                            guard !categories.isEmpty, plot.width > 0 else { return nil }
+                            let fraction = point.x / plot.width
+                            let index = min(categories.count - 1, max(0, Int(fraction * CGFloat(categories.count))))
+                            let category = categories[index]
+                            if selectedID != category.id { onSelect(category) }
+                            return index
+                        }
+                        .position(x: plot.midX, y: geometry.size.height / 2)
+                    } else {
+                        controls.position(x: plot.midX, y: geometry.size.height / 2)
+                    }
                 }
             }
         }
@@ -2983,7 +3006,7 @@ struct DuoBriefingSpendingCategories: View {
                 }
                 SpendingCategorySheet(
                     insights: summary.insight, month: report.key.month,
-                    briefing: (summary.currency, $categoryKeys[summary.currency]),
+                    briefing: (summary.currency, $categoryKeys[summary.currency], report.dailyCashFlow[summary.currency]?.count ?? 0),
                     transactionDetail: TransactionDetailSheet.briefing
                 )
             }
@@ -2998,7 +3021,7 @@ private struct SpendingCategorySheet: View {
     var phoneCompanyName: String? = nil
     var inlineMonth: Binding<CashFlowMonth>? = nil
     var isPreparing = false
-    var briefing: (currency: String, selection: Binding<String?>)? = nil
+    var briefing: (currency: String, selection: Binding<String?>, dayCount: Int)? = nil
     let transactionDetail: (ResolvedTransaction) -> TransactionDetailSheet
 
     @Environment(\.dismiss) private var dismiss
@@ -3184,19 +3207,18 @@ private struct SpendingCategorySheet: View {
             } else {
                 SpendingComparisonChart(
                     categories: categories, month: month, selectedID: selectedComparison?.id,
-                    currency: briefing?.currency ?? "USD"
+                    currency: briefing?.currency ?? "USD", showsMonthRoles: briefing != nil
                 ) { category in
                     comparisonSelection.wrappedValue = category.id
                 }
-                if briefing != nil, let category = selectedComparison {
-                    let share = category.share.formatted(.percent.precision(.fractionLength(0...1)))
-                    figures {
-                        briefingMetric(category.label, value: formatCurrency(category.current))
-                            .accessibilityIdentifier("duo.briefing.categoryTotal")
-                        briefingMetric("Share of spending", value: share,
-                                       context: "of \(formatCurrency(insights.current.moneyOut))")
-                            .accessibilityIdentifier("duo.briefing.categoryShare")
-                    }
+            }
+            if let briefing {
+                briefingFigures
+                if let category = selectedComparison {
+                    Divider()
+                    DuoSpendingTrend(expenses: categoryTransactions, dayCount: briefing.dayCount,
+                                     month: month, currency: briefing.currency, category: category.label)
+                        .id(month)
                 }
             }
         }
@@ -3204,20 +3226,40 @@ private struct SpendingCategorySheet: View {
         .background { PhoneReportSectionGlass() }
     }
 
-    private func briefingMetric(_ title: String, value: String, context: String? = nil) -> some View {
+    @ViewBuilder
+    private var briefingFigures: some View {
+        let total = briefingMetric("Total spend", value: formatCurrency(insights.current.moneyOut))
+            .accessibilityIdentifier("duo.briefing.totalSpend")
+        if let category = selectedComparison {
+            let amount = briefingMetric(category.label, value: formatCurrency(category.current))
+                .accessibilityIdentifier("duo.briefing.categoryTotal")
+            let share = briefingMetric("Share of spending", value: category.share.formatted(.percent.precision(.fractionLength(0...1))))
+                .accessibilityIdentifier("duo.briefing.categoryShare")
+            if typeSize.isAccessibilitySize {
+                VStack(spacing: PhoneBentoSpacing.item) { total; amount; share }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: PhoneBentoSpacing.item) { total; amount; share }
+                        .frame(minWidth: 540)
+                    VStack(spacing: PhoneBentoSpacing.item) {
+                        total
+                        HStack(spacing: PhoneBentoSpacing.item) { amount; share }
+                    }
+                }
+            }
+        } else {
+            total
+        }
+    }
+
+    private func briefingMetric(_ title: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
             Text(title)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.white.opacity(0.88))
-            HStack(alignment: .firstTextBaseline, spacing: PhoneBentoSpacing.label) {
-                Text(value).font(.title2.weight(.semibold)).layoutPriority(1)
-                if let context {
-                    Text(context).font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
-                }
-            }
-            .monospacedDigit()
-            .lineLimit(1)
-            .minimumScaleFactor(0.65)
+            Text(value)
+                .font(.title2.bold()).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.65)
         }
         .padding(PhoneBentoSpacing.tileInset)
         .frame(maxWidth: .infinity, alignment: .leading)
