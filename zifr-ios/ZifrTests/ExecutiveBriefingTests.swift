@@ -23,10 +23,60 @@ final class ExecutiveBriefingTests: XCTestCase {
         XCTAssertEqual(balances.position["EUR"], [.savings: 70])
         for kind in DuoAssetKind.allCases {
             let accounts = [first, second].flatMap { balances.accounts(at: $0.id, kind: kind, currency: "USD") }
-            XCTAssertEqual(accounts.reduce(0) { $0 + $1.balance }, balances.position["USD"]?[kind])
+            XCTAssertEqual(accounts.reduce(0) { $0 + $1.balance }, balances.position["USD"]?[kind] ?? 0)
         }
         XCTAssertEqual(balances.accounts(at: first.id, kind: .savings, currency: "USD").count, 2)
         XCTAssertEqual(balances.accounts(at: first.id, kind: nil, currency: nil).count, 6)
+    }
+
+    func testDuoSoFiVaultsRothAndBrokerageReconcileToActiveAssets() throws {
+        let bank = Institution(userId: UUID(), companyId: UUID(), name: "SoFi", accounts: [
+            InstitutionAccount(name: "Travel", type: "Cash Management", balance: 100),
+            InstitutionAccount(name: "Repairs", type: "Cash Management", balance: 40),
+            InstitutionAccount(name: "Rainy day", type: "Cash Management", balance: 10),
+            InstitutionAccount(type: "Checking", balance: 800, availableBalance: 600),
+            InstitutionAccount(type: "Savings", balance: 200),
+            InstitutionAccount(name: "Self-directed", type: "Brokerage", balance: 300, availableBalance: 0),
+            InstitutionAccount(plaidAccountId: "ret", name: "Self-directed Roth IRA", type: "Roth",
+                               balance: 7000, availableBalance: 1),
+            InstitutionAccount(plaidAccountId: "ret", type: "Roth", balance: 7000),
+            InstitutionAccount(type: "Roth", balance: 500, status: "Closed")
+        ])
+        let report = DuoBriefingBalances(institutions: [bank], cards: [], loans: [])
+        let position = try XCTUnwrap(report.position["USD"])
+        XCTAssertEqual(position, [.cash: 800, .savings: 350, .retirement: 7000, .investments: 300])
+        XCTAssertEqual(report.assets["USD"], 8450)
+        let grouped = DuoAssetKind.allCases.flatMap { kind in
+            let rows = report.accounts(at: bank.id, kind: kind, currency: "USD")
+            XCTAssertEqual(rows.reduce(0) { $0 + $1.balance }, position[kind] ?? 0)
+            return rows
+        }
+        XCTAssertEqual(grouped.count, 7)
+        XCTAssertEqual(Set(grouped.map(\.id)).count, 7)
+        XCTAssertEqual(report.accounts(at: bank.id, kind: .savings, currency: "USD").count, 4)
+        XCTAssertTrue(report.debts.isEmpty)
+    }
+
+    func testDuoAssetClassificationRespectsAccountTypeBankAndCurrency() {
+        let bank = Institution(userId: UUID(), companyId: UUID(), name: "Another bank", accounts: [
+            InstitutionAccount(name: "Roth goal", type: "Savings", balance: 40),
+            InstitutionAccount(name: "Savings goal", type: "Checking", balance: 75),
+            InstitutionAccount(type: "Cash Management", balance: 35),
+            InstitutionAccount(type: "403(b)", balance: 500),
+            InstitutionAccount(name: "Roth IRA", type: "Other", balance: 250),
+            InstitutionAccount(name: "Savings", type: "Other", balance: 20),
+            InstitutionAccount(name: "Managed", type: "Investing", balance: 120),
+            InstitutionAccount(name: "Miranda", type: "Other", balance: 100),
+            InstitutionAccount(type: "IRA", balance: 90, currency: "CAD")
+        ])
+        let solo = Institution(userId: bank.userId, companyId: bank.companyId, name: "SoFi", accounts: [
+            InstitutionAccount(type: "Cash Management", balance: 10)
+        ])
+        let report = DuoBriefingBalances(institutions: [bank, solo], cards: [], loans: [])
+        XCTAssertEqual(report.position["USD"], [.cash: 120, .savings: 60, .retirement: 750, .investments: 120, .other: 100])
+        XCTAssertEqual(report.position["CAD"], [.retirement: 90])
+        XCTAssertEqual(report.assets, ["USD": 1150, "CAD": 90])
+        XCTAssertEqual(report.accounts(at: bank.id, kind: .retirement, currency: "CAD").count, 1)
     }
 
     func testDuoDebtToCreditUsesKnownActiveRevolvingLimitsOnly() throws {
@@ -1373,5 +1423,202 @@ extension ExecutiveBriefingTests {
         XCTAssertEqual(cadence.advance(to: CGPoint(x: 17, y: 0), point: 4, time: 0.15), .point)
         XCTAssertNil(cadence.advance(to: CGPoint(x: 18, y: 0), point: nil, time: 0.16))
         XCTAssertEqual(cadence.advance(to: CGPoint(x: 17, y: 0), point: 4, time: 0.26), .point)
+    }
+}
+
+extension ExecutiveBriefingTests {
+    func testDuoBiweeklyPaydaySurvivesEarlyPostingAndEmployerVariations() throws {
+        let records = [
+            incomeRecord("2027-07-02", name: "Northstar Inc Payroll"),
+            incomeRecord("2027-07-16", 2570, name: "ACH Northstar Wages PPD"),
+            incomeRecord("2027-07-30", name: "Northstar Payroll Ref 828371"),
+            incomeRecord("2027-08-10", name: "Northstar Salary")
+        ]
+        let result = try forecast(records)
+        XCTAssertEqual(result.sources.count, 1)
+        XCTAssertEqual(result.nextPaycheck?.source.frequency, .biweekly)
+        XCTAssertEqual(result.nextPaycheck?.amount, 2100)
+        XCTAssertEqual(result.expected.map { Calendar.current.component(.day, from: $0.date) }, [27])
+    }
+
+    func testDuoThirdCheckAndSeparateEmployers() throws {
+        let records = ["2027-06-18", "2027-07-02", "2027-07-16", "2027-07-30"].map { incomeRecord($0) }
+            + ["2027-06-23", "2027-07-07", "2027-07-21"].map { incomeRecord($0, 900, name: "Harbor Payroll") }
+        let result = try forecast(records, asOf: "2027-07-22", month: 7)
+        XCTAssertEqual(result.sources.count, 2)
+        XCTAssertEqual(result.received, 6000)
+        XCTAssertEqual(result.expected.map(\.amount), [2100])
+        XCTAssertEqual(result.projected, 8100)
+    }
+
+    func testDuoPayrollBonusAndOvertimeAreActualIncomeOnly() throws {
+        let records = [incomeRecord("2027-07-02", 2070), incomeRecord("2027-07-16", 4250),
+                       incomeRecord("2027-07-30", 2100), incomeRecord("2027-08-13", 2130),
+                       incomeRecord("2027-08-14", 800, name: "Studio Payroll Bonus")]
+        let result = try forecast(records)
+        XCTAssertEqual(result.received, 2930)
+        XCTAssertEqual(result.remaining, 2100)
+        XCTAssertEqual(result.nextPaycheck.map { Calendar.current.component(.day, from: $0.date) }, 27)
+        let unscheduled = try forecast(Array(records.dropLast()) + [incomeRecord("2027-08-14", 10000)])
+        XCTAssertEqual(unscheduled.received, 12130)
+        XCTAssertEqual(unscheduled.remaining, 2100)
+    }
+
+    func testDuoIncomeComparisonUsesPriorSixCalendarMonthsAndNoForecast() {
+        let month = CashFlowMonth(year: 2027, month: 3)
+        let last = incomeRecord("2027-02-28", 600)
+        let records = [incomeRecord("2026-08-31", 9000), incomeRecord("2026-09-01", 100),
+                       incomeRecord("2026-10-10", 200), incomeRecord("2026-11-02", 300),
+                       incomeRecord("2026-12-02", 400), incomeRecord("2027-01-01", 500),
+                       last, last, incomeRecord("2027-02-15", 1500, pending: true),
+                       incomeRecord("2027-02-27", 120, flow: .transfer),
+                       incomeRecord("2027-02-18", 140, flow: .refund),
+                       incomeRecord("2027-03-01", 9999)]
+        let comparison = DuoIncomeComparison(records: records, month: month)
+        XCTAssertEqual(comparison.average, 350)
+        XCTAssertEqual(comparison.previous, 600)
+        XCTAssertEqual(comparison.annualized, 4200)
+    }
+
+    func testDuoIncomeComparisonDistinguishesMissingMonthAndZeroIncome() {
+        let month = CashFlowMonth(year: 2027, month: 8)
+        let records = ["2027-02-01", "2027-03-01", "2027-04-01", "2027-05-01", "2027-06-01"].map { incomeRecord($0, 600) }
+        let missing = DuoIncomeComparison(records: records, month: month)
+        XCTAssertNil(missing.previous)
+        XCTAssertNil(missing.average)
+        XCTAssertNil(missing.annualized)
+        let zero = DuoIncomeComparison(records: records + [incomeRecord("2027-07-07", 100, flow: .expense)], month: month)
+        XCTAssertEqual(zero.average, 500)
+        XCTAssertEqual(zero.previous, 0)
+    }
+}
+
+extension ExecutiveBriefingTests {
+    func testDuoIncomeKeepsFirstAndFifteenthSeparateFromBiweekly() throws {
+        let result = try forecast(["2027-07-01", "2027-07-15", "2027-08-01"].map { incomeRecord($0) })
+        XCTAssertEqual(result.nextPaycheck?.source.frequency, .twice)
+        XCTAssertEqual(result.expected.map { Calendar.current.component(.day, from: $0.date) }, [15])
+    }
+
+    func testDuoIncomeThreePaydaysAreCountedEvenBeforeFirstDeposit() throws {
+        let history = ["2027-05-21", "2027-06-04", "2027-06-18"].map { incomeRecord($0) }
+        let result = try forecast(history, asOf: "2027-07-01", month: 7)
+        XCTAssertEqual(result.expected.map { Calendar.current.component(.day, from: $0.date) }, [2,16,30])
+        XCTAssertEqual(result.projected, 6300)
+    }
+}
+
+extension ExecutiveBriefingTests {
+    @MainActor
+    func testDuoReportSeparatesRetailCreditsFromUnlabeledBiweeklyPay() async throws {
+        let company = Company(userId: owner, name: "Personal", structure: "Individual")
+        let state = AppState()
+        state.portfolioUserID = owner
+        state.companies = [company]
+        func item(_ date: String, _ name: String, _ amount: Double, _ category: String) -> Zifr.Transaction {
+            var tx = transaction(company: company.id, amount: amount)
+            tx.date = date
+            tx.name = name
+            tx.merchantName = name
+            tx.accountId = "checking"
+            tx.personalFinancePrimary = category
+            return tx
+        }
+        let checks = ["2027-07-16", "2027-07-30", "2027-08-13", "2027-08-27"].map {
+            item($0, "American Airlines", -6745.13, "INCOME")
+        }
+        state.transactions = checks + [
+            item("2027-08-20", "Costco", -81.38, "GENERAL_MERCHANDISE"),
+            item("2027-08-21", "The Home Depot", -75.74, "HOME_IMPROVEMENT"),
+            item("2027-08-03", "Example shop", 400, "SHOPPING")
+        ]
+        let legacy = ExecutiveBriefingSnapshot(appState: state, scope: .personal, now: now)
+        XCTAssertEqual(legacy.financials.first?.refunds, 0)
+        let input = SearchIndexSnapshot(state)
+        let report = try await DuoBriefingBuilder().build(input: input, key: duoKey(state: state, scope: .personal), now: now)
+        let summary = try XCTUnwrap(report.financials.first)
+        XCTAssertEqual(summary.income, 13490.26, accuracy: 0.01)
+        XCTAssertEqual(summary.refunds, 157.12, accuracy: 0.01)
+        XCTAssertEqual(summary.insight.current.moneyIn, 13647.38, accuracy: 0.01)
+        XCTAssertEqual(summary.insight.current.net, 13247.38, accuracy: 0.01)
+        XCTAssertEqual(summary.insight.current.net, try XCTUnwrap(legacy.financials.first?.insight.current.net), accuracy: 0.01)
+        let sources = try XCTUnwrap(report.incomeSources["USD"])
+        XCTAssertEqual(sources.map(\.name), ["American Airlines"])
+        let projection = DuoIncomeProjection(sources: sources, rules: [:], month: report.key.month, now: now)
+        XCTAssertEqual(projection.nextPaycheck?.source.kind, .paycheck)
+        XCTAssertEqual(projection.nextPaycheck?.source.frequency, .biweekly)
+        XCTAssertEqual(projection.nextPaycheck?.date, CashFlowInsightEngine.parseDate("2027-09-10", calendar: Calendar(identifier: .gregorian)))
+        XCTAssertTrue(state.transactionOverrides.isEmpty)
+    }
+
+    func testDuoCreditMatchingRespectsAccountAndManualDecisions() {
+        let purchase = incomeRecord("2027-08-01", -70, name: "Local Store")
+        let matched = incomeRecord("2027-08-04", 70, name: "Local Store")
+        let other = incomeRecord("2027-08-04", 70, name: "Local Store", account: "other")
+        let corrected = incomeRecord("2027-08-04", 70, name: "Local Store", flow: .income)
+        let refund = incomeRecord("2027-08-06", 20, name: "Merchant refund")
+        let ignored = incomeRecord("2027-08-07", 20, name: "Merchant refund", flow: .ignored)
+        let transfer = incomeRecord("2027-08-07", 20, name: "Payroll", flow: .transfer)
+        let values = DuoCreditClassifier.classify([purchase, matched, other, corrected, refund, ignored, transfer])
+        XCTAssertEqual(values.map { TransactionIntelligence.effectiveFlow(for: $0) },
+                       [.expense, .refund, .income, .income, .refund, .ignored, .transfer])
+    }
+
+    func testDuoPayInferenceRequiresEvidenceAndHonorsCorrections() throws {
+        let dates = ["2027-06-02", "2027-07-02", "2027-07-16", "2027-07-30", "2027-08-13"]
+        let records = dates.map { incomeRecord($0, name: "Example Airways") }
+        let result = try forecast(records)
+        let pay = try XCTUnwrap(result.nextPaycheck)
+        XCTAssertEqual(pay.source.detected, .biweekly)
+        XCTAssertEqual(result.posted.count, 1)
+        XCTAssertEqual(result.remaining, 2100)
+        let business = try forecast(records, rules: [pay.source.id: DuoIncomeRule(kind: .business)])
+        XCTAssertNil(business.nextPaycheck)
+        XCTAssertNil(try forecast(Array(records.suffix(1))).nextPaycheck)
+        XCTAssertNil(try forecast(dates.map { incomeRecord($0, name: "Client invoice") }).nextPaycheck)
+    }
+
+    func testDuoNetCashFlowSplitsAtExactZeroInBothDirections() {
+        let days = [-300.0, 100, 0, -100, -200].enumerated().map { DuoCashFlowDay(day: $0.offset + 1, net: $0.element) }
+        let points = DuoCashFlowDay.plotPoints(days)
+        XCTAssertEqual(points.map(\.day), [1, 1.75, 1.75, 2, 3, 3, 4, 5])
+        XCTAssertEqual(points.map(\.negative), [true, true, false, false, false, true, true, true])
+        XCTAssertEqual(points.filter { $0.day == 1.75 }.map(\.value), [0,0])
+        let downward = DuoCashFlowDay.plotPoints([.init(day: 1, net: 50), .init(day: 2, net: -150)])
+        XCTAssertEqual(downward.map(\.day), [1,1.25,1.25,2])
+        XCTAssertEqual(downward.map(\.negative), [false,false,true,true])
+    }
+}
+
+extension ExecutiveBriefingTests {
+    func testDuoVaultBriefingPrefersUrgentDatesThenNewestUploads() {
+        func row(_ upload: String?, _ days: Int? = nil) -> DuoVaultRowData {
+            let expiry = days.flatMap { Calendar.current.date(byAdding: .day, value: $0, to: now) }
+            return DuoVaultRowData(document: CompanyDocument(userId: owner, companyId: owner, uploadDate: upload,
+                                                            expiresAt: expiry), now: now)
+        }
+        let expired = row("2027-01-10", -1)
+        let soon = row(nil, 60)
+        let later = row("2027-08-27", 61)
+        let undated = row("  ")
+        let old = row("2027-04-01")
+        XCTAssertTrue(expired.subtitle?.hasPrefix("Expired ") == true)
+        XCTAssertTrue(soon.subtitle?.hasPrefix("Expires ") == true)
+        XCTAssertTrue(later.subtitle?.hasPrefix("Added ") == true)
+        let legacy = row("Jun 6, 2025")
+        XCTAssertEqual(legacy.added, row("2025-06-06").added)
+        XCTAssertEqual(legacy.subtitle, row("2025-06-06").subtitle)
+        XCTAssertNil(undated.subtitle)
+        let ordered = [later, old, undated, legacy, soon, expired].sorted(by: DuoVaultRowData.ordered)
+        XCTAssertEqual(ordered.map(\.id), [expired, soon, later, old, legacy, undated].map(\.id))
+    }
+
+    func testDuoVaultHealthHonorsDocumentCategoryWithoutGuessingFromTitle() {
+        let document = CompanyDocument(userId: owner, companyId: owner, name: "Coverage 2027", type: "Health")
+        XCTAssertEqual(document.landscapeVaultType, "Health")
+        XCTAssertEqual(CompanyDocument.icon(for: document.landscapeVaultType), "cross.case")
+        var unrelated = document
+        unrelated.type = "Legal"
+        XCTAssertEqual(unrelated.landscapeVaultType, "Legal")
     }
 }

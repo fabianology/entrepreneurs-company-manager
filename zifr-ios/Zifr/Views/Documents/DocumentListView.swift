@@ -1558,7 +1558,7 @@ struct EditDocumentSheet: View {
 
     private var documentTypes: [String] {
         var types = CompanyDocument.types(for: companyStructure)
-        if layout.usesExpandedDuoDesign || doc.type == "Health" {
+        if layout.isDuoDevice || doc.type == "Health" {
             types.append("Health")
         }
         if !types.contains(doc.type) { types.append(doc.type) }

@@ -11,7 +11,7 @@ private func incomeMoney(_ amount: Double, _ currency: String) -> String {
 private extension DuoBriefingReport {
     func projection(_ currency: String, rules: Data) -> DuoIncomeProjection {
         DuoIncomeProjection(sources: incomeSources[currency] ?? [], rules: DuoIncomeRule.read(rules),
-                            month: key.month, now: generatedAt)
+                            month: key.month, now: generatedAt, comparison: incomeComparisons[currency])
     }
 }
 
@@ -62,7 +62,7 @@ struct DuoIncomeOverview: View {
     var body: some View {
         let projection = report.projection(currency, rules: rules)
         let hasIncome = !projection.posted.isEmpty || !projection.expected.isEmpty
-        let net = showNet ?? projection.expected.isEmpty
+        let net = showNet ?? (projection.expected.isEmpty && projection.comparison?.average == nil)
         if hasIncome && days.count > 1 {
             PhoneReportPillPicker(options: [false, true], selection: Binding(get: { net }, set: { showNet = $0 })) {
                 $0 ? Text("Net cash flow") : Text("Income")
@@ -127,6 +127,15 @@ private struct IncomeChart: View {
     private let calendar = Calendar(identifier: .gregorian)
     private var today: Int { projection.isCurrent ? calendar.component(.day, from: projection.today) : projection.days }
     private var forecasting: Bool { !projection.expected.isEmpty }
+    private var benchmark: Double? { projection.comparison?.average }
+
+    private func comparisonLabel(_ average: Double) -> String? {
+        guard average > 0, forecasting || !projection.isCurrent else { return nil }
+        let change = (projection.projected - average) / average
+        guard abs(change) >= 0.0005 else { return "On average" }
+        let percent = abs(change).formatted(.percent.precision(.fractionLength(0...1)))
+        return percent + (change > 0 ? " above" : " below")
+    }
     private var end: Int { forecasting ? projection.days : today }
     private func money(_ value: Double) -> String { incomeMoney(value, currency) }
     private func day(_ event: Event) -> Int { calendar.component(.day, from: event.date) }
@@ -173,6 +182,22 @@ private struct IncomeChart: View {
                 Spacer()
                 Text("\(label) \(end)")
             }.font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            if let average = benchmark {
+                HStack(spacing: 6) {
+                    Rectangle().stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [1, 4]))
+                        .frame(width: 17, height: 0.5).accessibilityHidden(true)
+                    Text("6-month avg. \(money(average))")
+                        .accessibilityIdentifier("duo.income.average")
+                    Spacer(minLength: 0)
+                    if let delta = comparisonLabel(average) {
+                        Text(delta).foregroundStyle(projection.projected >= average ? incomeMint : Color.miloomGold)
+                            .accessibilityIdentifier("duo.income.delta")
+                    }
+                }
+                .font(.caption.weight(.medium)).monospacedDigit()
+                .foregroundStyle(.white.opacity(0.85))
+                .accessibilityElement(children: .combine)
+            }
             if let selected {
                 let events = (actual + (forecasting ? future : [])).filter { $0.id == selected }.flatMap(\.events)
                 if events.isEmpty {
@@ -219,12 +244,17 @@ private struct IncomeChart: View {
                     }
                 }
             }
+            if let average = benchmark {
+                RuleMark(y: .value("Six-month average", average))
+                    .lineStyle(StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: [1, 4]))
+                    .foregroundStyle(.white.opacity(0.82))
+            }
             if let selected {
                 RuleMark(x: .value("Selected", selected)).foregroundStyle(.white.opacity(0.65))
             }
         }
         .chartXScale(domain: 1...max(2, end), range: .plotDimension(startPadding: 5, endPadding: 5))
-        .chartYScale(domain: 0...max(1, projection.projected), range: .plotDimension(startPadding: 5, endPadding: 5))
+        .chartYScale(domain: 0...max(1, projection.projected, benchmark ?? 0), range: .plotDimension(startPadding: 5, endPadding: 5))
         .chartXAxis(.hidden).chartYAxis(.hidden).frame(height: 78)
         .chartOverlay { proxy in
             DuoDayScrubber(proxy: proxy, bounds: 1...end) { day, tapped in
@@ -277,6 +307,22 @@ struct DuoIncomeDetails: View {
             } else {
                 DuoBriefingList {
                     IncomeChart(projection: projection, currency: currency).padding(.vertical, 12)
+                }
+                if let comparison = projection.comparison {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            PhoneFinanceMetricTile(projection.isCurrent ? "Last month" : "Previous month",
+                                                   value: comparison.previous.map(money) ?? "—")
+                            PhoneFinanceMetricTile("6-month avg.", value: comparison.average.map(money) ?? "—")
+                            PhoneFinanceMetricTile("Annual estimate", value: comparison.annualized.map(money) ?? "—")
+                        }
+                        .environment(\.phoneMetricFill, PhoneBentoStyle.inactiveReportTile)
+                        Text(comparison.average == nil
+                             ? "The average and annual estimate need activity in all six previous months."
+                             : "Annual estimate uses the average of the previous six months × 12.")
+                            .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                            .padding(.horizontal, 4)
+                    }
                 }
                 upcoming(projection.expected)
                 heading("Income sources")
@@ -379,7 +425,7 @@ struct DuoIncomeDetails: View {
                 }.accessibilityIdentifier("duo.income.schedule")
                 Text(future.isEmpty
                      ? "No upcoming estimate. Automatic forecasts need regular deposits and pause after a missed payment."
-                     : "Estimates use the typical recent deposit and the last payment date. Changes apply to this source on this device.")
+                     : "Estimates use typical recent deposits and your pay schedule. Changes apply to this source on this device.")
                     .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 10)
             }
@@ -404,6 +450,7 @@ struct DuoIncomeDetails: View {
         var values = DuoIncomeRule.read(rules)
         var rule = source.rule
         edit(&rule)
+        for id in source.legacyIDs { values[id] = nil }
         values[source.id] = rule == DuoIncomeRule() ? nil : rule
         if let data = try? JSONEncoder().encode(values) { rules = data }
     }

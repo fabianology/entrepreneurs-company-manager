@@ -138,7 +138,8 @@ struct ExecutiveBriefingSnapshot {
     let upcomingCoverage: UpcomingCoverageProjection
     let plaidItems: [PlaidItemSummary]
 
-    init(appState: some ExecutiveBriefingData, scope: OwnerBriefingScope, companyID: UUID? = nil, now: Date = Date()) {
+    init(appState: some ExecutiveBriefingData, scope: OwnerBriefingScope, companyID: UUID? = nil,
+         now: Date = Date(), classifyDuoCredits: Bool = false) {
         self.scope = scope
         companies = appState.companies.filter { scope.includes($0) && (companyID == nil || $0.id == companyID) }
         let ids = Set(companies.map(\.id))
@@ -191,7 +192,8 @@ struct ExecutiveBriefingSnapshot {
                 override: record.override, categoryRule: record.categoryRule)
         }
         unassignedTransactionCount = resolved.filter { $0.companyId == nil }.count
-        records = resolved.filter { $0.companyId.map(ids.contains) ?? false }
+        let scoped = resolved.filter { $0.companyId.map(ids.contains) ?? false }
+        records = classifyDuoCredits ? DuoCreditClassifier.classify(scoped) : scoped
         financials = Self.financials(records: records, now: now)
         let bankIDs = Set(institutions.map(\.id))
         let brokenIDs = Set(institutions.filter(\.isDisconnected).map(\.id))
@@ -886,12 +888,91 @@ struct DuoBriefingKey: Hashable, Sendable {
     }
 }
 
+/// Only approaching or overdue expirations take precedence over the upload date.
+struct DuoVaultRowData: Identifiable {
+    let document: CompanyDocument
+    let urgentDate: Date?
+    let added: Date?
+    let subtitle: String?
+    var id: UUID { document.id }
+
+    init(document: CompanyDocument, now: Date, calendar: Calendar = .current) {
+        self.document = document
+        let today = calendar.startOfDay(for: now)
+        let limit = calendar.date(byAdding: .day, value: 60, to: today) ?? today
+        let raw = document.uploadDate?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // Older Vault uploads use the editor's abbreviated month format.
+        let isoDate = SearchText.date(raw, calendar: calendar)
+        if raw.isEmpty || isoDate != nil {
+            added = isoDate
+        } else {
+            let formatter = DateFormatter()
+            formatter.calendar = calendar
+            formatter.timeZone = calendar.timeZone
+            formatter.dateFormat = "MMM d, yyyy"
+            added = formatter.date(from: raw)
+        }
+        if let date = document.expiresAt, calendar.startOfDay(for: date) <= limit {
+            urgentDate = date
+            let label = date < today ? "Expired" : "Expires"
+            subtitle = "\(label) \(date.formatted(date: .abbreviated, time: .omitted))"
+        } else {
+            urgentDate = nil
+            let date = added?.formatted(date: .abbreviated, time: .omitted) ?? raw
+            subtitle = date.isEmpty ? nil : "Added \(date)"
+        }
+    }
+
+    static func ordered(_ lhs: Self, _ rhs: Self) -> Bool {
+        if lhs.urgentDate != rhs.urgentDate {
+            return (lhs.urgentDate ?? .distantFuture) < (rhs.urgentDate ?? .distantFuture)
+        }
+        if lhs.added != rhs.added {
+            return (lhs.added ?? .distantPast) > (rhs.added ?? .distantPast)
+        }
+        return lhs.document.name.localizedStandardCompare(rhs.document.name) == .orderedAscending
+    }
+}
+
 /// Closing net cash flow for each calendar day, including days with no movement.
 /// The report actor supplies the same posted, scoped records as the transaction list.
 struct DuoCashFlowDay: Identifiable, Sendable {
     let day: Int
     let net: Double
     var id: Int { day }
+
+    struct PlotPoint: Identifiable {
+        let day: Double
+        let value: Double
+        let run: Int
+        let negative: Bool
+        var id: String { "\(run)-\(day)" }
+    }
+
+    /// Duplicate just the zero crossing so adjacent series meet at the
+    /// exact interpolated day. Scrubbing continues to use actual days.
+    static func plotPoints(_ days: [Self]) -> [PlotPoint] {
+        var points = [PlotPoint]()
+        var run = 0
+        for (left, right) in zip(days, days.dropFirst()) {
+            let x = Double(left.day)
+            let y = Double(right.day)
+            let negative = left.net < 0 || (left.net == 0 && right.net < 0)
+            if points.last?.negative != negative {
+                run += 1
+                points.append(PlotPoint(day: x, value: left.net, run: run, negative: negative))
+            }
+            if left.net != 0 && right.net != 0 && (left.net < 0) != (right.net < 0) {
+                let crossing = x + (y - x) * left.net / (left.net - right.net)
+                points.append(PlotPoint(day: crossing, value: 0, run: run, negative: negative))
+                run += 1
+                points.append(PlotPoint(day: crossing, value: 0, run: run, negative: !negative))
+            }
+            points.append(PlotPoint(day: y, value: right.net, run: run,
+                                    negative: right.net == 0 ? negative : right.net < 0))
+        }
+        return points
+    }
 
     static func series(for insight: CashFlowInsightSnapshot, month: CashFlowMonth, now: Date) -> [Self] {
         let calendar = Calendar(identifier: .gregorian)
@@ -940,17 +1021,55 @@ enum DuoAssetKind: String, CaseIterable, Sendable {
     case cash = "Cash"
     case savings = "Savings"
     case retirement = "Retirement"
+    case investments = "Investments"
+    case other = "Other assets"
 
-    static func classify(_ account: InstitutionAccount) -> Self? {
-        guard ExecutiveBriefingSnapshot.isActive(account.status) else { return nil }
+    // Classify only active asset rows, after removing cards, loans and duplicates.
+    static func classify(_ account: InstitutionAccount, at bank: Institution) -> Self {
         let type = account.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if ["checking", "cash management", "depository"].contains(type) { return .cash }
-        if ["savings", "cd", "money market"].contains(type) { return .savings }
-        if type.contains("401") || type.contains("ira") || type.contains("retirement") || type.contains("pension") {
-            return .retirement
+        if type == "cash management" {
+            // SoFi reports its savings vaults as Cash Management alongside a
+            // separate savings account. A standalone cash management account stays cash.
+            let provider = bank.name.lowercased().split { !$0.isLetter && !$0.isNumber }.first
+            let hasSavings = provider == "sofi" && bank.accounts.contains {
+                $0.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "savings"
+                    && ExecutiveBriefingSnapshot.isActive($0.status)
+                    && ExecutiveBriefingSnapshot.currency($0.currency) == ExecutiveBriefingSnapshot.currency(account.currency)
+            }
+            return hasSavings ? .savings : .cash
         }
-        return nil
+        if ["checking", "cash"].contains(type) { return .cash }
+        if ["savings", "savings account", "high yield savings", "high-yield savings", "cd", "money market"].contains(type) {
+            return .savings
+        }
+        if isRetirement(type) { return .retirement }
+
+        // Older imports can have a generic subtype. Never reclassify an
+        // explicit checking or savings account based on its nickname.
+        let generic = ["", "other", "unknown", "unspecified", "depository"].contains(type)
+        let investment = account.isPhoneReportInvestment
+        if generic || ["brokerage", "investment", "investing"].contains(type) {
+            let name = account.name.lowercased()
+            if type != "depository" && isRetirement(name) { return .retirement }
+            if generic && !investment {
+                let words = name.split { !$0.isLetter && !$0.isNumber }
+                if words.contains("savings") { return .savings }
+                if type == "depository" || words.contains("checking") { return .cash }
+            }
+        }
+        return investment ? .investments : .other
     }
+
+    private static func isRetirement(_ label: String) -> Bool {
+        let words = label.filter { $0 != "(" && $0 != ")" }.split { !$0.isLetter && !$0.isNumber }
+        return words.contains { retirementTerms.contains(String($0)) }
+            || words.joined(separator: " ").contains("thrift savings plan")
+    }
+
+    private static let retirementTerms: Set<String> = [
+        "401", "401a", "401k", "403", "403b", "457", "457b", "ira", "iras", "roth",
+        "retirement", "pension", "rrsp", "rrif", "sipp", "keogh", "sarsep"
+    ]
 }
 
 /// One read-only projection for the Duo position, record tiles and debt report.
@@ -982,14 +1101,14 @@ struct DuoBriefingBalances: Sendable {
     enum Ledger { case accounts, cards, loans }
     private(set) var bankRows: [Ledger: [UUID: [InstitutionAccount]]] = [:]
     private(set) var debts: [Debt] = []
-    private(set) var assets: [String: Double] = [:]
+    private var groupedAssets: [DuoAssetKind: [UUID: [InstitutionAccount]]] = [:]
+    var assets: [String: Double] { position.mapValues { $0.values.reduce(0, +) } }
     private(set) var position: [String: [DuoAssetKind: Double]] = [:]
 
     func accounts(at bank: UUID, kind: DuoAssetKind?, currency: String?) -> [InstitutionAccount] {
-        (bankRows[.accounts]?[bank] ?? []).filter { account in
-            (kind == nil || DuoAssetKind.classify(account) == kind)
-                && (currency == nil || ExecutiveBriefingSnapshot.currency(account.currency) == currency)
-        }
+        let rows = kind.map { groupedAssets[$0]?[bank] ?? [] } ?? bankRows[.accounts]?[bank] ?? []
+        guard let currency else { return rows }
+        return rows.filter { ExecutiveBriefingSnapshot.currency($0.currency) == currency }
     }
     private(set) var creditAvailable: [String: Double] = [:]
 
@@ -1110,10 +1229,9 @@ struct DuoBriefingBalances: Sendable {
                     }
                     bankRows[.accounts, default: [:]][bank.id, default: []].append(account)
                     guard ExecutiveBriefingSnapshot.isActive(account.status) else { continue }
-                    assets[currency, default: 0] += account.balance
-                    if let kind = DuoAssetKind.classify(account) {
-                        position[currency, default: [:]][kind, default: 0] += account.balance
-                    }
+                    let kind = DuoAssetKind.classify(account, at: bank)
+                    groupedAssets[kind, default: [:]][bank.id, default: []].append(account)
+                    position[currency, default: [:]][kind, default: 0] += account.balance
                     guard account.balance < 0, family == "depository" || ["checking", "savings", "cash management", "depository"].contains(type) else { continue }
                     category = .overdrafts
                 }
@@ -1149,6 +1267,7 @@ struct DuoBriefingReport: Sendable {
     let notices: [ExecutiveUrgentNotice]
     let financials: [ExecutiveCurrencySummary]
     let incomeSources: [String: [DuoIncomeSource]]
+    let incomeComparisons: [String: DuoIncomeComparison]
     let dailyCashFlow: [String: [DuoCashFlowDay]]
     let generatedAt: Date
     let builtOnMainThread: Bool
@@ -1162,7 +1281,7 @@ actor DuoBriefingBuilder {
     func build(input: SearchIndexSnapshot, key: DuoBriefingKey, now: Date) throws -> DuoBriefingReport {
         try Task.checkCancellation()
         buildCount += 1
-        let snapshot = ExecutiveBriefingSnapshot(appState: input, scope: key.scope, now: now)
+        let snapshot = ExecutiveBriefingSnapshot(appState: input, scope: key.scope, now: now, classifyDuoCredits: true)
         try Task.checkCancellation()
         let health = OwnerHealthEngine.snapshot(
             appState: input, scope: key.scope, now: now,
@@ -1179,15 +1298,17 @@ actor DuoBriefingBuilder {
         let dailyCashFlow = Dictionary(uniqueKeysWithValues: financials.map {
             ($0.currency, DuoCashFlowDay.series(for: $0.insight, month: key.month, now: now))
         })
-        let sources = Dictionary(grouping: snapshot.records, by: {
+        let byCurrency = Dictionary(grouping: snapshot.records, by: {
             ExecutiveBriefingSnapshot.currency($0.transaction.currency)
-        }).mapValues { DuoIncomeSource.group($0, month: key.month, now: now, owner: key.userID) }
+        })
+        let comparisons = byCurrency.mapValues { DuoIncomeComparison(records: $0, month: key.month) }
+        let sources = byCurrency.mapValues { DuoIncomeSource.group($0, month: key.month, now: now, owner: key.userID) }
         return DuoBriefingReport(
             balances: DuoBriefingBalances(institutions: snapshot.institutions, cards: snapshot.cards,
                                           loans: snapshot.loans, connections: input.resourceConnections,
                                           overrides: input.localCompanyOverrides),
             key: key, snapshot: snapshot, health: health, notices: notices,
-            financials: financials, incomeSources: sources, dailyCashFlow: dailyCashFlow,
+            financials: financials, incomeSources: sources, incomeComparisons: comparisons, dailyCashFlow: dailyCashFlow,
             generatedAt: now, builtOnMainThread: Thread.isMainThread
         )
     }

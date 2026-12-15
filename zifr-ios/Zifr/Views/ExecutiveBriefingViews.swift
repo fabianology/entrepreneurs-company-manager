@@ -1245,7 +1245,7 @@ private extension ExecutiveBriefingReceipt {
         return briefingPanel {
             Text("Financial position").font(.headline).accessibilityAddTraits(.isHeader)
             if currencies.isEmpty {
-                note("No cash, savings or retirement balances recorded.")
+                note("No active asset balances recorded.")
             }
             ForEach(currencies, id: \.self) { currency in
                 if currencies.count > 1 || currency != "USD" {
@@ -1473,56 +1473,84 @@ private extension ExecutiveBriefingReceipt {
         let groups = Dictionary(grouping: snapshot.documents, by: \.landscapeVaultType)
         let names = groups.keys.sorted()
         let current = vaultCategory.flatMap { names.contains($0) ? $0 : nil } ?? names.first
-        let limit = typeSize.isAccessibilitySize ? 1 : 3
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: max(1, min(limit, names.count)))
+        let width: CGFloat = typeSize.isAccessibilitySize ? 180 : 94
+        let columns = [GridItem(.adaptive(minimum: width, maximum: width * 1.4), spacing: 8, alignment: .leading)]
         return briefingPanel {
             HStack {
                 Text("Vault").font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Text(BriefingFormat.count(snapshot.documents.count, "document")).font(.subheadline)
+                Text(BriefingFormat.count(snapshot.documents.count, "document"))
+                    .font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
             }
             if snapshot.documents.isEmpty {
                 note("No documents saved.")
             } else {
-                if metrics.datedDocumentCount == 0 {
-                    note("No expiration dates recorded.")
-                } else {
+                if !metrics.expiredDocuments.isEmpty {
                     overviewValue("Expired", metrics.expiredDocuments.count.formatted())
-                    overviewValue("Expiring in 60 days", metrics.expiringDocuments.count.formatted())
-                    note(BriefingFormat.count(metrics.datedDocumentCount, "document") + " with expiration dates")
                 }
-                LazyVGrid(columns: columns, spacing: 8) {
+                if !metrics.expiringDocuments.isEmpty {
+                    overviewValue("Expiring in 60 days", metrics.expiringDocuments.count.formatted())
+                }
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
                     ForEach(names, id: \.self) { name in
-                        vaultTile(name, count: groups[name]?.count ?? 0, selected: current == name)
+                        vaultTile(name, count: groups[name]?.count ?? 0, selected: current == name,
+                                  showCount: names.count > 1)
                     }
                 }
-                if let vaultCategory = current, let documents = groups[vaultCategory] {
-                    ForEach(documents.sorted { ($0.expiresAt ?? .distantFuture) < ($1.expiresAt ?? .distantFuture) }) { document in
-                        Divider()
-                        DuoBriefingRow(title: document.name,
-                            detail: document.expiresAt.map { "Expiration · \($0.formatted(date: .abbreviated, time: .omitted))" } ?? vaultCategory,
-                            amount: ""
-                        ) { onOpenResource(.document, document.id) }
+                if let current, let documents = groups[current] {
+                    let rows = documents.map { DuoVaultRowData(document: $0, now: now) }.sorted(by: DuoVaultRowData.ordered)
+                    VStack(spacing: 0) {
+                        ForEach(rows) { row in
+                            if row.id != rows.first?.id { Divider().padding(.leading, 42) }
+                            vaultDocumentRow(row)
+                        }
                     }
                 }
             }
         }
     }
 
-    func vaultTile(_ name: String, count: Int, selected: Bool) -> some View {
+    func vaultDocumentRow(_ row: DuoVaultRowData) -> some View {
+        Button { onOpenResource(.document, row.id) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: CompanyDocument.icon(for: row.document.landscapeVaultType))
+                    .font(.body.weight(.medium)).foregroundStyle(Color.miloomGold)
+                    .frame(width: 32, height: 32)
+                    .background(PhoneBentoStyle.inactiveReportTile, in: RoundedRectangle(cornerRadius: 9))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(row.document.name).font(PhoneBentoStyle.rowTitle)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let subtitle = row.subtitle {
+                        Text(subtitle).font(PhoneBentoStyle.rowSubtitle)
+                            .foregroundStyle(row.urgentDate == nil ? PhoneBentoStyle.secondaryInk : Color.miloomGold)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                chevron
+            }
+            .frame(minHeight: 48)
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("duo.briefing.document.\(row.id)")
+    }
+
+    func vaultTile(_ name: String, count: Int, selected: Bool, showCount: Bool) -> some View {
         Button {
             vaultCategory = name
         } label: {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Image(systemName: CompanyDocument.icon(for: name))
-                        .font(.title3).foregroundStyle(Color.miloomGold)
+                        .font(.body).foregroundStyle(Color.miloomGold)
                     Spacer(minLength: 2)
-                    Text(count.formatted()).font(.headline).monospacedDigit()
+                    if showCount { Text(count.formatted()).font(.subheadline.bold()).monospacedDigit() }
                 }
-                Text(name).font(PhoneBentoStyle.rowTitle)
+                Text(name).font(.subheadline.weight(.semibold)).minimumScaleFactor(0.85)
             }
-            .padding(PhoneBentoSpacing.tileInset)
+            .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .modifier(PhoneReportTileSurface(selected: selected, cornerRadius: 12))
             .contentShape(Rectangle())
@@ -1534,6 +1562,7 @@ private extension ExecutiveBriefingReceipt {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("duo.briefing.vault.\(name)")
     }
+
 
     func briefingPanel<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10, content: content)
@@ -1750,6 +1779,8 @@ private extension DuoAssetKind {
         case .cash: return .miloomGold
         case .savings: return .zifrGreen
         case .retirement: return PhoneBentoStyle.inactiveReportAmount
+        case .investments: return .zifrBlue
+        case .other: return .gray
         }
     }
 }
@@ -1778,14 +1809,16 @@ private struct DuoPositionChart: View {
     var body: some View {
         let total = amounts.values.reduce(0, +)
         let drawRing = total > 0 && currency != "Unknown currency" && amounts.values.allSatisfy { $0 >= 0 }
+        // Narrow slices can disappear entirely behind the gap between sectors.
+        let smallSlice = amounts.values.contains { $0 > 0 && $0 < total * 0.02 }
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(spacing: 14)) : AnyLayout(HStackLayout(spacing: 14))
         layout {
             if drawRing {
                 Chart(DuoAssetKind.allCases.filter { amounts[$0, default: 0] > 0 }, id: \.self) { kind in
                     SectorMark(angle: .value("Balance", amounts[kind, default: 0]),
-                               innerRadius: .ratio(0.77), angularInset: 1.6)
-                        .cornerRadius(4)
+                               innerRadius: .ratio(0.77), angularInset: smallSlice ? 0 : 1.6)
+                        .cornerRadius(smallSlice ? 0 : 4)
                         .foregroundStyle(kind.color)
                 }
                 .frame(width: 134, height: 134)
@@ -1808,23 +1841,21 @@ private struct DuoPositionChart: View {
                 .accessibilityIdentifier("duo.assets.donut")
             }
             VStack(spacing: 0) {
-                ForEach(DuoAssetKind.allCases, id: \.self) { kind in
+                ForEach(DuoAssetKind.allCases.filter { amounts[$0] != nil }, id: \.self) { kind in
                     Button { open(kind) } label: {
                         HStack(spacing: 5) {
-                            Circle().fill(amounts[kind] == nil ? .gray : kind.color).frame(width: 9, height: 9)
+                            Circle().fill(kind.color).frame(width: 9, height: 9)
                             Text(kind.rawValue).font(.subheadline)
                             Spacer(minLength: 0)
                             Text(amounts[kind].map(money) ?? "—").font(PhoneBentoStyle.rowTitle)
                                 .monospacedDigit().multilineTextAlignment(.trailing)
-                            if amounts[kind] != nil {
-                                Image(systemName: "chevron.forward").font(.caption2.bold())
-                                    .foregroundStyle(PhoneBentoStyle.secondaryInk)
-                            }
+                                .minimumScaleFactor(0.75).layoutPriority(1)
+                            Image(systemName: "chevron.forward").font(.caption2.bold())
+                                .foregroundStyle(PhoneBentoStyle.secondaryInk)
                         }
                         .frame(minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(amounts[kind] == nil)
                     .accessibilityIdentifier("duo.assets.\(kind.rawValue)")
                     .accessibilityHint("Show accounts by institution")
                 }
@@ -1952,6 +1983,7 @@ struct DuoSpendingTrend: View {
 
 struct DuoBriefingTrend: View {
     static let mint = Color(hex: "#71CFB2")
+    private static let loss = Color(hex: "#FF7878")
     let days: [DuoCashFlowDay]
     let month: CashFlowMonth
     let currency: String
@@ -1978,26 +2010,30 @@ struct DuoBriefingTrend: View {
                 RuleMark(y: .value("Zero", 0))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
                     .foregroundStyle(.white.opacity(0.25))
-                ForEach(days) { point in
-                    AreaMark(x: .value("Day", point.day), y: .value("Net cash flow", point.net))
-                        .foregroundStyle(LinearGradient(colors: [Self.mint.opacity(0.32), Self.mint.opacity(0.02)],
-                                                        startPoint: .top, endPoint: .bottom))
-                    LineMark(x: .value("Day", point.day), y: .value("Net cash flow", point.net))
+                ForEach(DuoCashFlowDay.plotPoints(days)) { point in
+                    let tint = point.negative ? Self.loss : Self.mint
+                    AreaMark(x: .value("Day", point.day), yStart: .value("Zero", 0.0),
+                             yEnd: .value("Net cash flow", point.value), series: .value("Run", point.run))
+                        .foregroundStyle(LinearGradient(colors: [tint.opacity(0.32), tint.opacity(0.02)],
+                                                        startPoint: point.negative ? .bottom : .top,
+                                                        endPoint: point.negative ? .top : .bottom))
+                    LineMark(x: .value("Day", point.day), y: .value("Net cash flow", point.value),
+                             series: .value("Run", point.run))
                         .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-                        .foregroundStyle(Self.mint)
+                        .foregroundStyle(tint)
                 }
                 if let focused {
-                    RuleMark(x: .value("Selected day", focused.day))
+                    RuleMark(x: .value("Selected day", Double(focused.day)))
                         .foregroundStyle(.white.opacity(0.5))
                 }
                 if let point = focused ?? days.last {
-                    PointMark(x: .value("Day", point.day), y: .value("Net cash flow", point.net))
-                        .foregroundStyle(Self.mint).symbolSize(55)
+                    PointMark(x: .value("Day", Double(point.day)), y: .value("Net cash flow", point.net))
+                        .foregroundStyle(point.net < 0 ? Self.loss : Self.mint).symbolSize(55)
                 }
             }
             .chartXAxis(.hidden)
             .chartYAxis(.hidden)
-            .chartXScale(domain: 1...days.count, range: .plotDimension(startPadding: 5, endPadding: 5))
+            .chartXScale(domain: 1.0...Double(days.count), range: .plotDimension(startPadding: 5, endPadding: 5))
             .chartYScale(range: .plotDimension(startPadding: 6, endPadding: 6))
             .frame(minHeight: 86, idealHeight: 86, maxHeight: expanded ? 260 : 86)
             .chartOverlay { proxy in
@@ -2009,7 +2045,7 @@ struct DuoBriefingTrend: View {
                 Text(label(1))
                 Spacer()
                 if let focused {
-                    Text(value(focused)).foregroundStyle(Self.mint).monospacedDigit()
+                    Text(value(focused)).foregroundStyle(focused.net < 0 ? Self.loss : Self.mint).monospacedDigit()
                 } else {
                     Text("Tap or drag a day")
                 }
@@ -2767,6 +2803,8 @@ struct DuoBriefingFilters {
         case cash = "Cash"
         case savings = "Savings"
         case retirement = "Retirement"
+        case investments = "Investments"
+        case other = "Other assets"
         case debt = "Debt"
         case cards = "Cards"
         case loans = "Loans"
@@ -3135,7 +3173,7 @@ struct DuoBriefingAccounts: View {
         let values: [String: Double]
         let caption: String
         switch section {
-        case .accounts, .cash, .savings, .retirement:
+        case .accounts, .cash, .savings, .retirement, .investments, .other:
             let totals: [String: Double]
             if let kind = section.asset {
                 totals = balances.position.compactMapValues { $0[kind] }
@@ -3186,18 +3224,25 @@ struct DuoBriefingAccounts: View {
     }
 
     @ViewBuilder private var tiles: some View {
-        let sections = Records.allCases.filter { $0.isAsset == selection.isAsset }
+        let sections = Records.allCases.filter { section in
+            guard section.isAsset == selection.isAsset else { return false }
+            guard let kind = section.asset else { return true }
+            return section == selection || balances.position.values.contains { $0[kind] != nil }
+        }
         if typeSize.isAccessibilitySize {
             VStack(spacing: 8) { ForEach(sections, id: \.self) { tile($0) } }
         } else {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { ForEach(sections, id: \.self) { tile($0) } }
-                    .frame(minWidth: selection.isAsset ? 640 : 500)
+                    .frame(minWidth: selection.isAsset ? CGFloat(sections.count) * 160 : 500)
                     .fixedSize(horizontal: false, vertical: true)
                 VStack(spacing: 8) {
                     if selection.isAsset {
-                        HStack(spacing: 8) { tile(.accounts); tile(.cash) }
-                        HStack(spacing: 8) { tile(.savings); tile(.retirement) }
+                        let fullWidthTotal = !sections.count.isMultiple(of: 2)
+                        if fullWidthTotal { tile(.accounts) }
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
+                            ForEach(sections.dropFirst(fullWidthTotal ? 1 : 0), id: \.self) { tile($0) }
+                        }
                     } else {
                         tile(.debt)
                         HStack(spacing: 8) { tile(.cards); tile(.loans) }
@@ -3224,7 +3269,7 @@ struct DuoBriefingAccounts: View {
             switch selection {
             case .debt:
                 DuoDebtBreakdown(balances: balances, onOpen: onOpen)
-            case .accounts, .cash, .savings, .retirement:
+            case .accounts, .cash, .savings, .retirement, .investments, .other:
                 let institutions = snapshot.institutions.filter {
                     !rows($0, section: selection).isEmpty || (selection == .accounts && $0.accounts.isEmpty)
                 }

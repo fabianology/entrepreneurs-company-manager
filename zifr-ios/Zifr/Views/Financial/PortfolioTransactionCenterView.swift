@@ -102,6 +102,8 @@ struct ResolvedTransaction: Identifiable, Equatable {
     let institutionName: String
     let override: TransactionOverride?
     let categoryRule: TransactionCategoryRule?
+    // Local to copies in the Duo briefing. Never overrides an explicit user choice.
+    var briefingFlow: TransactionFlowOverride? = nil
 
     init(
         transaction: Transaction,
@@ -791,7 +793,7 @@ enum TransactionIntelligence {
         if let flowOverride = record.override?.flowOverride {
             return flowOverride
         }
-        return automaticFlow(for: record.transaction)
+        return record.briefingFlow ?? automaticFlow(for: record.transaction)
     }
 
     static func automaticFlow(for transaction: Transaction) -> TransactionFlowOverride {
