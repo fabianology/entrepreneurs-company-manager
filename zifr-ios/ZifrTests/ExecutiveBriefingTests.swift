@@ -3,6 +3,35 @@ import SwiftUI
 @testable import Zifr
 
 final class ExecutiveBriefingTests: XCTestCase {
+    func testPositionRingExpandsTouchTargetsWithoutChangingShares() throws {
+        let ring = DuoPositionRing(amounts: [.cash: 400, .savings: 16, .retirement: 9584, .other: 0])
+        XCTAssertEqual(ring.total, 10000)
+        XCTAssertEqual(ring.slices.map(\.id), [.cash, .savings, .retirement])
+        XCTAssertEqual(try XCTUnwrap(ring.slices.first { $0.id == .savings }).share, 0.0016, accuracy: 0.000001)
+
+        let center = DuoPositionRing.diameter / 2
+        func hit(_ turn: Double, radius: CGFloat = 59) -> DuoAssetKind? {
+            let angle = turn * 2 * .pi
+            return ring.sector(at: CGPoint(x: center + radius * sin(angle), y: center - radius * cos(angle)))
+        }
+        XCTAssertNil(hit(0, radius: 0))
+        XCTAssertEqual(hit(0.998), .cash)
+        XCTAssertEqual(hit(0.02, radius: 36), .cash)
+        XCTAssertEqual(hit(0.0408), .savings)
+        XCTAssertEqual(hit(0.055, radius: 73), .savings)
+        XCTAssertEqual(hit(0.10), .retirement)
+        XCTAssertEqual(hit(0.75), .retirement)
+    }
+
+    func testPositionRingHandlesSingleAndNonChartableBalances() {
+        let ring = DuoPositionRing(amounts: [.savings: 50])
+        XCTAssertEqual(ring.slices.map(\.share), [1])
+        XCTAssertEqual(ring.sector(at: CGPoint(x: 10, y: 75)), .savings)
+        XCTAssertTrue(DuoPositionRing(amounts: [.cash: 0]).slices.isEmpty)
+        XCTAssertTrue(DuoPositionRing(amounts: [.cash: -10, .savings: 20]).slices.isEmpty)
+        XCTAssertTrue(DuoPositionRing(amounts: [.cash: .infinity]).slices.isEmpty)
+    }
+
     func testDuoPositionMatchesScopedBankAccountsAndExcludesDebt() {
         let owner = UUID(), company = UUID()
         let first = Institution(userId: owner, companyId: company, accounts: [

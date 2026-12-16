@@ -336,6 +336,7 @@ private struct DuoSplitPaneReader: UIViewRepresentable {
         @State private var appState: AppState
         @State private var vm: AppViewModel
         @State private var auth = AuthViewModel()
+        @State private var plaidSession = PlaidLinkSession()
         @State private var onboarding = OnboardingStateManager()
         @State private var access = AccessController()
 
@@ -503,6 +504,7 @@ private struct DuoSplitPaneReader: UIViewRepresentable {
                     .environment(appState)
                     .environment(vm)
                     .environment(auth)
+                    .environment(plaidSession)
                     .environment(onboarding)
                     .environment(access)
                     .environment(NotificationRouteCoordinator.shared)

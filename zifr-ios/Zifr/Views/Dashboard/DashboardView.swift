@@ -440,26 +440,7 @@ struct DashboardView: View {
                         .accessibilityHidden(showsBriefingDetail)
                 }
                 if let briefingDetail {
-                    if let report = duoBriefing.report,
-                       report.key.userID == appState.portfolioUserID,
-                       report.key.privacyRevision == appState.resourceShares.hashValue,
-                       report.key.month == duoBriefing.month, report.key.scope == duoBriefing.scope,
-                       accessController.permits(.ownerBriefing, appState: appState, userId: currentUserId) {
-                        switch briefingDetail {
-                        case let .income(currency, source):
-                            DuoIncomeDetails(report: report, currency: currency, initialSource: source)
-                        case .categories:
-                            DuoBriefingSpendingCategories(report: report, categoryKeys: $briefingFilters.categoryKeys)
-                        case .transactions:
-                            DuoBriefingTransactions(report: report, filters: $briefingFilters.flows)
-                        case .assets, .debt:
-                            DuoBriefingAccounts(snapshot: report.snapshot, balances: report.balances,
-                                                selection: $briefingFilters.records, assetCurrency: $briefingFilters.assetCurrency,
-                                                onOpen: openHealthResource)
-                        }
-                    } else {
-                        MiloomLoadingIndicator("Preparing your brief…")
-                    }
+                    briefingDestination(briefingDetail)
                 }
             }
         }
@@ -1468,42 +1449,12 @@ struct DashboardView: View {
                     GlobalSearchView(vm: vm)
                 }
             }
-            .sheet(isPresented: $showBriefing) {
-                GeometryReader { geometry in
-                    ZStack {
-                        receiptSheetBackground
-                        ScrollView(.vertical) {
-                            OwnerHealthBriefingDashboard(
-                                vm: vm,
-                                onOpenResource: { obligation in
-                                    dismissBriefing {
-                                        openBriefingResource(obligation)
-                                    }
-                                },
-                                onOpenHealthResource: { kind, resourceID in
-                                    dismissBriefing {
-                                        openHealthResource(kind, resourceID)
-                                    }
-                                },
-                                onExploreConnections: {
-                                    dismissBriefing {
-                                        showConnectionGraph = true
-                                    }
-                                }
-                            )
-                            .frame(width: max(geometry.size.width - 40, 0))
-                            .padding(.vertical, 16)
-                            .frame(maxWidth: .infinity)
-                        }
-                        .scrollBounceBehavior(.basedOnSize, axes: .vertical)
-                        .scrollIndicators(.hidden)
-                        .clipped()
-                    }
+            .sheet(isPresented: $showBriefing, onDismiss: { briefingDetail = nil }) {
+                if duoLayout.isStandardIPhone {
+                    phoneBriefingSheet
+                } else {
+                    receiptBriefingSheet
                 }
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .presentationBackground(Color(hex: "#1C1C1E"))
-                .preferredColorScheme(.light)
             }
             .fullScreenCover(isPresented: $showAssistant) {
                 AssistantOnboardingView(vm: vm)
@@ -1709,6 +1660,100 @@ struct DashboardView: View {
         #endif
     }
 
+    private var phoneBriefingSheet: some View {
+        NavigationStack {
+            // The sheet owns the panel's lifetime. Its presentation binding can
+            // still have the pre-presentation value when SwiftUI builds content.
+            inlineBriefingPanel(isActive: true)
+                .padding(.top, 12)
+                .background(DashboardBriefingAppearance.duo.paper.ignoresSafeArea())
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(item: $briefingDetail) { detail in
+                    briefingDestination(detail)
+                        .background { PhoneReportLightLeak().ignoresSafeArea() }
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar(.visible, for: .navigationBar)
+                }
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(DashboardBriefingAppearance.duo.paper)
+        .preferredColorScheme(.dark)
+    }
+
+    private var receiptBriefingSheet: some View {
+        GeometryReader { geometry in
+            ZStack {
+                receiptSheetBackground
+                ScrollView(.vertical) {
+                    OwnerHealthBriefingDashboard(
+                        vm: vm,
+                        onOpenResource: { obligation in
+                            dismissBriefing {
+                                openBriefingResource(obligation)
+                            }
+                        },
+                        onOpenHealthResource: { kind, resourceID in
+                            dismissBriefing {
+                                openHealthResource(kind, resourceID)
+                            }
+                        },
+                        onExploreConnections: {
+                            dismissBriefing {
+                                showConnectionGraph = true
+                            }
+                        }
+                    )
+                    .frame(width: max(geometry.size.width - 40, 0))
+                    .padding(.vertical, 16)
+                    .frame(maxWidth: .infinity)
+                }
+                .scrollBounceBehavior(.basedOnSize, axes: .vertical)
+                .scrollIndicators(.hidden)
+                .clipped()
+            }
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(Color(hex: "#1C1C1E"))
+        .preferredColorScheme(.light)
+    }
+
+    @ViewBuilder
+    private func briefingDestination(_ briefingDetail: DuoBriefingDetail) -> some View {
+        if let report = duoBriefing.report,
+           report.key.userID == appState.portfolioUserID,
+           report.key.privacyRevision == appState.resourceShares.hashValue,
+           report.key.month == duoBriefing.month, report.key.scope == duoBriefing.scope,
+           accessController.permits(.ownerBriefing, appState: appState, userId: currentUserId) {
+            switch briefingDetail {
+            case let .income(currency, source):
+                DuoIncomeDetails(report: report, currency: currency, initialSource: source)
+            case .categories:
+                DuoBriefingSpendingCategories(report: report, categoryKeys: $briefingFilters.categoryKeys)
+            case .transactions:
+                DuoBriefingTransactions(report: report, filters: $briefingFilters.flows)
+            case .assets, .debt:
+                DuoBriefingAccounts(snapshot: report.snapshot, balances: report.balances,
+                                    selection: $briefingFilters.records, assetCurrency: $briefingFilters.assetCurrency,
+                                    onOpen: openBriefingHealthResource)
+            }
+        } else {
+            MiloomLoadingIndicator("Preparing your brief…")
+        }
+    }
+
+    // The phone presents the report as a sheet. Dismiss it before presenting
+    // a dashboard editor, while keeping report drill-downs inside the sheet.
+    private func openFromBriefing(_ action: @escaping () -> Void) {
+        if duoLayout.isStandardIPhone { dismissBriefing(then: action) }
+        else { action() }
+    }
+
+    private func openBriefingHealthResource(_ kind: ResourceKind, _ id: UUID) {
+        openFromBriefing { openHealthResource(kind, id) }
+    }
+
     @ViewBuilder
     private func inlineBriefingPanel(isActive: Bool, expansion: Binding<Bool>? = nil) -> some View {
         if accessController.permits(.ownerBriefing, appState: appState, userId: currentUserId) {
@@ -1725,9 +1770,9 @@ struct DashboardView: View {
                     }
                     briefingDetail = detail
                 },
-                onOpenResource: openBriefingResource,
-                onOpenHealthResource: openHealthResource,
-                onExploreConnections: { showConnectionGraph = true }, expansion: expansion
+                onOpenResource: { obligation in openFromBriefing { openBriefingResource(obligation) } },
+                onOpenHealthResource: openBriefingHealthResource,
+                onExploreConnections: { openFromBriefing { showConnectionGraph = true } }, expansion: expansion
             )
         } else {
             ScrollView {

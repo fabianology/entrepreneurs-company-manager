@@ -2292,6 +2292,7 @@ struct CompanyDetailView: View {
                     } label: {
                         Label("Add financial item", systemImage: "plus")
                     }
+                    .menuOrder(.fixed)
                     .disabled(!canAddInActiveTab)
                 case .subscriptions:
                     Button(action: addService) {
@@ -2509,16 +2510,7 @@ struct CompanyDetailView: View {
                 .accessibilityLabel("Add service")
         } else if section == .financial && canAddInActiveTab {
             Menu {
-                let isOwner = appState.portfolioUserID == company.userId
-                if isOwner {
-                    addChoices(for: [.institution])
-                }
-                let manual: [AddResource] = isOwner ? [.card, .loan] : [.institution, .card, .loan]
-                if manual.contains(where: { canCreate($0.rawValue) }) {
-                    Section("Manual input") {
-                        addChoices(for: manual)
-                    }
-                }
+                financialAddChoices
             } label: {
                 icon
             }
@@ -2769,8 +2761,18 @@ struct CompanyDetailView: View {
         }
     }
 
+    @ViewBuilder
     private var financialAddChoices: some View {
-        addChoices(for: [.loan, .card, .institution])
+        let isOwner = appState.portfolioUserID == company.userId
+        if isOwner {
+            addChoices(for: [.institution])
+        }
+        let manual: [AddResource] = isOwner ? [.card, .loan] : [.institution, .card, .loan]
+        if manual.contains(where: { canCreate($0.rawValue) }) {
+            Section("Manual input") {
+                addChoices(for: manual)
+            }
+        }
     }
 
     private func addChoices(for resources: [AddResource]) -> some View {
@@ -2791,6 +2793,7 @@ struct CompanyDetailView: View {
             } label: {
                 plusButtonLabel
             }
+            .menuOrder(.fixed)
             .accessibilityLabel("Add financial item")
 
         case .subscriptions:

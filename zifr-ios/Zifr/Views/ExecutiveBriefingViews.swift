@@ -173,7 +173,7 @@ enum BriefingReceiptTheme {
     static let gold = Color(hex: "#918457")
 }
 
-private enum DashboardBriefingAppearance {
+enum DashboardBriefingAppearance {
     case receipt, duo
 
     var paper: Color { self == .duo ? Color(hex: "#101A21") : BriefingReceiptTheme.paper }
@@ -194,6 +194,8 @@ private extension EnvironmentValues {
 private struct ExecutiveBriefingReceipt: View {
     var fillsCompactPage = false
     @Environment(\.dashboardBriefingAppearance) private var appearance
+    @Environment(\.dismiss) private var dismiss
+    @Environment(MiloomDuoLayoutState.self) private var layoutState
     let snapshot: ExecutiveBriefingSnapshot
     let health: OwnerHealthSnapshot
     let notices: [ExecutiveUrgentNotice]
@@ -975,10 +977,21 @@ private extension ExecutiveBriefingReceipt {
                 if twoColumns {
                     connectionsPanel
                 } else {
-                    overviewLink("Explore connections", icon: "point.3.connected.trianglepath.dotted", action: onExploreConnections)
-                        .padding(.horizontal, PhoneBentoSpacing.panelInset)
-                        .padding(.vertical, PhoneBentoSpacing.label)
-                        .background(PhoneBentoStyle.inactiveReportTile, in: RoundedRectangle(cornerRadius: 16))
+                    VStack(spacing: PhoneBentoSpacing.label) {
+                        if layoutState.isStandardIPhone {
+                            if reviewCount > 0 {
+                                overviewLink("Review data suggestions", icon: "text.badge.checkmark",
+                                             count: reviewCount, action: onShowReview)
+                                Divider()
+                            }
+                            overviewLink("Reminders & complete later", icon: "checklist", action: onShowReminders)
+                            Divider()
+                        }
+                        overviewLink("Explore connections", icon: "point.3.connected.trianglepath.dotted", action: onExploreConnections)
+                    }
+                    .padding(.horizontal, PhoneBentoSpacing.panelInset)
+                    .padding(.vertical, PhoneBentoSpacing.label)
+                    .background(PhoneBentoStyle.inactiveReportTile, in: RoundedRectangle(cornerRadius: 16))
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -1021,6 +1034,16 @@ private extension ExecutiveBriefingReceipt {
                 }
                 Spacer(minLength: 0)
                 if !twoColumns, let expansion { expandButton(expansion) }
+                if layoutState.isStandardIPhone {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                            .background(.white.opacity(0.08), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close briefing")
+                }
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
@@ -1254,6 +1277,7 @@ private extension ExecutiveBriefingReceipt {
                 DuoPositionChart(currency: currency, amounts: balances.position[currency] ?? [:]) { kind in
                     onShowAsset?(kind, currency)
                 }
+                .id(selectedScope)
             }
             Divider()
             let owed = balances.owed()
@@ -1785,77 +1809,137 @@ private extension DuoAssetKind {
     }
 }
 
+/// Shares stay proportional. Only the touch target grows for narrow sectors.
+struct DuoPositionRing {
+    struct Slice: Identifiable {
+        let id: DuoAssetKind
+        let share: Double
+        let midpoint: Double
+    }
+
+    static let diameter: CGFloat = 150 // Includes room for the raised edge.
+    let slices: [Slice]
+    let total: Double
+
+    init(amounts: [DuoAssetKind: Double]) {
+        total = amounts.values.reduce(0, +)
+        guard total.isFinite, total > 0, amounts.values.allSatisfy({ $0 >= 0 }) else {
+            slices = []
+            return
+        }
+        var start = 0.0
+        var result: [Slice] = []
+        for kind in DuoAssetKind.allCases {
+            guard let amount = amounts[kind], amount > 0 else { continue }
+            let share = amount / total
+            result.append(Slice(id: kind, share: share, midpoint: start + share / 2))
+            start += share
+        }
+        slices = result
+    }
+
+    func sector(at point: CGPoint) -> DuoAssetKind? {
+        let x = point.x - Self.diameter / 2, y = point.y - Self.diameter / 2
+        guard hypot(x, y) >= 31 else { return nil }
+        let angle = atan2(x, -y) / (2 * .pi)
+        let turn = Double(angle < 0 ? angle + 1 : angle)
+        func distance(_ slice: Slice) -> Double {
+            let delta = abs(slice.midpoint - turn)
+            return min(delta, 1 - delta)
+        }
+        // Give slivers about 18 points of arc, including across twelve o'clock.
+        // Nearest midpoint breaks ties between adjacent small balances.
+        let nearby = slices.filter { $0.share < 0.05 && distance($0) < 0.025 }
+        if let narrow = nearby.min(by: { distance($0) < distance($1) }) { return narrow.id }
+        return slices.first { turn < $0.midpoint + $0.share / 2 }?.id ?? slices.last?.id
+    }
+}
+
+/// A stationary long press needs a location even if the finger never moves.
+/// Let the report scroll normally until the hold has been recognized.
+private struct PositionRingTouch: UIViewRepresentable {
+    let inspect: (CGPoint) -> Void
+    let tap: (CGPoint) -> Void
+
+    final class Coordinator: NSObject {
+        var actions: PositionRingTouch
+
+        init(_ actions: PositionRingTouch) { self.actions = actions }
+
+        @objc func held(_ gesture: UILongPressGestureRecognizer) {
+            if gesture.state == .began || gesture.state == .changed {
+                actions.inspect(gesture.location(in: gesture.view))
+            }
+        }
+
+        @objc func tapped(_ gesture: UITapGestureRecognizer) {
+            actions.tap(gesture.location(in: gesture.view))
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.held))
+        hold.minimumPressDuration = 0.28
+        hold.allowableMovement = 14
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped))
+        tap.require(toFail: hold)
+        view.addGestureRecognizer(hold)
+        view.addGestureRecognizer(tap)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.actions = self
+    }
+}
+
 private struct DuoPositionChart: View {
     let currency: String
     let amounts: [DuoAssetKind: Double]
     let open: (DuoAssetKind?) -> Void
-    @State private var preview: DuoAssetKind?
-
-    private func sector(_ point: CGPoint, total: Double) -> DuoAssetKind? {
-        let x = point.x - 67, y = point.y - 67
-        guard hypot(x, y) >= 43 else { return nil }
-        let angle = atan2(x, -y)
-        let fraction = (angle < 0 ? angle + 2 * .pi : angle) / (2 * .pi)
-        var threshold = Double(fraction) * total
-        for kind in DuoAssetKind.allCases {
-            threshold -= amounts[kind, default: 0]
-            if threshold < 0 { return kind }
-        }
-        return nil
-    }
-
+    @State private var selected: DuoAssetKind?
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let total = amounts.values.reduce(0, +)
-        let drawRing = total > 0 && currency != "Unknown currency" && amounts.values.allSatisfy { $0 >= 0 }
-        // Narrow slices can disappear entirely behind the gap between sectors.
-        let smallSlice = amounts.values.contains { $0 > 0 && $0 < total * 0.02 }
+        let ring = DuoPositionRing(amounts: amounts)
+        let drawRing = currency != "Unknown currency" && !ring.slices.isEmpty
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(spacing: 14)) : AnyLayout(HStackLayout(spacing: 14))
         layout {
-            if drawRing {
-                Chart(DuoAssetKind.allCases.filter { amounts[$0, default: 0] > 0 }, id: \.self) { kind in
-                    SectorMark(angle: .value("Balance", amounts[kind, default: 0]),
-                               innerRadius: .ratio(0.77), angularInset: smallSlice ? 0 : 1.6)
-                        .cornerRadius(smallSlice ? 0 : 4)
-                        .foregroundStyle(kind.color)
-                }
-                .frame(width: 134, height: 134)
-                .accessibilityHidden(true)
-                .overlay {
-                    VStack(spacing: 3) {
-                        Text(preview?.rawValue ?? "Total").font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
-                        Text(money(preview.flatMap { amounts[$0] } ?? total)).font(.headline.bold()).monospacedDigit()
-                            .lineLimit(1).minimumScaleFactor(0.55)
-                    }
-                    .frame(width: 89)
-                    .accessibilityElement(children: .combine)
-                }
-                .contentShape(Circle())
-                .onTapGesture { open(sector($0, total: total)) }
-                .duoChartScrub(circular: true, finish: { preview = nil }) { point in
-                    preview = sector(point, total: total)
-                    return preview.flatMap { DuoAssetKind.allCases.firstIndex(of: $0) }
-                }
-                .accessibilityIdentifier("duo.assets.donut")
-            }
+            if drawRing { donut(ring) }
             VStack(spacing: 0) {
                 ForEach(DuoAssetKind.allCases.filter { amounts[$0] != nil }, id: \.self) { kind in
-                    Button { open(kind) } label: {
-                        HStack(spacing: 5) {
-                            Circle().fill(kind.color).frame(width: 9, height: 9)
-                            Text(kind.rawValue).font(.subheadline)
-                            Spacer(minLength: 0)
-                            Text(amounts[kind].map(money) ?? "—").font(PhoneBentoStyle.rowTitle)
-                                .monospacedDigit().multilineTextAlignment(.trailing)
-                                .minimumScaleFactor(0.75).layoutPriority(1)
-                            Image(systemName: "chevron.forward").font(.caption2.bold())
-                                .foregroundStyle(PhoneBentoStyle.secondaryInk)
-                        }
-                        .frame(minHeight: 44).contentShape(Rectangle())
+                    let canSelect = drawRing && amounts[kind, default: 0] > 0
+                    let active = selected == kind && canSelect
+                    HStack(spacing: 5) {
+                        Circle().fill(kind.color).frame(width: 9, height: 9)
+                            .overlay { if active { Circle().stroke(kind.color, lineWidth: 1).padding(-2) } }
+                        Text(kind.rawValue).font(.subheadline)
+                        Spacer(minLength: 0)
+                        Text(amounts[kind].map(money) ?? "—").font(PhoneBentoStyle.rowTitle)
+                            .monospacedDigit()
+                        Image(systemName: "chevron.forward").font(.caption2.bold())
+                            .foregroundStyle(PhoneBentoStyle.secondaryInk)
                     }
-                    .buttonStyle(.plain)
+                    .lineLimit(1).allowsTightening(true).minimumScaleFactor(0.75)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                    .gesture(LongPressGesture(minimumDuration: 0.28).exclusively(before: TapGesture())
+                        .onEnded { action in
+                            switch action {
+                            case .first: if canSelect { selected = kind }
+                            case .second: open(kind)
+                            }
+                        })
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
+                    .accessibilityAction { open(kind) }
+                    .accessibilityActions {
+                        if canSelect { Button("Select in chart") { selected = kind } }
+                    }
                     .accessibilityIdentifier("duo.assets.\(kind.rawValue)")
                     .accessibilityHint("Show accounts by institution")
                 }
@@ -1863,11 +1947,72 @@ private struct DuoPositionChart: View {
             .frame(maxWidth: .infinity)
         }
         .padding(.vertical, 4)
+        .onChange(of: ring.slices.map(\.id)) { _, kinds in
+            if let selected, !kinds.contains(selected) { self.selected = nil }
+        }
+        .sensoryFeedback(.selection, trigger: selected)
+    }
+
+    private func donut(_ ring: DuoPositionRing) -> some View {
+        let label = selected?.rawValue ?? "Total"
+        let value = money(selected.flatMap { amounts[$0] } ?? ring.total)
+        let size = DuoPositionRing.diameter
+        return Chart(ring.slices) { slice in
+            let raised = selected == slice.id
+            let color = slice.id.color
+            let lift = raised && slice.share < 0.5 ? 3.0 : 0
+            let angle = slice.midpoint * 2 * .pi
+            SectorMark(angle: .value("Share", slice.share),
+                       innerRadius: .fixed(51.5), outerRadius: .fixed(raised ? 71 : 67),
+                       angularInset: ring.slices.count == 1 ? 0 : min(1.6, slice.share * 60))
+                .cornerRadius(min(4, slice.share * 86))
+                .foregroundStyle(LinearGradient(colors: raised ? [color, color, color.opacity(0.76)] : [color, color],
+                                                startPoint: .top, endPoint: .bottom))
+                .opacity(selected == nil || raised ? 1 : 0.55)
+                .offset(x: sin(angle) * lift, y: -cos(angle) * lift)
+                .shadow(color: .black.opacity(raised ? 0.5 : 0), radius: 3, y: 4)
+                .zIndex(raised ? 1 : 0)
+        }
+        .frame(width: size, height: size)
+        .animation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.14), value: selected)
+        .overlay {
+            VStack(spacing: 3) {
+                Text(label).font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                Text(value).font(.headline.bold()).monospacedDigit()
+            }
+            .lineLimit(1).minimumScaleFactor(0.55)
+            .frame(width: 89)
+        }
+        .overlay {
+            PositionRingTouch { point in
+                if let kind = ring.sector(at: point) { selected = kind }
+            } tap: { point in
+                let kind = ring.sector(at: point)
+                if kind == nil && selected != nil { selected = nil }
+                else { open(kind) }
+            }
+            .contentShape(Circle())
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("duo.assets.donut")
+        .accessibilityLabel("Financial position")
+        .accessibilityValue("\(label), \(value)")
+        .accessibilityAction { open(selected) }
+        .accessibilityAdjustableAction { direction in
+            let options: [DuoAssetKind?] = [nil] + ring.slices.map(\.id)
+            let index = options.firstIndex(of: selected) ?? 0
+            switch direction {
+            case .increment: selected = options[min(index + 1, options.count - 1)]
+            case .decrement: selected = options[max(0, index - 1)]
+            @unknown default: break
+            }
+        }
+        .padding(-8)
     }
 
     private func money(_ amount: Double) -> String {
         guard currency != "Unknown currency" else { return amount.formatted() }
-        return amount.formatted(.currency(code: currency).precision(.fractionLength(0...2)))
+        return amount.formatted(.currency(code: currency).precision(.fractionLength(amount.rounded() == amount ? 0 : 2)))
     }
 }
 
@@ -2785,7 +2930,7 @@ enum BriefingFormat {
 }
 
 
-enum DuoBriefingDetail {
+enum DuoBriefingDetail: Hashable {
     case transactions, categories, debt
     case income(String, String?)
     case assets(DuoAssetKind?, String?)
@@ -3464,10 +3609,7 @@ struct DuoBriefingPage<Content: View>: View {
 }
 #endif
 
-// MARK: - Automatically displayed Duo receipt
-
-/// Only mounted by the hinge-aware Duo dashboard. The legacy sheet above keeps
-/// its existing presentation, scope, loading and rendering behavior.
+// MARK: - Shared dashboard and iPhone sheet briefing
 struct DuoInlineBriefingView: View {
     @Environment(MiloomDuoLayoutState.self) private var layout
     @Environment(AppState.self) private var appState
@@ -3513,7 +3655,7 @@ struct DuoInlineBriefingView: View {
         return report
     }
 
-    private var compactPage: Bool { layout.usesClosedStyleLayout }
+    private var compactPage: Bool { layout.isStandardIPhone || layout.usesClosedStyleLayout }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
@@ -3528,15 +3670,15 @@ struct DuoInlineBriefingView: View {
                             selectedScope: $store.scope, financialMonth: $store.month,
                             visibleScopes: scopes, now: report.generatedAt,
                             onShowTransactions: {
-                                if layout.isDuoDevice { onShowDuoDetail(.transactions) }
+                                if layout.usesV3Appearance { onShowDuoDetail(.transactions) }
                                 else { activeHUD = .transactions }
                             },
                             onShowCategories: {
-                                if layout.isDuoDevice { onShowDuoDetail(.categories) }
+                                if layout.usesV3Appearance { onShowDuoDetail(.categories) }
                                 else { activeHUD = .categories }
                             },
                             onShowAccounts: {
-                                if layout.isDuoDevice { onShowDuoDetail(.assets(nil, nil)) }
+                                if layout.usesV3Appearance { onShowDuoDetail(.assets(nil, nil)) }
                                 else { activeHUD = .accounts }
                             },
                             onShowIncome: { onShowDuoDetail(.income($0, $1)) },
@@ -3549,7 +3691,7 @@ struct DuoInlineBriefingView: View {
                             onOpenUrgent: openUrgent,
                             preparedReport: report, expansion: expansion
                         )
-                        .environment(\.dashboardBriefingAppearance, layout.isDuoDevice ? .duo : .receipt)
+                        .environment(\.dashboardBriefingAppearance, layout.usesV3Appearance ? .duo : .receipt)
                         .modifier(DuoReceiptReveal(store: store))
                         if store.isRefreshing {
                             Text("Updating saved records…")
@@ -3711,7 +3853,7 @@ private struct DuoBriefingExpansionButton: View {
 
 struct DuoBriefingPlaceholder: View {
     @Environment(MiloomDuoLayoutState.self) private var layout
-    private var appearance: DashboardBriefingAppearance { layout.isDuoDevice ? .duo : .receipt }
+    private var appearance: DashboardBriefingAppearance { layout.usesV3Appearance ? .duo : .receipt }
     let message: String
     var isLoading = false
     var animate = true
