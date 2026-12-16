@@ -1,3 +1,4 @@
+import PDFKit
 import XCTest
 import SwiftUI
 import CryptoKit
@@ -1551,5 +1552,191 @@ final class PortfolioCacheTests: XCTestCase {
         let newGeneration = await cache.generation(for: snapshot.userID)
         let saved = try await cache.save(snapshot, generation: newGeneration)
         XCTAssertTrue(saved)
+    }
+}
+
+private final class ScanFixtureStore: VaultScanRepository {
+    var row: CompanyDocument?
+    var objects: [String: Data] = [:]
+    var uploads = 0
+    var insertions = 0
+    var failUpload = false
+    var failSigning = false
+    var loseInsertReceipt = false
+    var afterUpload: (() -> Void)?
+
+    func scanRecord(_ id: UUID) async throws -> CompanyDocument? { row }
+    func insertDocument(_ document: CompanyDocument) async throws {
+        XCTAssertNil(row)
+        XCTAssertFalse(VaultLocalFile.isLocal(document.url ?? ""))
+        insertions += 1
+        row = document
+        if loseInsertReceipt { throw URLError(.timedOut) }
+    }
+    func updateDocument(_ document: CompanyDocument) async throws {
+        XCTAssertEqual(row?.id, document.id)
+        XCTAssertNil(document.url)
+        row = document
+    }
+    func uploadScan(_ bytes: Data, document: CompanyDocument, actorID: UUID) async throws -> String {
+        uploads += 1
+        XCTAssertNil(document.url)
+        if actorID != document.userId {
+            XCTAssertEqual(row?.id, document.id)
+            XCTAssertNil(row?.url)
+        }
+        if failUpload { throw URLError(.notConnectedToInternet) }
+        let path = "\(document.userId)/\(UUID()).pdf"
+        objects[path] = bytes
+        if actorID != document.userId { row?.url = path }
+        afterUpload?()
+        return path
+    }
+    func verifyScanAccess(_ path: String) async throws {
+        XCTAssertNotNil(objects[path])
+        if failSigning { throw URLError(.noPermissionsToReadFile) }
+    }
+    func replaceLocalScan(_ original: CompanyDocument, with path: String) async throws -> CompanyDocument {
+        guard original.url == row?.url else { throw VaultScanError.changed }
+        row?.url = path
+        return try XCTUnwrap(row)
+    }
+}
+
+@MainActor
+final class VaultScanTests: XCTestCase {
+    private func sample(shared: Bool = false) throws -> (AppState, CompanyDocument, URL) {
+        let state = AppState()
+        let owner = UUID(), actor = shared ? UUID() : owner
+        let company = Company(userId: owner, name: "Fixture")
+        state.companies = [company]
+        state.portfolioUserID = actor
+        if shared {
+            state.resourceShares = [ResourceShare(resourceId: company.id, resourceType: "all_documents",
+                                                  userId: actor, role: "Editor")]
+        }
+        var draft = CompanyDocument(userId: owner, companyId: company.id, name: "Test scan")
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).image { ctx in
+            ctx.fill(CGRect(x: 5, y: 5, width: 15, height: 15))
+        }
+        let file = try XCTUnwrap(DocumentProcessor.shared.generatePDF(from: [image, image], filename: "Scan-\(draft.id)"))
+        draft.url = file.absoluteString
+        addTeardownBlock { try? FileManager.default.removeItem(at: file) }
+        return (state, draft, file)
+    }
+
+    func testUploadedScanReopensWithoutOriginalOnFreshClient() async throws {
+        let (state, draft, file) = try sample()
+        let store = ScanFixtureStore()
+        let saved = try await AppViewModel().saveScan(draft, appState: state, actorID: draft.userId,
+                                                      transfer: VaultScanTransfer(), repository: store)
+        XCTAssertEqual(state.documents, [saved])
+        try FileManager.default.removeItem(at: file)
+        let client = try JSONDecoder().decode(CompanyDocument.self, from: JSONEncoder().encode(store.row))
+        let path = try XCTUnwrap(client.url.flatMap(DataRepository.companyDocumentStorageReadPath))
+        XCTAssertEqual(path, saved.url)
+        let data = try XCTUnwrap(store.objects[path])
+        XCTAssertEqual(PDFDocument(data: data)?.pageCount, 2)
+    }
+
+    func testSigningFailureAndLostInsertReceiptRetrySameObject() async throws {
+        let (state, draft, file) = try sample()
+        let store = ScanFixtureStore(), transfer = VaultScanTransfer()
+        store.failSigning = true
+        store.loseInsertReceipt = true
+        for code in [URLError.Code.noPermissionsToReadFile, .timedOut] {
+            do {
+                _ = try await AppViewModel().saveScan(draft, appState: state, actorID: draft.userId,
+                                                      transfer: transfer, repository: store)
+                XCTFail("An unconfirmed save must stay in review")
+            } catch let error as URLError { XCTAssertEqual(error.code, code) }
+            XCTAssertTrue(state.documents.isEmpty)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+            store.failSigning = false
+        }
+        let saved = try await AppViewModel().saveScan(draft, appState: state, actorID: draft.userId,
+                                                      transfer: transfer, repository: store)
+        XCTAssertEqual(store.uploads, 1)
+        XCTAssertEqual(store.insertions, 1)
+        XCTAssertEqual(saved, store.row)
+    }
+
+    func testSharedUploadFailureRetriesAgainstSameMetadata() async throws {
+        let (state, draft, _) = try sample(shared: true)
+        let actor = try XCTUnwrap(state.portfolioUserID)
+        let store = ScanFixtureStore(), transfer = VaultScanTransfer()
+        store.failUpload = true
+        do {
+            _ = try await AppViewModel().saveScan(draft, appState: state, actorID: actor, transfer: transfer, repository: store)
+            XCTFail("Offline upload reported success")
+        } catch let error as URLError { XCTAssertEqual(error.code, .notConnectedToInternet) }
+        XCTAssertTrue(state.documents.isEmpty)
+        XCTAssertNil(store.row?.url)
+        store.failUpload = false
+        let saved = try await AppViewModel().saveScan(draft, appState: state, actorID: actor, transfer: transfer, repository: store)
+        XCTAssertEqual(store.insertions, 1)
+        XCTAssertEqual(store.row, saved)
+        XCTAssertNotNil(saved.url)
+        XCTAssertEqual(state.documents, [saved])
+    }
+
+    func testRevokedActorAndAccountSwitchCannotPublish() async throws {
+        let (state, draft, _) = try sample(shared: true)
+        let actor = try XCTUnwrap(state.portfolioUserID)
+        let store = ScanFixtureStore()
+        state.resourceShares = []
+        do {
+            _ = try await AppViewModel().saveScan(draft, appState: state, actorID: actor,
+                                                  transfer: VaultScanTransfer(), repository: store)
+            XCTFail("Revoked access was accepted")
+        } catch let error as URLError { XCTAssertEqual(error.code, .noPermissionsToReadFile) }
+        XCTAssertEqual(store.uploads, 0)
+        state.portfolioUserID = draft.userId
+        store.afterUpload = { state.portfolioUserID = UUID() }
+        do {
+            _ = try await AppViewModel().saveScan(draft, appState: state, actorID: draft.userId,
+                                                  transfer: VaultScanTransfer(), repository: store)
+            XCTFail("Account change was ignored")
+        } catch is CancellationError {}
+        XCTAssertNil(store.row)
+        XCTAssertTrue(state.documents.isEmpty)
+    }
+
+    func testRecoveryPreservesOtherEditsAndRejectsStalePath() async throws {
+        let (state, draft, file) = try sample()
+        let store = ScanFixtureStore()
+        state.documents = [draft]
+        store.row = draft
+        store.row?.url = "https://example.test/replacement"
+        do {
+            _ = try await AppViewModel().saveScan(draft, appState: state, actorID: draft.userId,
+                                                  transfer: VaultScanTransfer(), recovering: true, repository: store)
+            XCTFail("A different attachment was overwritten")
+        } catch VaultScanError.changed {}
+        XCTAssertEqual(state.documents, [draft])
+        store.row = draft
+        store.row?.name = "Edited elsewhere"
+        let saved = try await AppViewModel().saveScan(draft, appState: state, actorID: draft.userId,
+                                                      transfer: VaultScanTransfer(), recovering: true, repository: store)
+        XCTAssertEqual(saved.name, "Edited elsewhere")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertFalse(VaultLocalFile.isLocal(try XCTUnwrap(saved.url)))
+    }
+
+    func testInvalidAndOversizedPDFNeverUpload() async throws {
+        let (state, draft, file) = try sample()
+        let store = ScanFixtureStore()
+        for count in [1, 25 * 1024 * 1024 + 1] {
+            try Data(count: count).write(to: file)
+            do {
+                _ = try await AppViewModel().saveScan(draft, appState: state, actorID: draft.userId,
+                                                      transfer: VaultScanTransfer(), repository: store)
+                XCTFail("Invalid PDF accepted")
+            } catch let error as VaultScanError {
+                XCTAssertEqual(error, count == 1 ? .unreadable : .tooLarge)
+            }
+        }
+        XCTAssertEqual(store.uploads, 0)
+        XCTAssertNil(store.row)
     }
 }

@@ -67,6 +67,7 @@ struct DocumentListView: View {
     @State private var isScanning = false
     @State private var isProcessingScan = false
     @State private var capturedPages: [UIImage] = []
+    @State private var scanActorID: UUID?
     @State private var scanDraft: CompanyDocument?
     @State private var scanFileToDiscard: URL?
     @State private var savedScan: CompanyDocument?
@@ -247,7 +248,7 @@ struct DocumentListView: View {
         }
         .sheet(item: $scanDraft, onDismiss: finishScanReview) { doc in
             EditDocumentSheet(doc: doc, vm: vm, isNew: true, companyStructure: company.structure,
-                              onScanSaved: { savedScan = $0; scanFileToDiscard = nil })
+                              scanActorID: scanActorID, onScanSaved: { savedScan = $0 })
         }
         .fullScreenCover(isPresented: $isScanning, onDismiss: prepareCapturedScan) {
             DocumentScannerView(
@@ -345,7 +346,9 @@ struct DocumentListView: View {
             emptyState
         } else if selectedType == "All" {
             VStack(spacing: 10) {
-                ForEach(CompanyDocument.types(for: company.structure), id: \.self) { type in
+                let known = CompanyDocument.types(for: company.structure)
+                let extra = grouped.keys.filter { !known.contains($0) }.sorted()
+                ForEach(known + extra, id: \.self) { type in
                     if let docs = grouped[type], !docs.isEmpty {
                         ForEach(docs) { doc in
                             documentRow(for: doc)
@@ -483,6 +486,11 @@ struct DocumentListView: View {
             showPremiumUpgrade = true
             return
         }
+        guard let actor = appState.portfolioUserID else {
+            scanError = "Sign in again before scanning."
+            return
+        }
+        scanActorID = actor
         if aiConsentStatus == "unset" {
             showAIConsentAlert = true
         } else {
@@ -803,11 +811,10 @@ struct DocumentListView: View {
     }
 
     private func openDocument(_ doc: CompanyDocument) {
-        guard let docUrl = doc.url, !docUrl.isEmpty else { return }
-        
-        if docUrl.hasPrefix("/") || docUrl.hasPrefix("file://") {
-            let localURL = docUrl.hasPrefix("/") ? URL(fileURLWithPath: docUrl) : URL(string: docUrl)
-            if let localURL, FileManager.default.fileExists(atPath: localURL.path) {
+        guard let docUrl = doc.url, !docUrl.isEmpty else { documentOpenError = true; return }
+        if VaultLocalFile.isLocal(docUrl) {
+            if doc.userId == appState.portfolioUserID,
+               let localURL = try? VaultLocalFile.resolve(docUrl, documentID: doc.id) {
                 openURL = IdentifiableURL(url: localURL)
             } else {
                 documentOpenError = true
@@ -832,7 +839,7 @@ struct DocumentListView: View {
         capturedPages = []
         guard !pages.isEmpty else { return }
 
-        let reviewBeforeSaving = layout.isDuoDevice && usesV3Vault
+        guard let scanActorID, scanActorID == appState.portfolioUserID else { return }
         let useAI = aiConsentStatus == "yes"
         isProcessingScan = true
         Task { @MainActor in
@@ -858,9 +865,7 @@ struct DocumentListView: View {
             }
 
             let name = suggestion?["name"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if reviewBeforeSaving || suggestion != nil {
-                draft.name = name.flatMap { $0.isEmpty ? nil : $0 } ?? "Scanned Document"
-            }
+            draft.name = name.flatMap { $0.isEmpty ? nil : $0 } ?? "Scanned Document"
             let category = suggestion?["category"] ?? "Other"
             draft.type = usesExpandedVaultDesign && CompanyDocument.landscapeVaultType(for: category) == "Health"
                 ? "Health" : CompanyDocument.normalizeType(category)
@@ -868,13 +873,12 @@ struct DocumentListView: View {
             draft.notes = suggestion?["notes"]
             draft.url = pdf.absoluteString
 
-            if reviewBeforeSaving {
-                scanFileToDiscard = pdf
-                scanDraft = draft
-            } else {
-                vm.saveDoc(draft, appState: appState)
-                editingDoc = draft
+            guard scanActorID == appState.portfolioUserID else {
+                try? FileManager.default.removeItem(at: pdf)
+                return
             }
+            scanFileToDiscard = pdf
+            scanDraft = draft
         }
     }
 
@@ -885,6 +889,7 @@ struct DocumentListView: View {
             self.scanFileToDiscard = nil
         }
 
+        scanActorID = nil
         guard let document = savedScan else { return }
         savedScan = nil
         vm.searchQuery = ""
@@ -894,7 +899,7 @@ struct DocumentListView: View {
         receiptCategory = "All categories"
         selectType(category)
         revealScannedDocumentID = document.id
-        openDocumentDetails(document)
+        if usesV3Vault { openDocumentDetails(document) } else { openDocument(document) }
     }
 }
 
@@ -1452,6 +1457,7 @@ struct EditDocumentSheet: View {
     @Bindable var vm: AppViewModel
     let isNew: Bool
     let companyStructure: String
+    var scanActorID: UUID? = nil
     var onScanSaved: ((CompanyDocument) -> Void)? = nil
 
     private var isScanReview: Bool { onScanSaved != nil }
@@ -1469,7 +1475,10 @@ struct EditDocumentSheet: View {
     @State private var showRemoveFileConfirmation = false
     @State private var showShareSheet = false
     @State private var linkedBusinessReview: BusinessExpenseReview?
+    @State private var scanTransfer = VaultScanTransfer()
     @State private var isSaving = false
+    @State private var showRecovery = false
+    @State private var showUnsupportedFile = false
     @State private var saveError: String?
     @State private var showSaveError = false
 
@@ -1705,10 +1714,10 @@ struct EditDocumentSheet: View {
                                     .foregroundStyle(Color(hex: "#C1AA78"))
 
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Local File / Scan")
+                                    Text(VaultLocalFile.isLocal(url) ? "On this device" : "Vault file")
                                         .font(.system(size: 13, weight: .bold))
                                         .foregroundStyle(.white)
-                                    Text(url)
+                                    Text(doc.name)
                                         .font(.system(size: 10))
                                         .foregroundStyle(Color.white.opacity(0.5))
                                         .lineLimit(1)
@@ -1852,6 +1861,52 @@ struct EditDocumentSheet: View {
         }
     }
 
+    @ViewBuilder
+    private var attachmentPreview: some View {
+        if let path = doc.url, !path.isEmpty {
+            if let link = DataRepository.externalDocumentURL(path), link.host != nil {
+                Link(destination: link) { Label("Open link", systemImage: "link") }
+            } else if inputMode == 0 || isScanReview {
+                PhoneReviewPanel(title: isScanReview ? Text("Scanned PDF") : Text("Attachment")) {
+                    PhoneVaultFile(path: path, documentID: doc.id, ownerID: scanActorID ?? doc.userId,
+                                   documentName: doc.name, allowsSharing: !isScanReview,
+                                   onOpenOriginal: { showUnsupportedFile = true })
+                    if !isNew, !isViewer, canManageSharedFile, !isDirty, VaultLocalFile.isLocal(path),
+                       let file = try? VaultLocalFile.resolve(path, documentID: doc.id),
+                       file.lastPathComponent == "Scan-\(doc.id.uuidString).pdf" {
+                        Button("Sync scan to Vault") { showRecovery = true }
+                            .confirmationDialog("Upload this scan to the Vault?", isPresented: $showRecovery,
+                                                titleVisibility: .visible) {
+                                Button("Upload scan") { syncOriginalScan() }
+                            } message: {
+                                Text("People with access to this document will be able to open the PDF. The original stays on this device.")
+                            }
+                    }
+                }
+                .alert("Preview unavailable", isPresented: $showUnsupportedFile) {
+                    Button("OK", role: .cancel) {}
+                } message: { Text("Use Share file to open this attachment in another app.") }
+            }
+        }
+    }
+
+    private func syncOriginalScan() {
+        guard let actor = appState.portfolioUserID, actor == doc.userId, !isSaving else { return }
+        // This row already counts toward the document limit. Repair only its existing attachment.
+        isSaving = true
+        Task { @MainActor in
+            defer { isSaving = false }
+            do {
+                doc = try await vm.saveScan(doc, appState: appState, actorID: actor,
+                                            transfer: scanTransfer, recovering: true)
+                snapshot = currentSnapshot
+            } catch {
+                saveError = (error as? VaultScanError)?.localizedDescription ?? DocumentFileFailure.message(for: error)
+                showSaveError = true
+            }
+        }
+    }
+
     private func saveDocument() {
         guard !isSaving else { return }
         var draft = doc
@@ -1863,11 +1918,20 @@ struct EditDocumentSheet: View {
         Task { @MainActor in
             defer { isSaving = false }
             do {
-                try await vm.saveDocumentConfirmed(draft, appState: appState)
-                onScanSaved?(draft)
+                if let onScanSaved {
+                    guard let scanActorID else { throw CancellationError() }
+                    let saved = try await vm.saveScan(draft, appState: appState, actorID: scanActorID, transfer: scanTransfer)
+                    onScanSaved(saved)
+                } else {
+                    try await vm.saveDocumentConfirmed(draft, appState: appState)
+                }
                 dismiss()
             } catch {
-                saveError = ResourceSaveFailure.message(for: error, resource: "document")
+                saveError = (error as? VaultScanError)?.localizedDescription
+                    ?? ResourceSaveFailure.message(for: error, resource: "document")
+                if isScanReview, !canManageSharedFile, scanTransfer.attemptedWrite, !(error is VaultScanError) {
+                    saveError = "The shared document may already exist. Retry Save to finish attaching the PDF, or check the Vault before scanning again."
+                }
                 showSaveError = true
             }
         }
@@ -1883,13 +1947,10 @@ struct EditDocumentSheet: View {
                     VStack(spacing: phoneEditor ? PhoneBentoSpacing.section : 16) {
                         SharedItemOverrideBanner(resourceId: doc.id, defaultCompanyId: doc.companyId)
 
-                        Group {
-                            if isScanReview, let path = doc.url {
-                                PhoneReviewPanel(title: Text("Scanned PDF")) {
-                                    PhoneVaultFile(path: path, documentName: doc.name, allowsSharing: false, onOpenOriginal: {})
-                                }
-                            }
+                        attachmentPreview
+                            .disabled(isSaving || isUploading)
 
+                        Group {
                             if phoneEditor { phoneInfo } else { legacyInfo }
 
                             if !isScanReview { attachmentSection }
@@ -1988,7 +2049,7 @@ struct EditDocumentSheet: View {
             .navigationTitle(editorTitle)
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
-                if phoneEditor, snapshot != nil { return }
+                if snapshot != nil { return }
                 snapshot = currentSnapshot
                 if !isNew && !canManageSharedFile {
                     Task {
@@ -2002,7 +2063,7 @@ struct EditDocumentSheet: View {
                     df.dateFormat = "MMM d, yyyy"
                     doc.uploadDate = df.string(from: Date())
                 }
-                if phoneEditor { snapshot = currentSnapshot }
+                snapshot = currentSnapshot
                 if let url = doc.url, url.hasPrefix("http"),
                    !url.contains("/CompanyDocuments/") {
                     inputMode = 1
@@ -2135,7 +2196,7 @@ struct EditDocumentSheet: View {
                             }
                         }
                     }
-                case .failure(let error):
+                case .failure:
                     uploadError = "Miloom couldn’t open the selected file. Choose it again from Files."
                 }
             }
@@ -2181,7 +2242,7 @@ struct EditDocumentSheet: View {
                             Button(isSaving ? "Saving…" : "Save", action: saveDocument)
                                 .font(.system(size: 15, weight: .black))
                                 .foregroundStyle(isDirty ? Color.green : .white)
-                                .disabled(isUploading || isSaving)
+                                .disabled(isUploading || isSaving || (isScanReview && !canSaveV3Document))
                         }
                     }
                 }
@@ -2226,7 +2287,12 @@ struct DocumentViewerView: View {
                     
                     Group {
                         if isPDF {
-                            PDFKitView(url: url)
+                            if let pdf = PDFDocument(url: url), !pdf.isLocked, pdf.pageCount > 0 {
+                                PDFKitView(document: pdf)
+                            } else {
+                                ContentUnavailableView("Can’t open PDF", systemImage: "doc",
+                                                       description: Text("Check that the file is readable and unlocked."))
+                            }
                         } else if let uiImage = UIImage(contentsOfFile: url.path) {
                             ScrollView([.horizontal, .vertical]) {
                                 Image(uiImage: uiImage)
@@ -2271,12 +2337,12 @@ struct DocumentViewerView: View {
 }
 
 struct PDFKitView: UIViewRepresentable {
-    let url: URL
+    let document: PDFDocument
     @Environment(\.verticalScrollIndicatorVisibility) private var verticalIndicatorVisibility
     
     func makeUIView(context: Context) -> MiloomPDFView {
         let pdfView = MiloomPDFView()
-        pdfView.document = PDFDocument(url: url)
+        pdfView.document = document
         pdfView.autoScales = true
         pdfView.backgroundColor = UIColor(red: 0.09, green: 0.09, blue: 0.09, alpha: 1.0)
         return pdfView

@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import VisionKit
 
 struct BusinessExpenseReviewSheet: View {
     var initialReview: BusinessExpenseReview? = nil
@@ -86,10 +87,17 @@ struct BusinessExpenseReviewSheet: View {
             .sheet(isPresented: $showScanner) {
                 DocumentScannerView(onCancel: { showScanner = false }, onComplete: { images in
                     showScanner = false
-                    if let url = DocumentProcessor.shared.generatePDF(from: images, filename: "expense-receipt") {
-                        do { receiptData = try Data(contentsOf: url); receiptName = "receipt.pdf"; receiptType = "application/pdf"; try? FileManager.default.removeItem(at: url); uploadReceipt() }
-                        catch { model.error = error.localizedDescription }
-                    } else { model.error = "Could not create the receipt PDF. Please try again." }
+                    guard !images.isEmpty, let url = DocumentProcessor.shared.generatePDF(from: images) else {
+                        model.error = "Could not create the receipt PDF. Please try again."
+                        return
+                    }
+                    defer { try? FileManager.default.removeItem(at: url) }
+                    do {
+                        receiptData = try Data(contentsOf: url)
+                        receiptName = "receipt.pdf"
+                        receiptType = "application/pdf"
+                        uploadReceipt()
+                    } catch { model.error = "Could not read the receipt. Please try scanning again." }
                 }, onError: { error in showScanner = false; model.error = error.localizedDescription })
             }
             .sheet(isPresented: Binding(get: { documentURL != nil }, set: { if !$0 { documentURL = nil } })) {
@@ -241,7 +249,9 @@ struct BusinessExpenseReviewSheet: View {
                     }.buttonStyle(.borderless)
                 }
                 Button("Upload receipt") { showImporter = true }
-                Button("Scan receipt") { showScanner = true }
+                if VNDocumentCameraViewController.isSupported {
+                    Button("Scan receipt") { showScanner = true }
+                }
             } else { Text("Confirm the Entity first, then attach a receipt.").font(.footnote).foregroundStyle(.secondary) }
             if receiptData != nil {
                 Text("\(receiptName) — not uploaded yet").font(.footnote).foregroundStyle(.orange)

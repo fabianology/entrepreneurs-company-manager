@@ -32,8 +32,8 @@ struct PhoneDocumentDetail: View {
                         if let link = DataRepository.externalDocumentURL(path), let host = link.host {
                             linkCard(link, host: host)
                         } else {
-                            PhoneVaultFile(path: path, documentName: doc.name, onOpenOriginal: onOpen)
-                                .id(path)
+                            PhoneVaultFile(path: path, documentID: doc.id, ownerID: doc.userId,
+                                           documentName: doc.name, onOpenOriginal: onOpen)
                         }
                     } else {
                         Text("No attachment").foregroundStyle(PhoneBentoStyle.secondaryInk)
@@ -152,29 +152,92 @@ private struct VaultOpenLabel: View {
 
 struct PhoneVaultFile: View {
     let path: String
+    let documentID: UUID
+    let ownerID: UUID
     let documentName: String
     var allowsSharing = true
     let onOpenOriginal: () -> Void
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        let source = VaultPreviewSource(path: path, documentID: documentID, ownerID: ownerID,
+                                        viewerID: appState.portfolioUserID)
+        VaultAttachmentPreview(source: source, documentName: documentName, allowsSharing: allowsSharing,
+                               onOpenOriginal: onOpenOriginal)
+            // A replacement or account change must also dismiss the old file and clear its share URL.
+            .id(source)
+    }
+}
+
+private struct VaultPreviewSource: Hashable {
+    let path: String
+    let documentID: UUID
+    let ownerID: UUID
+    let viewerID: UUID?
+}
+
+private enum VaultPreviewFailure: Error {
+    case local, sharedLocal, remote, invalidPDF, lockedPDF
+
+    var message: LocalizedStringKey {
+        switch self {
+        case .local: "This device can’t find the original file. Upload it from the device that saved it or attach another copy."
+        case .sharedLocal: "Ask the document owner to upload the file from the device that saved it."
+        case .remote: "Couldn’t download this file. Check your connection and confirm you still have access."
+        case .invalidPDF: "This PDF is empty or damaged. Attach another copy or scan it again."
+        case .lockedPDF: "This PDF is password protected. Attach an unlocked copy to preview it."
+        }
+    }
+}
+
+private struct VaultAttachmentPreview: View {
+    let source: VaultPreviewSource
+    let documentName: String
+    let allowsSharing: Bool
+    let onOpenOriginal: () -> Void
 
     @State private var file: VaultPreviewFile?
-    @State private var failed = false
+    @State private var failure: VaultPreviewFailure?
+    @State private var retry = false
     @State private var showViewer = false
     @State private var quickLookURL: URL?
 
     private var filename: String {
-        file?.url.lastPathComponent ?? URL(fileURLWithPath: DataRepository.companyDocumentStorageReadPath(path) ?? path).lastPathComponent
+        file?.url.lastPathComponent ?? URL(fileURLWithPath: DataRepository.companyDocumentStorageReadPath(source.path) ?? source.path).lastPathComponent
     }
     private var isPDF: Bool { file?.pageCount != nil || (filename as NSString).pathExtension.lowercased() == "pdf" }
 
     private var displayTitle: String {
         let stem = (filename as NSString).deletingPathExtension
-        let isGeneratedScan = isPDF && stem.hasPrefix("Scan-") && UUID(uuidString: String(stem.dropFirst(5))) != nil
-        return !allowsSharing || isGeneratedScan ? documentName : filename
+        let isGenerated = UUID(uuidString: stem) != nil ||
+            (isPDF && stem.hasPrefix("Scan-") && UUID(uuidString: String(stem.dropFirst(5))) != nil)
+        return (!allowsSharing || isGenerated) && !documentName.isEmpty ? documentName : filename
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            openAttachment
+            if let failure = failure ?? file?.previewFailure {
+                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                    Label(failure.message, systemImage: "exclamationmark.triangle")
+                        .font(PhoneBentoStyle.rowSubtitle)
+                        .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if failure == .remote || failure == .local {
+                        Button {
+                            self.failure = nil
+                            retry.toggle()
+                        } label: {
+                            VaultOpenLabel(title: "Try again").frame(minHeight: 44)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("vault.detail.retry")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(PhoneBentoSpacing.panelInset)
+            } else {
+                openAttachment
+            }
             if allowsSharing, let file {
                 Divider()
                 VaultShareRow(url: file.url, isFile: true)
@@ -186,22 +249,25 @@ struct PhoneVaultFile: View {
             }
         }
         .quickLookPreview($quickLookURL)
-        .task(id: path) {
+        .task(id: retry) {
+            guard file == nil, failure == nil else { return }
             do {
-                let result = try await VaultPreviewFile.load(path: path, title: documentName)
+                let result = try await VaultPreviewFile.load(source: source, title: documentName)
                 try Task.checkCancellation()
                 file = result
             } catch {
-                if !Task.isCancelled { failed = true }
+                guard !Task.isCancelled else { return }
+                failure = (error as? VaultPreviewFailure) ?? (VaultLocalFile.isLocal(source.path) ? .local : .remote)
             }
         }
     }
 
     private var openAttachment: some View {
         Button {
-            guard let file else { onOpenOriginal(); return }
-            if !isPDF, file.image == nil, QLPreviewController.canPreview(file.url as NSURL) {
-                quickLookURL = file.url
+            guard let file else { return }
+            if !isPDF, file.image == nil {
+                if QLPreviewController.canPreview(file.url as NSURL) { quickLookURL = file.url }
+                else { onOpenOriginal() }
             } else { showViewer = true }
         } label: {
             VStack(alignment: .leading, spacing: 0) {
@@ -213,7 +279,7 @@ struct PhoneVaultFile: View {
                     } else {
                         ZStack {
                             PhoneBentoStyle.tile
-                            if file == nil && !failed { MiloomLoadingIndicator("Loading preview") }
+                            if file == nil { MiloomLoadingIndicator("Loading preview") }
                             else { Label("Preview unavailable", systemImage: "doc").foregroundStyle(PhoneBentoStyle.secondaryInk) }
                         }
                     }
@@ -236,7 +302,7 @@ struct PhoneVaultFile: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("vault.detail.openFile")
-        .disabled(!allowsSharing && file == nil)
+        .disabled(file == nil)
         .contextMenu {
             if allowsSharing, let file { ShareLink(item: file.url) { Label("Share file", systemImage: "square.and.arrow.up") } }
         }
@@ -248,14 +314,23 @@ private final class VaultPreviewFile {
     let url: URL
     let image: UIImage?
     let pageCount: Int?
+    private(set) var previewFailure: VaultPreviewFailure?
     private let temporaryDirectory: URL?
 
     private init(url: URL, temporaryDirectory: URL?, title: String) {
         self.url = url
         self.temporaryDirectory = temporaryDirectory
-        if url.pathExtension.lowercased() == "pdf", let pdf = PDFDocument(url: url) {
-            pageCount = pdf.pageCount
-            image = pdf.page(at: 0).map { Self.thumbnail(of: $0, title: title) }
+        if url.pathExtension.lowercased() == "pdf" {
+            let pdf = PDFDocument(url: url)
+            if let pdf, !pdf.isLocked, pdf.pageCount > 0, let page = pdf.page(at: 0) {
+                pageCount = pdf.pageCount
+                image = Self.thumbnail(of: page, title: title)
+            } else {
+                // Keep the original available for export even if PDFKit cannot render it.
+                pageCount = nil
+                image = nil
+                previewFailure = pdf?.isLocked == true ? .lockedPDF : .invalidPDF
+            }
         } else {
             pageCount = nil
             let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -283,14 +358,16 @@ private final class VaultPreviewFile {
         return cg.cropping(to: region).map { UIImage(cgImage: $0) } ?? thumbnail
     }
 
-    static func load(path: String, title: String) async throws -> VaultPreviewFile {
-        let local = path.hasPrefix("/") ? URL(fileURLWithPath: path) : URL(string: path)
-        if let local, local.isFileURL {
-            guard FileManager.default.isReadableFile(atPath: local.path) else { throw URLError(.fileDoesNotExist) }
+    static func load(source: VaultPreviewSource, title: String) async throws -> VaultPreviewFile {
+        if VaultLocalFile.isLocal(source.path) {
+            guard source.viewerID == source.ownerID else { throw VaultPreviewFailure.sharedLocal }
+            guard let local = try VaultLocalFile.resolve(source.path, documentID: source.documentID) else {
+                throw VaultPreviewFailure.local
+            }
             return VaultPreviewFile(url: local, temporaryDirectory: nil, title: title)
         }
 
-        let signed = try await DataRepository.shared.getSignedUrl(for: path)
+        let signed = try await DataRepository.shared.getSignedUrl(for: source.path)
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let (download, response) = try await session.download(from: signed)
@@ -303,6 +380,7 @@ private final class VaultPreviewFile {
         do {
             let url = directory.appendingPathComponent(signed.lastPathComponent)
             try FileManager.default.moveItem(at: download, to: url)
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
             return VaultPreviewFile(url: url, temporaryDirectory: directory, title: title)
         } catch {
             try? FileManager.default.removeItem(at: directory)

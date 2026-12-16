@@ -500,22 +500,91 @@ final class AppViewModel {
         return CompanyDocument(userId: userId, companyId: companyId)
     }
 
-    func saveDoc(_ doc: CompanyDocument, appState: AppState) {
-        guard canEdit(companyId: doc.companyId, resourceType: "document", resourceId: doc.id, appState: appState) else { return }
-        if let idx = appState.documents.firstIndex(where: { $0.id == doc.id }) {
-            let original = appState.documents[idx]
-            appState.documents[idx] = doc
-            Task {
-                do { try await DataRepository.shared.updateDocument(doc) }
-                catch { await MainActor.run { if let currentIdx = appState.documents.firstIndex(where: { $0.id == doc.id }) { appState.documents[currentIdx] = original }; appState.error = "Failed to update document." } }
-            }
-        } else {
-            appState.documents.append(doc)
-            Task {
-                do { try await DataRepository.shared.insertDocument(doc) }
-                catch { await MainActor.run { appState.documents.removeAll { $0.id == doc.id }; appState.error = "Failed to add document." } }
+    /// A scan stays in its review sheet until both storage and the document
+    /// row are confirmed. Never send the device's local URL to Postgres.
+    @MainActor
+    func saveScan(
+        _ draft: CompanyDocument, appState: AppState, actorID: UUID,
+        transfer: VaultScanTransfer, recovering: Bool = false,
+        repository: VaultScanRepository = DataRepository.shared
+    ) async throws -> CompanyDocument {
+        func checkAccess() throws {
+            guard actorID == appState.portfolioUserID, !Task.isCancelled else { throw CancellationError() }
+            guard appState.companies.contains(where: { $0.id == draft.companyId && $0.userId == draft.userId }),
+                  canEdit(companyId: draft.companyId, resourceType: "document", resourceId: draft.id, appState: appState),
+                  !recovering || actorID == draft.userId,
+                  draft.visibility != "owner_private" || actorID == draft.userId else {
+                throw URLError(.noPermissionsToReadFile)
             }
         }
+        try checkAccess()
+        guard let raw = draft.url, let file = try VaultLocalFile.resolve(raw, documentID: draft.id),
+              file.lastPathComponent == "Scan-\(draft.id.uuidString).pdf" else {
+            throw URLError(.fileDoesNotExist)
+        }
+        let bytes = try await VaultScanTransfer.readPDF(file)
+        try checkAccess()
+        var saved = draft
+        saved.url = nil
+        let shared = draft.userId != actorID
+        // An interrupted insert/finalize can already have committed. Reconcile
+        // by document ID before retrying and never replace a different file.
+        var existing: CompanyDocument?
+        if transfer.attemptedWrite {
+            existing = try await repository.scanRecord(draft.id)
+            try checkAccess()
+            if let existing {
+                guard existing.userId == draft.userId, existing.companyId == draft.companyId else {
+                    throw URLError(.noPermissionsToReadFile)
+                }
+                if let path = existing.url, path != raw {
+                    guard path == transfer.uploadedPath else { throw VaultScanError.changed }
+                    saved = existing
+                }
+            }
+        }
+        if saved.url == nil {
+            // Delegated uploads require a real document ID and use the server's
+            // reservation/finalize RPC. An owner can upload before inserting.
+            if shared && existing == nil {
+                transfer.attemptedWrite = true
+                try await repository.insertDocument(saved)
+                try checkAccess()
+            } else if shared, let existing, existing != saved {
+                try await repository.updateDocument(saved)
+                try checkAccess()
+            }
+            if transfer.uploadedPath == nil {
+                transfer.uploadedPath = try await repository.uploadScan(bytes, document: saved, actorID: actorID)
+                try checkAccess()
+            }
+            guard let path = transfer.uploadedPath,
+                  DataRepository.companyDocumentStoragePath(path) != nil else { throw URLError(.badURL) }
+            saved.url = path
+            if !shared {
+                try await repository.verifyScanAccess(path)
+                try checkAccess()
+                transfer.attemptedWrite = true
+                if recovering {
+                    saved = try await repository.replaceLocalScan(draft, with: path)
+                } else {
+                    guard existing == nil else { throw VaultScanError.changed }
+                    try await repository.insertDocument(saved)
+                }
+            }
+        }
+        try checkAccess()
+        if shared {
+            guard let path = saved.url else { throw URLError(.badURL) }
+            try await repository.verifyScanAccess(path)
+            try checkAccess()
+        }
+        if let index = appState.documents.firstIndex(where: { $0.id == saved.id }) {
+            appState.documents[index] = saved
+        } else {
+            appState.documents.append(saved)
+        }
+        return saved
     }
 
     // Edit sheets must wait for the server receipt before dismissing. In
@@ -535,7 +604,11 @@ final class AppViewModel {
             ])
         }
         let actorID = appState.portfolioUserID
-        let exists = appState.documents.contains { $0.id == doc.id }
+        let previous = appState.documents.first { $0.id == doc.id }
+        if let path = doc.url, VaultLocalFile.isLocal(path), previous?.url != path {
+            throw URLError(.badURL)
+        }
+        let exists = previous != nil
         try await persist(doc, exists)
         guard appState.portfolioUserID == actorID else { throw CancellationError() }
         if let index = appState.documents.firstIndex(where: { $0.id == doc.id }) {

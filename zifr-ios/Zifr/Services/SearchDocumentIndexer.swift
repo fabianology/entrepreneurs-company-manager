@@ -31,7 +31,7 @@ final class SearchDocumentIndexer {
             if completed[document.id] == document.url, appState.searchDocumentPages.contains(where: { $0.documentID == document.id && $0.sourceURL == document.url }) { indexed += 1; continue }
             appState.searchDocumentStatus = "Indexing document \(indexed + unavailable + limited + 1) of \(documents.count) on this device…"
             do {
-                let data = try await Self.load(document)
+                let data = try await Self.load(document, userID: userID)
                 let extraction = Task.detached(priority: .utility) { try Self.extract(data, documentID: document.id, sourceURL: document.url) }
                 let result = try await withTaskCancellationHandler(operation: { try await extraction.value }, onCancel: { extraction.cancel() })
                 guard !Task.isCancelled, generation == run, appState.portfolioUserID == userID,
@@ -52,12 +52,16 @@ final class SearchDocumentIndexer {
         appState.searchDocumentStatus = "Document text: \(indexed) complete, \(limited) partial, \(unavailable) unavailable. PDF and image OCR stay on device."
     }
 
-    nonisolated static func load(_ document: CompanyDocument) async throws -> Data {
+    nonisolated static func load(_ document: CompanyDocument, userID: UUID) async throws -> Data {
         guard let path = document.url, !path.isEmpty else { throw URLError(.fileDoesNotExist) }
         let url: URL
-        if path.hasPrefix("/") { url = URL(fileURLWithPath: path) }
-        else if let local = URL(string: path), local.isFileURL { url = local }
-        else if let external = DataRepository.externalDocumentURL(path) { url = external }
+        if VaultLocalFile.isLocal(path) {
+            guard document.userId == userID else { throw URLError(.noPermissionsToReadFile) }
+            guard let local = try VaultLocalFile.resolve(path, documentID: document.id) else {
+                throw URLError(.fileDoesNotExist)
+            }
+            url = local
+        } else if let external = DataRepository.externalDocumentURL(path) { url = external }
         else { url = try await DataRepository.shared.getSignedUrl(for: path) }
         let maximumBytes = 25 * 1024 * 1024
         if url.isFileURL {
@@ -121,6 +125,7 @@ final class SearchDocumentIndexer {
 struct SearchDocumentViewer: View {
     let document: CompanyDocument
     let page: Int
+    @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @State private var data: Data?
     @State private var failed = false
@@ -133,9 +138,16 @@ struct SearchDocumentViewer: View {
             }
             .navigationTitle(document.name).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .task {
-                do { let result = try await SearchDocumentIndexer.load(document); try Task.checkCancellation(); data = result }
-                catch { if !Task.isCancelled { failed = true } }
+            .task(id: document) {
+                data = nil
+                failed = false
+                guard let userID = appState.portfolioUserID else { failed = true; return }
+                do {
+                    let result = try await SearchDocumentIndexer.load(document, userID: userID)
+                    try Task.checkCancellation()
+                    guard appState.portfolioUserID == userID else { return }
+                    data = result
+                } catch { if !Task.isCancelled { failed = true } }
             }
         }.privacySensitive()
     }

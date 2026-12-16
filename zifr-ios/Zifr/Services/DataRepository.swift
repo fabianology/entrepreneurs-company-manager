@@ -1512,16 +1512,10 @@ class DataRepository {
                 // Do not restore a deleted row or report its deletion as failed.
                 AppDiagnostics.failure("documents", "cleanup_deleted_document", error: error)
             }
-        } else if fileURL.hasPrefix("file://") || fileURL.hasPrefix("/") {
-            guard let documents = FileManager.default.urls(
-                for: .documentDirectory, in: .userDomainMask
-            ).first else { return }
-            let path = fileURL.hasPrefix("file://") ? URL(string: fileURL)?.path ?? "" : fileURL
-            let candidate = URL(fileURLWithPath: path).standardizedFileURL.path
-            let root = documents.standardizedFileURL.path + "/"
-            if candidate.hasPrefix(root) {
-                try? FileManager.default.removeItem(atPath: candidate)
-            }
+        } else if let scan = try? VaultLocalFile.resolve(fileURL, documentID: id),
+                  scan.lastPathComponent == "Scan-\(id.uuidString).pdf" {
+            // Older display-name paths can refer to more than one document.
+            try? FileManager.default.removeItem(at: scan)
         }
     }
     
@@ -4837,5 +4831,44 @@ extension DataRepository {
         AppDiagnostics.duration("data", name, seconds: time)
         
         return result
+    }
+}
+
+protocol VaultScanRepository {
+    func insertDocument(_ document: CompanyDocument) async throws
+    func updateDocument(_ document: CompanyDocument) async throws
+    func scanRecord(_ id: UUID) async throws -> CompanyDocument?
+    func uploadScan(_ bytes: Data, document: CompanyDocument, actorID: UUID) async throws -> String
+    func verifyScanAccess(_ path: String) async throws
+    func replaceLocalScan(_ original: CompanyDocument, with path: String) async throws -> CompanyDocument
+}
+
+extension DataRepository: VaultScanRepository {
+    func scanRecord(_ id: UUID) async throws -> CompanyDocument? {
+        let rows: [CompanyDocument] = try await client.from("company_documents")
+            .select().eq("id", value: id).execute().value
+        return rows.first
+    }
+
+    func uploadScan(_ bytes: Data, document: CompanyDocument, actorID: UUID) async throws -> String {
+        guard try await client.auth.session.user.id == actorID else { throw CancellationError() }
+        return try await uploadDocumentFile(
+            fileData: bytes, fileName: "scan.pdf", contentType: "application/pdf",
+            ownerUserID: document.userId, documentID: document.id
+        )
+    }
+
+    func verifyScanAccess(_ path: String) async throws {
+        _ = try await getSignedUrl(for: path)
+    }
+
+    func replaceLocalScan(_ original: CompanyDocument, with path: String) async throws -> CompanyDocument {
+        guard let raw = original.url, VaultLocalFile.isLocal(raw) else { throw VaultScanError.changed }
+        let rows: [CompanyDocument] = try await client.from("company_documents")
+            .update(["url": path]).eq("id", value: original.id)
+            .eq("user_id", value: original.userId).eq("url", value: raw)
+            .select().execute().value
+        guard let row = rows.first, row.url == path else { throw VaultScanError.changed }
+        return row
     }
 }

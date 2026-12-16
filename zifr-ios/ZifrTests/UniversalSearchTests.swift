@@ -2021,3 +2021,52 @@ extension UniversalSearchTests {
         XCTAssertEqual(coverage(tomorrow), .atRisk)
     }
 }
+
+extension UniversalSearchTests {
+    func testVaultScanFollowsContainerChangeOnlyForItsOwnerAndDocument() async throws {
+        let id = UUID()
+        let name = "Scan-\(id.uuidString)"
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 32)).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+        }
+        let original = try XCTUnwrap(DocumentProcessor.shared.generatePDF(from: [image, image], filename: name))
+        defer { try? FileManager.default.removeItem(at: original) }
+        let stale = "file:///previous/Application/\(UUID().uuidString)/Documents/\(name).pdf"
+        XCTAssertEqual(try VaultLocalFile.resolve(stale, documentID: id)?.path, original.path)
+        XCTAssertThrowsError(try VaultLocalFile.resolve(stale, documentID: UUID()))
+        XCTAssertThrowsError(try VaultLocalFile.resolve(original.path, documentID: UUID()))
+
+        let document = CompanyDocument(id: id, userId: owner, companyId: UUID(), url: stale)
+        let data = try await SearchDocumentIndexer.load(document, userID: owner)
+        XCTAssertEqual(PDFDocument(data: data)?.pageCount, 2)
+        do {
+            _ = try await SearchDocumentIndexer.load(document, userID: UUID())
+            XCTFail("A collaborator cannot read a local file from a shared row.")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .noPermissionsToReadFile)
+        }
+    }
+
+    func testVaultLegacyFilesRequireExactPathsAndRejectSymlinks() throws {
+        let manager = FileManager.default
+        let documents = try XCTUnwrap(manager.urls(for: .documentDirectory, in: .userDomainMask).first)
+        let id = UUID()
+        let original = documents.appendingPathComponent("Annual report #\(id).pdf")
+        let alias = documents.appendingPathComponent("Scan-\(id.uuidString).pdf")
+        try Data([1]).write(to: original)
+        defer { try? manager.removeItem(at: original) }
+        try manager.createSymbolicLink(at: alias, withDestinationURL: original)
+        defer { try? manager.removeItem(at: alias) }
+        for path in [original.path, original.absoluteString] {
+            XCTAssertEqual(try VaultLocalFile.resolve(path, documentID: id)?.path, original.path)
+        }
+        XCTAssertThrowsError(try VaultLocalFile.resolve(alias.path, documentID: id))
+        XCTAssertThrowsError(try VaultLocalFile.resolve("/previous/Documents/\(original.lastPathComponent)", documentID: id))
+        XCTAssertThrowsError(try VaultLocalFile.resolve("\(documents.path)/../Documents/\(original.lastPathComponent)", documentID: id))
+        XCTAssertThrowsError(try VaultLocalFile.resolve("file://host\(original.path)", documentID: id))
+        XCTAssertThrowsError(try VaultLocalFile.resolve("\(documents.path)/missing-\(id).pdf", documentID: id))
+        XCTAssertNil(try VaultLocalFile.resolve("\(owner)/\(id).pdf", documentID: id))
+        XCTAssertNil(try VaultLocalFile.resolve("https://example.test/report.pdf", documentID: id))
+    }
+}
