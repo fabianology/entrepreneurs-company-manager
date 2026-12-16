@@ -1,6 +1,5 @@
 import SwiftUI
 import PhotosUI
-import Supabase
 
 private enum NewEntityFlowStep: Int, CaseIterable {
     case identity
@@ -67,6 +66,7 @@ struct NewEntitySheet: View {
 
     @State private var isSavingEntity = false
     @State private var isFinalizing = false
+    @State private var bankImport = PlaidImportProgress()
     @State private var errorMessage: String?
     @State private var showingAbandonConnectionConfirmation = false
     @State private var showingDeleteConfirmation = false
@@ -83,7 +83,7 @@ struct NewEntitySheet: View {
     }
 
     private var isBusy: Bool {
-        isSavingEntity || isFinalizing
+        isSavingEntity || isFinalizing || bankImport.stage != nil
     }
 
     private var selectedAccounts: [PlaidService.PlaidAccount] {
@@ -207,6 +207,7 @@ struct NewEntitySheet: View {
                 }
             }
         }
+        .plaidImportOverlay(bankImport)
         .preferredColorScheme(.dark)
         .presentationDetents([.fraction(0.84)])
         .presentationDragIndicator(.visible)
@@ -680,6 +681,7 @@ struct NewEntitySheet: View {
                             accentColor: Color.zifrGreen,
                             foregroundColor: .white,
                             iconAssetName: "plaid_mark",
+                            importProgress: bankImport,
                             prepareForExchange: {
                                 try await prepareDraftForPlaidExchange()
                             },
@@ -771,7 +773,7 @@ struct NewEntitySheet: View {
 
             Button { saveSelectedAccounts() } label: {
                 HStack(spacing: 8) {
-                    if isFinalizing {
+                    if isFinalizing && plaidItemId == nil {
                         MiloomLoadingIndicator()
                     } else {
                         Image(systemName: "checkmark.circle.fill")
@@ -1124,22 +1126,13 @@ struct NewEntitySheet: View {
         isFinalizing = true
         Task { @MainActor in
             do {
-                try await vm.saveFinancialInstitutionCascade(
-                    institution: institution,
-                    cards: cards,
-                    loans: loans,
-                    appState: appState
-                )
-
-                if let plaidItemId {
-                    struct LinkRequest: Encodable {
-                        let item_id: String
-                        let institution_id: String
-                    }
-                    let request = LinkRequest(item_id: plaidItemId, institution_id: institution.id.uuidString)
-                    let options = FunctionInvokeOptions(body: try JSONEncoder().encode(request))
-                    try await SupabaseService.shared.client.functions.invoke("link-plaid-institution", options: options)
-                    try? await PlaidService.shared.syncLatestAvailableData(institutionId: institution.id)
+                try await bankImport.save(institution: institution, itemID: plaidItemId) {
+                    try await vm.saveFinancialInstitutionCascade(
+                        institution: institution,
+                        cards: cards,
+                        loans: loans,
+                        appState: appState
+                    )
                 }
 
                 isFinalizing = false

@@ -1,5 +1,4 @@
 import SwiftUI
-import Supabase
 
 struct AddFinancialWizard: View {
     @State var institution: Institution
@@ -36,6 +35,7 @@ struct AddFinancialWizard: View {
     @State private var isNewInstitution: Bool = true
     @State private var linkedPlaidItemId: String? = nil
     @State private var isSaving = false
+    @State private var bankImport = PlaidImportProgress()
 
     private enum PhoneEntry: String, CaseIterable {
         case existing = "Existing account"
@@ -186,7 +186,7 @@ struct AddFinancialWizard: View {
                     }
                     Button(action: saveAllAndDismiss) {
                         Group {
-                            if isSaving { MiloomLoadingIndicator() } else { Text("Save").font(.headline) }
+                            if isSaving && linkedPlaidItemId == nil { MiloomLoadingIndicator() } else { Text("Save").font(.headline) }
                         }.frame(maxWidth: .infinity, minHeight: 54)
                     }
                     .buttonStyle(MiloomSecondaryButtonStyle())
@@ -262,6 +262,8 @@ struct AddFinancialWizard: View {
                 loanEditor(isNew: isNewLoan, index: loanDraftIndex) { showLoanHUD = false }
             }
         }
+        .plaidImportOverlay(bankImport)
+        .interactiveDismissDisabled(bankImport.stage != nil)
     }
 
     private func accountEditor(isNew: Bool, index: Int?, close: @escaping () -> Void) -> some View {
@@ -394,7 +396,7 @@ struct AddFinancialWizard: View {
                                 saveAllAndDismiss()
                             } label: {
                                 Group {
-                                    if isSaving {
+                                    if isSaving && linkedPlaidItemId == nil {
                                         MiloomLoadingIndicator()
                                     } else {
                                         Text("Save").font(.system(size: 16, weight: .bold))
@@ -462,37 +464,20 @@ struct AddFinancialWizard: View {
         }
 
         isSaving = true
-        Task {
+        Task { @MainActor in
+            defer { isSaving = false }
             do {
-                try await vm.saveFinancialInstitutionCascade(
-                    institution: instToSave,
-                    cards: finalCards,
-                    loans: finalLoans,
-                    appState: appState
-                )
-
-                if let plaidItemId = linkedPlaidItemId {
-                struct LinkRequest: Encodable {
-                    let item_id: String
-                    let institution_id: String
+                try await bankImport.save(institution: instToSave, itemID: linkedPlaidItemId) {
+                    try await vm.saveFinancialInstitutionCascade(
+                        institution: instToSave,
+                        cards: finalCards,
+                        loans: finalLoans,
+                        appState: appState
+                    )
                 }
-                    let req = LinkRequest(item_id: plaidItemId, institution_id: instToSave.id.uuidString)
-                    let options = FunctionInvokeOptions(body: try JSONEncoder().encode(req))
-                    try await SupabaseService.shared.client.functions.invoke("link-plaid-institution", options: options)
-                    // Keep the initial transaction import after activation. The
-                    // backend reads cached balances, so this adds no Balance fee.
-                    try? await PlaidService.shared.syncLatestAvailableData(institutionId: instToSave.id)
-                }
-
-                await MainActor.run {
-                    isSaving = false
-                    dismiss()
-                }
+                dismiss()
             } catch {
-                await MainActor.run {
-                    isSaving = false
-                    appState.error = "The Plaid data could not be saved. Your connection is still available—tap Save to retry."
-                }
+                appState.error = "The Plaid data could not be saved. Your connection is still available—tap Save to retry."
             }
         }
     }
@@ -844,7 +829,7 @@ struct AddFinancialWizard: View {
     }
 
     private var plaidConnection: some View {
-        PlaidLinkButton(companyId: institution.companyId) { instName, plaidAccounts, plaidItemId in
+        PlaidLinkButton(companyId: institution.companyId, importProgress: bankImport) { instName, plaidAccounts, plaidItemId in
             UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
 
             // Auto-fill institution details

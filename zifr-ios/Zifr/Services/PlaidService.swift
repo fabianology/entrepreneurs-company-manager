@@ -106,6 +106,16 @@ class PlaidService {
         }
     }
     
+    func linkInstitution(itemID: String, institutionID: UUID) async throws {
+        struct LinkRequest: Encodable {
+            let item_id: String
+            let institution_id: String
+        }
+        let request = LinkRequest(item_id: itemID, institution_id: institutionID.uuidString)
+        let options = FunctionInvokeOptions(body: try JSONEncoder().encode(request))
+        try await client.functions.invoke("link-plaid-institution", options: options)
+    }
+
     /// Retrieves Plaid's available transactions, cached balances, and debt details.
     /// Does not request a forced bank refresh. Keep the existing backend contract
     /// so older installed versions receive the same lower-cost behavior.

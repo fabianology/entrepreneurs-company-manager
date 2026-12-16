@@ -1,6 +1,10 @@
 import XCTest
+import UIKit
+import struct Supabase.User
 import CryptoKit
 import class SwiftUI.ImageRenderer
+import class SwiftUI.UIHostingController
+import enum SwiftUI.ScenePhase
 import enum SwiftUI.DynamicTypeSize
 @testable import Zifr
 
@@ -2225,5 +2229,283 @@ final class PremiumEngineTests: XCTestCase {
 
     private func utcDate(_ value: String) -> Date {
         ISO8601DateFormatter().date(from: "\(value)T12:00:00Z")!
+    }
+}
+
+@MainActor
+final class PlaidLinkSessionTests: XCTestCase {
+    private func makeAuth(_ id: UUID) -> AuthViewModel {
+        let auth = AuthViewModel()
+        auth.currentUser = User(id: id, appMetadata: [:], userMetadata: [:], aud: "authenticated",
+                                createdAt: Date(), updatedAt: Date())
+        auth.isAuthenticated = true
+        return auth
+    }
+
+    private func hostWindow() throws -> UIWindow {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        return try XCTUnwrap(scene.keyWindow)
+    }
+
+    // A real round trip through a bank takes multiple display frames. Let UIKit
+    // finish presenting the privacy window before simulating the foreground event.
+    private func background(_ session: PlaidLinkSession, auth: AuthViewModel) async throws {
+        session.suspend(auth: auth)
+        try await Task.sleep(for: .milliseconds(100))
+    }
+
+    func testLockDeadlinesAndInactiveOnlyTransition() {
+        let start = Date()
+        func expired(_ minutes: Int, after seconds: Double, enabled: Bool = true) -> Bool {
+            PlaidLinkSession.shouldLock(since: start, now: start.addingTimeInterval(seconds),
+                                        minutes: minutes, biometricsEnabled: enabled)
+        }
+        XCTAssertTrue(expired(0, after: 0))
+        XCTAssertFalse(expired(1, after: 59))
+        XCTAssertTrue(expired(1, after: 60))
+        XCTAssertFalse(expired(5, after: 299))
+        XCTAssertTrue(expired(5, after: 300))
+        XCTAssertFalse(expired(0, after: 1, enabled: false))
+        XCTAssertFalse(PlaidLinkSession.shouldLock(since: nil, now: start, minutes: 0, biometricsEnabled: true))
+    }
+
+    func testImmediateLockDefersResultUntilOwnerUnlocksExactlyOnce() async throws {
+        let owner = UUID(), attempt = UUID()
+        let auth = makeAuth(owner)
+        let window = try hostWindow()
+        let delivered = expectation(description: "Bank response delivered once after unlock")
+        var promptCount = 0
+        let session = PlaidLinkSession { auth, valid in
+            promptCount += 1
+            XCTAssertFalse(valid(UUID()))
+            auth.isAuthenticated = valid(owner)
+        }
+        XCTAssertTrue(session.begin(attempt, owner: owner, window: window))
+        try await background(session, auth: auth)
+        XCTAssertTrue(session.isCovered)
+        XCTAssertFalse(window.isUserInteractionEnabled)
+        XCTAssertTrue(window.accessibilityElementsHidden)
+        var count = 0
+        session.receive(attempt, auth: auth) { count += 1; delivered.fulfill() }
+        XCTAssertEqual(count, 0)
+        auth.isAuthenticated = false
+        session.foreground(auth: auth)
+        session.foreground(auth: auth)
+        session.receive(attempt, auth: auth) { XCTFail("Duplicate callback") }
+        await fulfillment(of: [delivered], timeout: 2)
+        session.receive(attempt, auth: auth) { XCTFail("Late callback") }
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(promptCount, 1)
+        XCTAssertTrue(auth.isAuthenticated)
+        XCTAssertFalse(session.isCovered)
+        XCTAssertTrue(window.isUserInteractionEnabled)
+        XCTAssertFalse(window.accessibilityElementsHidden)
+        XCTAssertTrue(window.isKeyWindow)
+    }
+
+    func testBankPresentationSurvivesLockAboveThePresentingWindow() async throws {
+        let owner = UUID(), attempt = UUID()
+        let auth = makeAuth(owner)
+        let original = try hostWindow()
+        let scene = try XCTUnwrap(original.windowScene)
+        let host = UIWindow(windowScene: scene)
+        let root = UIViewController()
+        host.rootViewController = root
+        host.makeKeyAndVisible()
+        defer {
+            root.dismiss(animated: false)
+            host.isHidden = true
+            original.makeKey()
+        }
+        let bank = UIViewController()
+        await withCheckedContinuation { continuation in
+            root.present(bank, animated: false) { continuation.resume() }
+        }
+        let unlocked = expectation(description: "The same user unlocked Miloom")
+        let session = PlaidLinkSession { auth, valid in
+            auth.isAuthenticated = valid(owner)
+            unlocked.fulfill()
+        }
+        XCTAssertTrue(session.begin(attempt, owner: owner, window: host))
+        try await background(session, auth: auth)
+        auth.isAuthenticated = false
+        XCTAssertTrue(session.isCovered)
+        XCTAssertTrue(try XCTUnwrap(scene.keyWindow).windowLevel > host.windowLevel)
+        XCTAssertTrue(root.presentedViewController === bank)
+        session.foreground(auth: auth)
+        await fulfillment(of: [unlocked], timeout: 2)
+        XCTAssertTrue(host.isKeyWindow)
+        XCTAssertTrue(root.presentedViewController === bank)
+        session.receive(attempt, auth: auth) {}
+    }
+
+    func testFailedUnlockKeepsLinkCoveredAndAllowsRetry() async throws {
+        let owner = UUID(), attempt = UUID()
+        let auth = makeAuth(owner)
+        let window = try hostWindow()
+        let denied = expectation(description: "First challenge denied")
+        let accepted = expectation(description: "Second challenge accepted")
+        var tries = 0
+        let session = PlaidLinkSession { auth, valid in
+            tries += 1
+            if tries == 1 { denied.fulfill(); return }
+            auth.isAuthenticated = valid(owner)
+            accepted.fulfill()
+        }
+        XCTAssertTrue(session.begin(attempt, owner: owner, window: window))
+        try await background(session, auth: auth)
+        auth.isAuthenticated = false
+        session.foreground(auth: auth)
+        await fulfillment(of: [denied], timeout: 2)
+        XCTAssertTrue(session.isCovered)
+        XCTAssertFalse(auth.isAuthenticated)
+        session.unlock(auth: auth)
+        await fulfillment(of: [accepted], timeout: 2)
+        XCTAssertFalse(session.isCovered)
+        var delivered = false
+        session.receive(attempt, auth: auth) { delivered = true }
+        XCTAssertTrue(delivered)
+    }
+
+    func testSecondBackgroundInvalidatesChallengeAndAccountChangeDiscardsResult() async throws {
+        let owner = UUID(), attempt = UUID()
+        let auth = makeAuth(owner)
+        let window = try hostWindow()
+        let prompted = expectation(description: "Prompt started")
+        var validate: ((UUID) -> Bool)?
+        var completion: CheckedContinuation<Void, Never>?
+        let session = PlaidLinkSession { _, valid in
+            validate = valid
+            await withCheckedContinuation { continuation in
+                completion = continuation
+                prompted.fulfill()
+            }
+        }
+        XCTAssertTrue(session.begin(attempt, owner: owner, window: window))
+        try await background(session, auth: auth)
+        auth.isAuthenticated = false
+        session.foreground(auth: auth)
+        session.receive(attempt, auth: auth) { XCTFail("Discarded result must stay discarded") }
+        await fulfillment(of: [prompted], timeout: 2)
+        try await background(session, auth: auth)
+        XCTAssertEqual(validate?(owner), false)
+        completion?.resume()
+        session.cancelIfOwnerChanged(to: UUID())
+        XCTAssertFalse(session.isCovered)
+        XCTAssertTrue(window.isUserInteractionEnabled)
+        session.receive(attempt, auth: auth) { XCTFail("Stale completion") }
+    }
+
+    func testShortTripPreservesExistingTimeoutAndOrdinaryLockHasNoCover() async throws {
+        let owner = UUID(), attempt = UUID()
+        let auth = makeAuth(owner)
+        let window = try hostWindow()
+        let session = PlaidLinkSession { _, _ in XCTFail("Unexpected biometric challenge") }
+        try await background(session, auth: auth)
+        XCTAssertFalse(session.isCovered)
+        XCTAssertTrue(session.begin(attempt, owner: owner, window: window))
+        try await background(session, auth: auth)
+        session.foreground(auth: auth)
+        var delivered = false
+        session.receive(attempt, auth: auth) { delivered = true }
+        XCTAssertTrue(delivered)
+        XCTAssertFalse(session.isCovered)
+        try await background(session, auth: auth)
+        XCTAssertFalse(session.isCovered)
+    }
+}
+
+@MainActor
+final class PlaidImportProgressTests: XCTestCase {
+    private let bank = Institution(userId: UUID(), companyId: UUID(), name: "Chase")
+
+    func testTransferUpdatesOnlyAtTheCorrespondingRequest() async throws {
+        let progress = PlaidImportProgress()
+        var stages: [PlaidImportProgress.Stage?] = []
+        try await progress.save(institution: bank, itemID: "test", link: { itemID, institutionID in
+            XCTAssertEqual(itemID, "test")
+            XCTAssertEqual(institutionID, self.bank.id)
+            stages.append(progress.stage)
+        }, sync: { institutionID in
+            XCTAssertEqual(institutionID, self.bank.id)
+            stages.append(progress.stage)
+        }) {
+            XCTAssertEqual(progress.bank, "Chase")
+            stages.append(progress.stage)
+        }
+        XCTAssertEqual(stages, [.saving, .linking, .syncing])
+        XCTAssertNil(progress.stage)
+        XCTAssertTrue(progress.bank.isEmpty)
+    }
+
+    func testFailedLinkClearsProgressAndDoesNotStartSync() async {
+        let progress = PlaidImportProgress()
+        do {
+            try await progress.save(institution: bank, itemID: "test", link: { _, _ in
+                throw URLError(.timedOut)
+            }, sync: { _ in XCTFail("Unexpected sync") }) {}
+            XCTFail("Expected the link failure to reach the sheet")
+        } catch {
+            XCTAssertNil(progress.stage)
+        }
+    }
+
+    func testManualSaveAndFailedInitialSyncLeaveNoOverlay() async throws {
+        let progress = PlaidImportProgress()
+        try await progress.save(institution: bank, itemID: nil, link: { _, _ in
+            XCTFail("Manual save cannot link")
+        }, sync: { _ in XCTFail("Manual save cannot sync") }) {
+            XCTAssertNil(progress.stage)
+        }
+        try await progress.save(institution: bank, itemID: "test", link: { _, _ in }, sync: { _ in
+            throw URLError(.notConnectedToInternet)
+        }) {}
+        XCTAssertNil(progress.stage)
+        progress.start(bank: "  ", stage: .fetching)
+        XCTAssertEqual(progress.bank, "your bank")
+        progress.finish()
+        XCTAssertNil(progress.stage)
+    }
+
+    func testProgressPanelFitsCompactAndAccessibleLayouts() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let container = UIViewController()
+        window.rootViewController = container
+        window.isHidden = false
+        defer { window.isHidden = true }
+        for size in [DynamicTypeSize.large, .accessibility1] {
+            let progress = PlaidImportProgress()
+            progress.start(bank: size == .large ? "Chase" : "Community Credit Union", stage: .syncing)
+            let preview = PhoneReportLightLeak().plaidImportOverlay(progress)
+                .frame(width: 360, height: 520)
+                .environment(\.scenePhase, size == .large ? .active : .inactive)
+                .environment(\.dynamicTypeSize, size)
+                .preferredColorScheme(.dark)
+            let host = UIHostingController(rootView: preview)
+            // Capture the synthetic viewport itself. The Duo's safe area can
+            // be offset from the center of the full simulator window.
+            host.safeAreaRegions = []
+            container.addChild(host)
+            host.view.frame = CGRect(x: 0, y: 0, width: 360, height: 520)
+            container.view.addSubview(host.view)
+            host.didMove(toParent: container)
+            defer {
+                host.willMove(toParent: nil)
+                host.view.removeFromSuperview()
+                host.removeFromParent()
+            }
+            try await Task.sleep(for: .milliseconds(300))
+            let bounds = host.view.bounds
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 2
+            let image = UIGraphicsImageRenderer(bounds: bounds, format: format).image { _ in
+                XCTAssertTrue(host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true))
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "Bank transfer - \(size)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
     }
 }

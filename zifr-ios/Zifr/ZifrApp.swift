@@ -40,6 +40,7 @@ extension UIColor {
 struct ZifrApp: App {
     @UIApplicationDelegateAdaptor(MiloomAppDelegate.self) private var appDelegate
     @State private var authViewModel = AuthViewModel()
+    @State private var plaidSession = PlaidLinkSession()
     @State private var appState = AppState()
     @State private var onboardingState = OnboardingStateManager()
     @State private var accessController = AccessController()
@@ -61,7 +62,7 @@ struct ZifrApp: App {
     var body: some Scene {
         WindowGroup {
             ZStack {
-                if authViewModel.isAuthenticated {
+                if authViewModel.isAuthenticated || plaidSession.isCovered {
                     RootView()
                 } else {
                     LoginView(authViewModel: authViewModel)
@@ -69,6 +70,7 @@ struct ZifrApp: App {
             }
             .preferredColorScheme(.dark)
             .environment(authViewModel)
+            .environment(plaidSession)
             .environment(appState)
             .environment(onboardingState)
             .environment(accessController)
@@ -98,7 +100,17 @@ struct ZifrApp: App {
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .background {
                     backgroundDate = Date()
+                    plaidSession.suspend(auth: authViewModel)
                 } else if newPhase == .active {
+                    let requiresUnlock = PlaidLinkSession.shouldLock(
+                        since: backgroundDate, now: Date(), minutes: autoLockTimeout,
+                        biometricsEnabled: authViewModel.isBiometricEnabled && authViewModel.isBiometricsAvailable
+                    )
+                    backgroundDate = nil
+                    if requiresUnlock {
+                        authViewModel.isAuthenticated = false
+                    }
+                    plaidSession.foreground(auth: authViewModel)
                     if authViewModel.isAuthenticated {
                         Task {
                             await accessController.refresh()
@@ -108,18 +120,10 @@ struct ZifrApp: App {
                             try? await DataRepository.shared.refreshBusinessExpenses(appState: appState)
                         }
                     }
-                    if let bgDate = backgroundDate {
-                        let timeElapsed = Date().timeIntervalSince(bgDate)
-                        let timeoutSeconds = Double(autoLockTimeout * 60)
-                        
-                        if authViewModel.isBiometricEnabled && authViewModel.isBiometricsAvailable {
-                            if autoLockTimeout == 0 || timeElapsed >= timeoutSeconds {
-                                authViewModel.isAuthenticated = false
-                            }
-                        }
-                    }
-                    backgroundDate = nil
                 }
+            }
+            .onChange(of: authViewModel.currentUser?.id) { _, userID in
+                plaidSession.cancelIfOwnerChanged(to: userID)
             }
             .onChange(of: accessController.effectiveSnapshot) { _, snapshot in
                 appState.entitlementSnapshot = snapshot

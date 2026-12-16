@@ -159,7 +159,9 @@ final class AuthViewModel: NSObject {
         }
     }
 
-    func authenticateWithBiometrics() async {
+    func authenticateWithBiometrics(
+        canUnlock: @escaping @MainActor (UUID) -> Bool = { _ in true }
+    ) async {
         checkBiometrics()
         guard isBiometricsAvailable else { return }
         guard let cachedSession = SupabaseService.shared.client.auth.currentSession else {
@@ -180,6 +182,7 @@ final class AuthViewModel: NSObject {
             let success = try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
             if success {
                 await MainActor.run {
+                    guard canUnlock(cachedSession.user.id) else { return }
                     self.session = cachedSession
                     self.currentUser = cachedSession.user
                     self.hasCachedSession = true
