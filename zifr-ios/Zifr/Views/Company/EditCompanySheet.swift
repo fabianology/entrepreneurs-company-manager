@@ -1126,7 +1126,7 @@ struct NewEntitySheet: View {
         isFinalizing = true
         Task { @MainActor in
             do {
-                try await bankImport.save(institution: institution, itemID: plaidItemId) {
+                try await bankImport.save(institution: institution, itemID: plaidItemId, appState: appState) {
                     try await vm.saveFinancialInstitutionCascade(
                         institution: institution,
                         cards: cards,
@@ -1149,7 +1149,7 @@ struct NewEntitySheet: View {
         InstitutionAccount(
             id: account.account_id,
             plaidAccountId: account.account_id,
-            plaidAccountType: layout.isStandardIPhone ? account.type : nil,
+            plaidAccountType: account.type,
             name: account.official_name ?? account.name,
             type: (account.subtype ?? account.type).capitalized,
             last4: account.mask ?? String(account.account_id.suffix(4)),

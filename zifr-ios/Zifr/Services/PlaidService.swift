@@ -264,3 +264,74 @@ class PlaidService {
         let unofficial_currency_code: String?
     }
 }
+
+extension PlaidService {
+    struct InvestmentPage: Decodable {
+        enum Status: String, Decodable {
+            case ready, pending, consent, optIn, reconnect, disconnected, unsupported, unavailable
+        }
+        struct Holding: Decodable, Identifiable {
+            let id: String
+            let ticker, name, currency, asOf: String?
+            let value, quantity, price, costBasis: Double?
+        }
+        struct Trade: Decodable, Identifiable {
+            let id, date, type: String
+            let subtype, ticker, name, description, currency, cancels: String?
+            let quantity, price, fees, amount: Double?
+
+            // Plaid signs debits positive, including purchases. Fees are already
+            // reported separately and must not be added to the total again.
+            var cashChange: Double? { amount.map { -$0 } }
+            var action: String {
+                if type == "cancel" { return "Cancellation" }
+                return (subtype ?? type).replacingOccurrences(of: "_", with: " ").capitalized
+            }
+        }
+
+        let status: Status
+        let holdingsStatus, activityStatus: Status?
+        let holdings: [Holding]?
+        var transactions: [Trade]?
+        var nextOffset: Int?
+        let through: String?
+
+        mutating func append(_ page: Self) throws {
+            guard status == .ready, page.status == .ready, page.activityStatus == .ready,
+                  let offset = nextOffset, through == page.through, let rows = page.transactions,
+                  page.nextOffset.map({ $0 > offset }) ?? true else { throw URLError(.badServerResponse) }
+            var ids = Set((transactions ?? []).map(\.id))
+            transactions?.append(contentsOf: rows.filter { ids.insert($0.id).inserted })
+            nextOffset = page.nextOffset
+        }
+    }
+
+    private struct InvestmentRequest: Encodable {
+        let action: String
+        let company_id: UUID
+        let institution_id: UUID?
+        let account_id: String?
+        var offset: Int?
+        var through: String?
+    }
+
+    private func investmentRequest<T: Decodable>(_ body: InvestmentRequest) async throws -> T {
+        let session = try await client.auth.session
+        return try await client.functions.invoke("plaid-investments", options: FunctionInvokeOptions(
+            method: .post, headers: ["Authorization": "Bearer \(session.accessToken)"],
+            body: try JSONEncoder().encode(body)
+        ))
+    }
+
+    func investmentLink(company: UUID, institution: UUID?, account: String?) async throws -> LinkToken {
+        try await investmentRequest(InvestmentRequest(action: "link", company_id: company,
+                                                       institution_id: institution, account_id: account))
+    }
+
+    func investments(institution: Institution, account: String, activate: Bool = false,
+                     after page: InvestmentPage? = nil) async throws -> InvestmentPage {
+        try await investmentRequest(InvestmentRequest(action: activate ? "activate" : "read",
+            company_id: institution.companyId, institution_id: institution.id, account_id: account,
+            offset: page?.nextOffset, through: page?.through))
+    }
+}

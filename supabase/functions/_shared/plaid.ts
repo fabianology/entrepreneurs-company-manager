@@ -78,6 +78,13 @@ export function plaidWebhookURL(): string {
   return `${supabaseURL.replace(/\/$/, "")}/functions/v1/plaid-webhook`;
 }
 
+// A brokerage-only Link must never start another product subscription.
+// Use Plaid's own Item data, not a request flag or an account nickname.
+export function investmentsOnly(snapshot: { item?: { billed_products?: string[]; products?: string[] } }) {
+  const products = snapshot.item?.billed_products ?? snapshot.item?.products;
+  return Array.isArray(products) && products.includes("investments") && !products.includes("transactions");
+}
+
 export async function plaidRequest(
   config: PlaidConfig,
   path: string,

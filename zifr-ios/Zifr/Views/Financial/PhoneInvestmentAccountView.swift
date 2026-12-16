@@ -107,11 +107,25 @@ struct PhoneInvestmentAccountView: View {
                 .padding(.vertical, PhoneBentoSpacing.tileInset)
                 .background { PhoneReportSectionGlass() }
 
-                VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
-                    Text("Holdings").phoneSectionHeading()
-                    holdingsPanel
+                if !isSample, appState.portfolioUserID == institution.userId,
+                   !appState.isShowingSavedPortfolio,
+                   let connection = appState.plaidItems.first(where: {
+                       $0.institutionId == institution.id && $0.companyId == institution.companyId && $0.representsLinkedInstitution
+                   }) {
+                    if connection.status == "active", !institution.isDisconnected {
+                        let accountID = account.plaidAccountId.flatMap { $0.isEmpty ? nil : $0 } ?? account.id
+                        BrokeragePortfolio(institution: institution, accountID: accountID, currency: currency)
+                            .id("\(institution.userId)|\(connection.id)|\(accountID)")
+                    } else {
+                        emptyMessage("Reconnect this institution to update holdings and trades.")
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+                        Text("Holdings").phoneSectionHeading()
+                        holdingsPanel
+                    }
+                    activitySection
                 }
-                activitySection
             }
             .modifier(PhoneCommandCenterContentWidth())
             .padding(.horizontal, PhoneCommandCenterContentWidth.sideInset)
@@ -232,5 +246,247 @@ struct PhoneInvestmentAccountView: View {
                 .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// The snapshot lives only while the owner's selected account is visible.
+private struct BrokeragePortfolio: View {
+    typealias Page = PlaidService.InvestmentPage
+    let institution: Institution
+    let accountID: String
+    let currency: String
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var page: Page?
+    @State private var loading = true
+    @State private var failed = false
+    @State private var expanded = false
+    @State private var selected: Page.Trade?
+    @State private var request = UUID()
+    @State private var activate = false
+    @State private var more = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PhoneBentoSpacing.section) {
+            if let page, page.status == .ready {
+                positions(page)
+                activity(page)
+            } else if !loading && !failed {
+                connection
+            }
+            if loading {
+                ProgressView(page == nil ? "Loading investments…" : "Updating investments…")
+                    .frame(maxWidth: .infinity).padding(.vertical)
+            } else if failed {
+                message("Couldn’t load investment data. Check your connection and try again.")
+            }
+            if !loading && (failed || page?.status == .ready || page?.status == .pending || page?.status == .unavailable) {
+                Button { reload() } label: {
+                    Label(failed ? "Try again" : "Check for updates", systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .task(id: request) { await fetch() }
+        .sheet(item: $selected) { trade in
+            NavigationStack {
+                List {
+                    Section {
+                        detail("Activity", trade.action)
+                        detail("Security", trade.name)
+                        detail("Ticker", trade.ticker)
+                        detail("Posted", SearchText.date(trade.date)?.formatted(date: .long, time: .omitted))
+                        detail("Quantity", trade.quantity.map { units(abs($0)) })
+                        detail("Price", trade.price.map { price($0, trade.currency) })
+                        detail("Fees", trade.fees.map { money($0, trade.currency) })
+                        detail("Cash change", trade.cashChange.map { money($0, trade.currency) })
+                    }
+                    if let note = trade.description, note != trade.name { Text(note).font(.subheadline) }
+                }
+                .scrollIndicators(.hidden)
+                .navigationTitle("Investment activity").navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Done") { selected = nil } }
+            }
+            .presentationDetents([.medium, .large])
+        }
+    }
+
+    @ViewBuilder private func detail(_ title: String, _ value: String?) -> some View {
+        if let value { LabeledContent(title, value: value) }
+    }
+
+    @ViewBuilder private var connection: some View {
+        switch page?.status {
+        case .consent:
+            message("Allow Plaid to share holdings and investment activity for this institution.")
+            PlaidLinkButton(companyId: institution.companyId, institutionId: institution.id,
+                            buttonText: "Connect investments", isReconnect: true,
+                            investments: true, investmentAccountID: accountID, phoneRepairStyle: true) { _, _, _ in
+                reload(activate: true)
+            }
+        case .optIn:
+            message("Connect investments to see holdings, individual trades and dividends for this institution.")
+            Button("Connect investments") { reload(activate: true) }
+                .buttonStyle(.borderedProminent).tint(.zifrGreen)
+        case .reconnect, .disconnected:
+            message("Reconnect this account from the institution’s settings to see investment activity.")
+        case .unsupported:
+            message("This account doesn’t provide investment details through Plaid.")
+        case .pending:
+            message("Plaid is preparing your investment history. Check again shortly.")
+        default:
+            message("Investment data is temporarily unavailable.")
+        }
+    }
+
+    private func positions(_ page: Page) -> some View {
+        let positions = (page.holdings ?? []).sorted { ($0.value ?? -.infinity) > ($1.value ?? -.infinity) }
+        return VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+            Text("Holdings").phoneSectionHeading()
+            VStack(alignment: .leading, spacing: 0) {
+                if positions.isEmpty {
+                    message(empty(page.holdingsStatus, subject: "holdings"))
+                }
+                ForEach(positions.prefix(expanded ? positions.count : 3)) { holding in
+                    DisclosureGroup {
+                        VStack(spacing: 8) {
+                            detail("Security", holding.name)
+                            detail("Quantity", holding.quantity.map(units))
+                            detail("Price", holding.price.map { price($0, holding.currency) })
+                            detail("Price date", holding.asOf)
+                            detail("Cost basis", holding.costBasis.map { money($0, holding.currency) })
+                        }.font(.subheadline).padding(.bottom, 12)
+                    } label: {
+                        row(holding.ticker ?? holding.name ?? "Security",
+                            subtitle: summary(holding.quantity, holding.price, holding.currency),
+                            amount: holding.value.map { money($0, holding.currency) })
+                    }.tint(.miloomGold)
+                    if holding.id != positions.last?.id { Divider() }
+                }
+                if positions.count > 3 {
+                    Button(expanded ? "View less" : "View all \(positions.count) holdings") { expanded.toggle() }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+            }
+            .padding(.horizontal, PhoneBentoSpacing.panelInset)
+            .background { PhoneReportSectionGlass() }
+        }
+    }
+
+    private func activity(_ page: Page) -> some View {
+        let trades = page.transactions ?? []
+        let cancelled = Set(trades.compactMap(\.cancels))
+        let groups = Dictionary(grouping: trades, by: \.date)
+        return VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
+            Text("Investment activity").phoneSectionHeading()
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if trades.isEmpty {
+                    message(empty(page.activityStatus, subject: "activity")).padding(.horizontal)
+                }
+                ForEach(groups.keys.sorted(by: >), id: \.self) { day in
+                    Text(SearchText.date(day)?.formatted(date: .long, time: .omitted) ?? day)
+                        .font(.caption2.weight(.semibold)).textCase(.uppercase).foregroundStyle(.secondary)
+                        .padding(PhoneBentoSpacing.item)
+                        .frame(maxWidth: .infinity, alignment: .leading).background(PhoneBentoStyle.financialTile)
+                    ForEach(groups[day] ?? []) { trade in
+                        Button { selected = trade } label: {
+                            HStack {
+                                let action = cancelled.contains(trade.id) ? "Cancelled · \(trade.action)" : trade.action
+                                row([action, trade.ticker ?? trade.name].compactMap { $0 }.joined(separator: " · "),
+                                    subtitle: summary(trade.quantity.map { abs($0) }, trade.price, trade.currency),
+                                    amount: trade.cashChange.map { ($0 > 0 ? "+" : "") + money($0, trade.currency) })
+                                Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).padding(.horizontal, PhoneBentoSpacing.panelInset)
+                        Divider().padding(.horizontal, PhoneBentoSpacing.panelInset)
+                    }
+                }
+                if page.nextOffset != nil {
+                    Button("Load earlier activity") { reload(more: true) }
+                        .disabled(loading).frame(maxWidth: .infinity, minHeight: 44)
+                }
+            }
+            .background { PhoneReportSectionGlass() }
+            .clipShape(RoundedRectangle(cornerRadius: PhoneBentoStyle.panelRadius))
+            Text("Up to two years of activity. Recent trades may take time to appear.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private func row(_ title: String, subtitle: String, amount: String?) -> some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
+        return layout {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Text(amount ?? "—").monospacedDigit().layoutPriority(1)
+        }
+        .font(PhoneBentoStyle.rowTitle).padding(.vertical, 10).frame(minHeight: 44)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func message(_ text: String) -> some View {
+        Text(text).font(.subheadline).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 12)
+    }
+
+    private func empty(_ status: Page.Status?, subject: String) -> String {
+        switch status {
+        case .pending: return "Plaid is preparing your \(subject). Check again shortly."
+        case .ready: return "No \(subject) reported for this account."
+        default: return "Couldn’t retrieve \(subject). Check again later."
+        }
+    }
+
+    private func money(_ value: Double, _ code: String?) -> String {
+        DuoGlassReportStyle.amount(value, currency: code ?? currency)
+    }
+
+    private func price(_ value: Double, _ code: String?) -> String {
+        value.formatted(.currency(code: code ?? currency).precision(.fractionLength(2...8)))
+    }
+
+    private func units(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(0...10))) }
+
+    private func summary(_ quantity: Double?, _ unitPrice: Double?, _ code: String?) -> String {
+        guard let quantity, quantity != 0 else { return "" }
+        return units(quantity) + (unitPrice.map { " × " + price($0, code) } ?? " units")
+    }
+
+    private func reload(activate: Bool = false, more: Bool = false) {
+        guard !loading else { return }
+        self.activate = activate
+        self.more = more
+        loading = true
+        request = UUID()
+    }
+
+    @MainActor private func fetch() async {
+        let current = request
+        let append = more
+        let activating = activate
+        activate = false
+        more = false
+        loading = true
+        failed = false
+        defer { if current == request { loading = false } }
+        do {
+            let result = try await PlaidService.shared.investments(institution: institution, account: accountID,
+                activate: activating, after: append ? page : nil)
+            guard current == request, !Task.isCancelled else { return }
+            if append && result.status == .ready {
+                try page?.append(result)
+            } else {
+                page = result
+                selected = nil
+            }
+        } catch {
+            guard current == request, !Task.isCancelled else { return }
+            failed = true
+        }
     }
 }

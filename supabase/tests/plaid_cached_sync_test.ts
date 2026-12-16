@@ -63,6 +63,7 @@ async function withServices(
     malformedAccounts?: boolean;
     missingCronSecret?: boolean;
     awaitingInitialData?: boolean;
+    investmentsOnly?: boolean;
   } = {},
 ) {
   const calls: Call[] = [];
@@ -71,7 +72,9 @@ async function withServices(
   // Keep those isolated to each HTTP handler test and clean them up afterward.
   const originalSetInterval = globalThis.setInterval;
   const intervals: number[] = [];
-  globalThis.setInterval = (
+  // Use the web timer signature even when SDK dependencies add Node overloads.
+  const timers: Pick<Window, "setInterval"> = globalThis;
+  timers.setInterval = (
     handler: TimerHandler,
     timeout?: number,
     ...args: any[]
@@ -116,6 +119,12 @@ async function withServices(
         return json({ access_token: "token-new", item_id: "new" });
       }
       if (path === "/accounts/get") {
+        if (options.investmentsOnly) {
+          return json({
+            accounts: [account("brokerage", "investment", 4000)],
+            item: { billed_products: ["investments"] },
+          });
+        }
         if (options.malformedAccounts) return json({});
         if (options.accountError && call.body.access_token !== "token-good") {
           return json({
@@ -421,4 +430,35 @@ Deno.test("Unavailable cached account data fails without a paid fallback or a fa
       0,
     );
   }, { malformedAccounts: true });
+});
+
+Deno.test("Brokerage exchange and balance sync never initialize unrelated bank products", async () => {
+  await withServices(async (calls) => {
+    const linked = await exchange(
+      request({ public_token: "public", company_id: "company-1" }),
+    );
+    assertEquals((await linked.json()).accounts[0].type, "investment");
+    const result = await sync(request({ institution_id: "institution-good" }));
+    assertEquals((await result.json()).synced, 1);
+    assertEquals(
+      calls.filter((c) => c.url.hostname === "sandbox.plaid.com").map((c) =>
+        c.url.pathname
+      ),
+      ["/item/public_token/exchange", "/accounts/get", "/accounts/get"],
+    );
+    assert(
+      calls.some((c) =>
+        c.url.pathname === "/rest/v1/plaid_items" &&
+        c.body?.products?.[0] === "investments"
+      ),
+    );
+    const snapshot = calls.find((c) =>
+      c.url.pathname === "/rest/v1/institutions" && c.method === "PATCH"
+    )!;
+    assertEquals(
+      snapshot.body.accounts_data.at(-1).plaid_account_type,
+      "investment",
+    );
+    assert(!calls.some((c) => c.url.pathname.includes("/plaid_transactions")));
+  }, { investmentsOnly: true });
 });

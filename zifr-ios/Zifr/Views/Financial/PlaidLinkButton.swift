@@ -10,6 +10,8 @@ struct PlaidLinkButton: View {
     var institutionId: UUID? = nil
     var buttonText: String = "Connect Bank via Plaid"
     var isReconnect: Bool = false
+    var investments = false
+    var investmentAccountID: String?
     var phoneRepairStyle = false
     var accentColor: Color = Color(red: 59/255, green: 130/255, blue: 246/255)
     var foregroundColor: Color = .white
@@ -58,7 +60,8 @@ struct PlaidLinkButton: View {
                         .frame(width: 22, height: 22)
                         .foregroundStyle(foregroundColor)
                 } else {
-                    Image(systemName: isReconnect ? "exclamationmark.triangle.fill" : "building.columns.fill")
+                    Image(systemName: investments ? "chart.line.uptrend.xyaxis" :
+                            (isReconnect ? "exclamationmark.triangle.fill" : "building.columns.fill"))
                         .foregroundStyle(labelColor)
                 }
                 Text(isLoading ? "Preparing connection..." : buttonText)
@@ -91,10 +94,14 @@ struct PlaidLinkButton: View {
         defer { isLoading = false }
         
         do {
-            let linkToken = try await PlaidService.shared.createLinkToken(
-                companyId: companyId,
-                institutionId: institutionId
-            )
+            let linkToken: PlaidService.LinkToken
+            if investments {
+                linkToken = try await PlaidService.shared.investmentLink(
+                    company: companyId, institution: institutionId, account: investmentAccountID)
+            } else {
+                linkToken = try await PlaidService.shared.createLinkToken(
+                    companyId: companyId, institutionId: institutionId)
+            }
 
             guard linkToken.isUpdateMode == isReconnect else {
                 throw NSError(
@@ -163,7 +170,7 @@ struct PlaidLinkButton: View {
             }
             
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = investments ? "Couldn’t open your investment connection. Check your connection and try again." : error.localizedDescription
         }
     }
 
@@ -379,6 +386,7 @@ final class PlaidImportProgress {
     func save(
         institution: Institution,
         itemID: String?,
+        appState: AppState? = nil,
         link: (String, UUID) async throws -> Void = PlaidService.shared.linkInstitution,
         sync: (UUID) async throws -> Void = { try await PlaidService.shared.syncLatestAvailableData(institutionId: $0) },
         saveAccounts: () async throws -> Void
@@ -393,6 +401,9 @@ final class PlaidImportProgress {
         // The connection is already saved. Initial sync is best effort and may
         // still be pending at the bank, so don't claim that all history arrived.
         try? await sync(institution.id)
+        if let appState {
+            await DataRepository.shared.refreshBrokerageLink(institution, appState: appState)
+        }
     }
 }
 

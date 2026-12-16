@@ -3,6 +3,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3"
 import {
   PlaidAPIError,
   forEachPlaidItemIndependently,
+  investmentsOnly,
   plaidConfigFromEnvironment,
   plaidRequest as plaidAPIRequest,
   plaidWebhookURL,
@@ -314,7 +315,8 @@ serve(async (req) => {
         // Liabilities enrich supported card records. Auth numbers are imported
         // during Link and encrypted by the iOS client; the sync must not replace
         // those encrypted values with raw account/routing numbers.
-        const liabilityData = await plaidRequest('/liabilities/get', item.access_token).catch(() => ({}))
+        const brokerage = investmentsOnly(accountData)
+        const liabilityData = brokerage ? {} : await plaidRequest('/liabilities/get', item.access_token).catch(() => ({}))
         if (liabilityData.error_code && !['PRODUCT_NOT_READY', 'PRODUCTS_NOT_SUPPORTED', 'ADDITIONAL_CONSENT_REQUIRED'].includes(liabilityData.error_code)) {
           console.error(`Plaid liabilities error for item ${item.id}:`, liabilityData.error_message)
         }
@@ -395,16 +397,31 @@ serve(async (req) => {
             ownershipType: pAcc.ownership_type ?? existing?.ownershipType,
             verificationStatus: pAcc.verification_status ?? existing?.verificationStatus,
             persistentAccountId: pAcc.persistent_account_id ?? existing?.persistentAccountId,
-            plaid_account_id: pAcc.account_id
+            plaid_account_id: pAcc.account_id,
+            plaid_account_type: pAcc.type
           }
           if (existingIndex >= 0) updatedAccounts[existingIndex] = merged
           else updatedAccounts.push(merged)
         }
 
         // This timestamp records retrieval by Miloom, not bank balance freshness.
-        await supabaseAdmin.from('institutions')
+        const { error: accountSaveError } = await supabaseAdmin.from('institutions')
           .update({ accounts_data: updatedAccounts, last_synced_at: new Date().toISOString(), is_disconnected: false })
           .eq('id', item.institution_id)
+        if (accountSaveError) throw accountSaveError
+
+        if (brokerage) {
+          // Only the cached account balances belong in the nightly sync. Trades
+          // are fetched per account and never imported into the spending ledger.
+          const { error: snapshotError } = await supabaseAdmin.from('plaid_items')
+            .update({ last_synced_at: new Date().toISOString(), error_code: null })
+            .eq('id', item.id).eq('status', 'active')
+          if (snapshotError) throw snapshotError
+          syncedCount++
+          results.push({ item_id: item.id, institution_name: item.institution_name, success: true,
+            transactions_added: 0, transactions_modified: 0, transactions_removed: 0 })
+          return
+        }
 
         // Keep Plaid-backed cards current using cached balances and Liabilities.
         for (const pAcc of plaidAccounts.filter((account: any) => account.type === 'credit')) {

@@ -1,6 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3"
-import { plaidWebhookURL } from "../_shared/plaid.ts"
+import { investmentsOnly, plaidWebhookURL } from "../_shared/plaid.ts"
 
 serve(async (req) => {
   try {
@@ -104,6 +104,16 @@ serve(async (req) => {
       throw new Error(accountData.error_message || accountData.error_code)
     }
     if (!Array.isArray(accountData.accounts)) throw new Error('Plaid account data is unavailable')
+
+    if (investmentsOnly(accountData)) {
+      const { error } = await adminClient.from('plaid_items')
+        .update({ products: ['investments'] })
+        .eq('user_id', user.id).eq('item_id', exchangeData.item_id)
+      if (error) throw error
+      return Response.json({
+        success: true, item_id: exchangeData.item_id, accounts: accountData.accounts
+      }, { headers: { 'Cache-Control': 'no-store' } })
+    }
 
     const [authData, liabilityData] = await Promise.all([
       plaidRequest('/auth/get').catch(() => ({})),

@@ -169,6 +169,12 @@ struct Institution: Identifiable, Codable, Hashable {
         set { accountsData = newValue }
     }
 
+    // Linking a bank by matching its name must not supersede a separate brokerage login.
+    var isPlaidBrokerageOnly: Bool {
+        let linked = accounts.filter { $0.plaidAccountId?.isEmpty == false }
+        return !linked.isEmpty && linked.allSatisfy(\.isPhoneReportInvestment)
+    }
+
     var nonCardAccounts: [InstitutionAccount] {
         accounts.filter { !$0.isCard }
     }

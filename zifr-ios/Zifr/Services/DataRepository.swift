@@ -266,6 +266,30 @@ class DataRepository {
         appState.transactions = transactions
     }
 
+    // Link attaches the Item after the institution has been saved. Refresh its
+    // server status before the user opens the new brokerage detail screen.
+    @MainActor
+    func refreshBrokerageLink(_ institution: Institution, appState: AppState) async {
+        guard institution.accounts.contains(where: \.isPhoneReportInvestment),
+              appState.portfolioUserID == institution.userId,
+              (try? await client.auth.session.user.id) == institution.userId else { return }
+        do {
+            let rows: [PlaidItemSummary] = try await client.from("plaid_items")
+                .select("id,company_id,institution_id,institution_name,status,error_code,last_synced_at,created_at")
+                .eq("institution_id", value: institution.id)
+                .eq("company_id", value: institution.companyId)
+                .eq("status", value: "active")
+                .execute().value
+            guard let item = rows.first, !Task.isCancelled,
+                  (try? await client.auth.session.user.id) == institution.userId,
+                  appState.portfolioUserID == institution.userId else { return }
+            appState.plaidItems.removeAll { $0.id == item.id || $0.institutionId == institution.id }
+            appState.plaidItems.append(item)
+        } catch {
+            AppDiagnostics.failure("plaid", "refresh_brokerage_link", error: error)
+        }
+    }
+
     private func safeFetchShares() async -> [ResourceShare] {
         do { return try await client.from("resource_shares").select().execute().value }
         catch {

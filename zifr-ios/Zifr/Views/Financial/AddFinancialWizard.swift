@@ -467,7 +467,7 @@ struct AddFinancialWizard: View {
         Task { @MainActor in
             defer { isSaving = false }
             do {
-                try await bankImport.save(institution: instToSave, itemID: linkedPlaidItemId) {
+                try await bankImport.save(institution: instToSave, itemID: linkedPlaidItemId, appState: appState) {
                     try await vm.saveFinancialInstitutionCascade(
                         institution: instToSave,
                         cards: finalCards,
@@ -497,6 +497,7 @@ struct AddFinancialWizard: View {
 
         return (allInstitutions + appState.institutions).first {
             $0.companyId == institution.companyId && normalizedIdentity($0.name) == identity
+                && !$0.isPlaidBrokerageOnly
         }
     }
 
@@ -527,6 +528,7 @@ struct AddFinancialWizard: View {
     private func mergedAccount(existing: InstitutionAccount, imported: InstitutionAccount) -> InstitutionAccount {
         var result = existing
         result.id = imported.id
+        result.plaidAccountId = imported.plaidAccountId ?? existing.plaidAccountId
         if !imported.name.isEmpty { result.name = imported.name }
         if !imported.type.isEmpty { result.type = imported.type }
         result.plaidAccountType = imported.plaidAccountType ?? existing.plaidAccountType
@@ -829,7 +831,18 @@ struct AddFinancialWizard: View {
     }
 
     private var plaidConnection: some View {
-        PlaidLinkButton(companyId: institution.companyId, importProgress: bankImport) { instName, plaidAccounts, plaidItemId in
+        VStack(spacing: 10) {
+            linkButton(brokerage: false)
+            linkButton(brokerage: true)
+        }
+    }
+
+    private func linkButton(brokerage: Bool) -> some View {
+        PlaidLinkButton(companyId: institution.companyId,
+                        buttonText: brokerage ? "Connect investments" : "Connect Bank via Plaid",
+                        investments: brokerage,
+                        accentColor: brokerage ? .zifrGreen : Color(hex: "#3B82F6"),
+                        importProgress: bankImport) { instName, plaidAccounts, plaidItemId in
             UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
 
             // Auto-fill institution details
@@ -839,7 +852,17 @@ struct AddFinancialWizard: View {
                 .replacingOccurrences(of: ".", with: "")
                 .replacingOccurrences(of: "&", with: "and")
 
-            if let existing = existingInstitution(named: instName) {
+            // A separate brokerage login at the same bank must not archive the
+            // existing bank Item when link-plaid-institution attaches this one.
+            let matchingBank = brokerage ? nil : existingInstitution(named: instName)
+            let stagedBrokerage = linkedPlaidItemId != nil && accounts.contains(where: \.isPhoneReportInvestment)
+            if brokerage || (matchingBank == nil && (institution.isPlaidBrokerageOnly || stagedBrokerage)) {
+                restoreDraft(for: Institution(userId: institution.userId, companyId: institution.companyId))
+                selectedInstitution = nil
+                phoneEntry = .manual
+                isNewInstitution = true
+                institution.name = instName
+            } else if let existing = matchingBank {
                 if phoneWizard {
                     restoreDraft(for: existing)
                     selectedInstitution = existing
@@ -925,7 +948,8 @@ struct AddFinancialWizard: View {
                 } else {
                     let newAcc = InstitutionAccount(
                         id: pa.account_id,
-                        plaidAccountType: layout.isStandardIPhone ? pa.type : nil,
+                        plaidAccountId: pa.account_id,
+                        plaidAccountType: pa.type,
                         name: pa.official_name ?? pa.name,
                         type: (pa.subtype ?? pa.type).capitalized,
                         last4: pa.mask ?? String(pa.account_id.suffix(4)),

@@ -2509,3 +2509,64 @@ final class PlaidImportProgressTests: XCTestCase {
         }
     }
 }
+
+final class PlaidInvestmentsTests: XCTestCase {
+    typealias Page = PlaidService.InvestmentPage
+
+    func testSeparateBrokerageDoesNotMatchAnOrdinaryBankImport() {
+        var institution = Institution(userId: UUID(), companyId: UUID(), name: "Same Bank")
+        institution.accounts = [InstitutionAccount(type: "IRA")]
+        XCTAssertFalse(institution.isPlaidBrokerageOnly)
+        institution.accounts.append(InstitutionAccount(plaidAccountId: "a", plaidAccountType: "investment"))
+        XCTAssertTrue(institution.isPlaidBrokerageOnly)
+        institution.accounts.append(InstitutionAccount(plaidAccountId: "b", plaidAccountType: "depository"))
+        XCTAssertFalse(institution.isPlaidBrokerageOnly)
+    }
+
+    private func decode(_ response: String) throws -> Page {
+        try JSONDecoder().decode(Page.self, from: Data(response.utf8))
+    }
+
+    func testHoldingsTradesAndNullableValues() throws {
+        let page = try decode("""
+        {"status":"ready","holdingsStatus":"ready","activityStatus":"ready",
+        "holdings":[{"id":"abc","ticker":"ABC","value":72.5,"currency":"CAD","quantity":0.5,"costBasis":55}],
+        "transactions":[{"id":"B","type":"buy","date":"2026-12-15","quantity":0.125,"price":32,"amount":4.01,"fees":0.01},
+        {"id":"S","type":"sell","date":"2026-12-14","amount":-10},{"id":"D","type":"cash","subtype":"dividend","date":"2026-12-13"}]}
+        """)
+        XCTAssertEqual(page.holdings?.first?.currency, "CAD")
+        XCTAssertEqual(page.holdings?.first?.costBasis, 55)
+        let trades = try XCTUnwrap(page.transactions)
+        XCTAssertEqual(trades.map(\.cashChange), [-4.01, 10, nil])
+        XCTAssertEqual(trades[0].quantity, 0.125)
+        XCTAssertEqual(trades[2].action, "Dividend")
+        XCTAssertNil(trades[2].price)
+    }
+
+    func testPageMergeKeepsHoldingsAndRejectsWindowChanges() throws {
+        var page = try decode("""
+        {"status":"ready","through":"2026-12-15","nextOffset":1,"holdings":[{"id":"A"}],
+        "transactions":[{"id":"t","date":"2026-12-12","type":"buy"}]}
+        """)
+        let changed = try decode(#"{"status":"ready","through":"2026-12-16","activityStatus":"ready","transactions":[]}"#)
+        XCTAssertThrowsError(try page.append(changed))
+        let next = try decode("""
+        {"status":"ready","through":"2026-12-15","activityStatus":"ready",
+        "transactions":[{"id":"t","date":"2026-12-12","type":"buy"},{"id":"T","date":"2026-12-11","type":"sell"}]}
+        """)
+        try page.append(next)
+        XCTAssertEqual(page.transactions?.map(\.id), ["t", "T"])
+        XCTAssertEqual(page.holdings?.first?.id, "A")
+        XCTAssertNil(page.nextOffset)
+    }
+
+    func testConsentAndPendingHistoryAreNotEmptyPortfolios() throws {
+        let consent = try decode(#"{"status":"consent"}"#)
+        XCTAssertEqual(consent.status, .consent)
+        XCTAssertNil(consent.transactions)
+        let pending = try decode(#"{"status":"ready","holdingsStatus":"ready","holdings":[],"activityStatus":"pending"}"#)
+        XCTAssertEqual(pending.activityStatus, .pending)
+        XCTAssertNil(pending.transactions)
+        XCTAssertEqual(pending.holdings?.count, 0)
+    }
+}
