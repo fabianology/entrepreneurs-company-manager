@@ -277,8 +277,7 @@ struct LoanCardView: View {
     }
 
     private var counterparty: String {
-        if let borrower = loan.borrower, !borrower.isEmpty { return borrower }
-        return loan.lender ?? ""
+        loan.counterparty ?? ""
     }
 
     private var phoneCard: some View {
@@ -305,12 +304,12 @@ struct LoanCardView: View {
             let principal = loan.amortization.totalPrincipal.currencyString
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: PhoneBentoSpacing.item) {
-                    phoneBalance("Remaining", amount: loan.remainingBalance.currencyString,
+                    phoneBalance(loan.isLender ? "Owed to you" : "Remaining", amount: loan.remainingBalance.currencyString,
                                  emphasized: true, keepsIdealWidth: true)
                     phoneBalance("Loan amount", amount: principal, keepsIdealWidth: true)
                 }
                 VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
-                    phoneBalance("Remaining", amount: loan.remainingBalance.currencyString, emphasized: true)
+                    phoneBalance(loan.isLender ? "Owed to you" : "Remaining", amount: loan.remainingBalance.currencyString, emphasized: true)
                     phoneBalance("Loan amount", amount: principal)
                 }
             }

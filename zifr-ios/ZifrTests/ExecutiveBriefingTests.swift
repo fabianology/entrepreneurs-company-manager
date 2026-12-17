@@ -151,9 +151,87 @@ final class ExecutiveBriefingTests: XCTestCase {
         let report = DuoBriefingBalances(institutions: [], cards: cards, loans: loans)
         XCTAssertEqual(report.owed(), ["USD": 435])
         XCTAssertEqual(report.owed(.loans), ["USD": 380])
+        XCTAssertEqual(report.borrowed, ["USD": 380])
+        XCTAssertEqual(report.receivables, ["USD": 740])
         XCTAssertEqual(report.debts.map(\.balance), [300, 80, 55])
         XCTAssertTrue(report.creditAvailable.isEmpty)
         XCTAssertTrue(report.assumesUSD)
+    }
+
+    @MainActor
+    func testLenderTogglePreservesDetailsAndLedgerThroughSave() async throws {
+        let state = AppState(), vm = AppViewModel()
+        let owner = UUID(), company = Company(userId: owner, name: "Personal")
+        state.portfolioUserID = owner
+        state.companies = [company]
+        var loan = Loan(userId: owner, companyId: company.id, lender: "Atlas Studio", name: "Bridge loan",
+                        principalAmount: 12500, startDate: Date(timeIntervalSince1970: 1000), notes: "Retain these notes.")
+        loan.payments = [LoanPayment(userId: owner, loanId: loan.id, date: loan.startDate, amount: 2500)]
+        loan.recalculateBalance()
+        let original = loan
+        loan.setLending(true)
+        XCTAssertNil(loan.lender)
+        XCTAssertEqual(loan.borrower, "Atlas Studio")
+        XCTAssertEqual(loan.role, "Lender")
+        XCTAssertFalse(loan.countsAsDebt)
+        let saved = try await vm.saveLoanConfirmed(loan, appState: state) { draft in
+            let data = try JSONEncoder().encode(LoanSaveRequest(draft))
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let fields = try XCTUnwrap(payload["p_loan"] as? [String: Any])
+            XCTAssertEqual(fields["role"] as? String, "Lender")
+            XCTAssertEqual(fields["notes"] as? String, "[Borrower: Atlas Studio]\nRetain these notes.")
+            // The RPC returns the loan and its payment ledger as separate fields.
+            let response = ["loan": fields, "payments": try XCTUnwrap(payload["p_payments"])] as [String: Any]
+            let wire = try JSONSerialization.data(withJSONObject: response)
+            return try JSONDecoder().decode(LoanSnapshot.self, from: wire).value
+        }
+        XCTAssertEqual(saved, loan)
+        let report = DuoBriefingBalances(institutions: [], cards: [], loans: state.loans)
+        XCTAssertTrue(report.owed().isEmpty)
+        XCTAssertEqual(report.receivables, ["USD": 10000])
+        XCTAssertEqual(report.loanLines.first?.paid, 2500)
+        loan.setLending(false)
+        XCTAssertEqual(loan, original)
+        XCTAssertEqual(vm.totalDebt(for: company, loans: [loan, saved], cards: []), 10000)
+        XCTAssertEqual(EntityHomeViewModel(company: company, subscriptions: [], cards: [], institutions: [],
+                                            loans: [loan, saved], documents: []).totalDebt, 10000)
+    }
+
+    func testLendingPreservesNamedPartiesAndExcludesClosedLoans() {
+        var loan = Loan(userId: UUID(), companyId: UUID(), lender: "Owner", borrower: "Atlas",
+                        principalAmount: 100, remainingBalance: 80)
+        loan.setLending(true)
+        XCTAssertEqual(loan.lender, "Owner")
+        XCTAssertEqual(loan.counterparty, "Atlas")
+        var closed = loan
+        closed.id = UUID()
+        closed.paidOffDate = Date()
+        let report = DuoBriefingBalances(institutions: [], cards: [], loans: [loan, closed])
+        XCTAssertEqual(report.receivables, ["USD": 80])
+        XCTAssertTrue(report.owed().isEmpty)
+        XCTAssertEqual(report.loanLines.first?.paid, 20)
+        loan.setLending(false)
+        XCTAssertEqual(loan.borrower, "Atlas")
+        XCTAssertTrue(loan.countsAsDebt)
+    }
+
+    func testLendingKeepsLinkedCurrenciesAndDoesNotDoubleCountImportedLoans() {
+        let owner = UUID(), company = UUID()
+        let bank = Institution(userId: owner, companyId: company, name: "Bank", accounts: [
+            InstitutionAccount(plaidAccountId: "matching", plaidAccountType: "loan", type: "Loan", balance: 300, currency: "EUR"),
+            InstitutionAccount(type: "Line of Credit", balance: 200, currency: "CAD")
+        ])
+        let loans = [
+            Loan(userId: owner, companyId: company, role: " LENDER ", remainingBalance: 300, plaidAccountId: "matching"),
+            Loan(userId: owner, companyId: company, role: "I'm Lending", remainingBalance: 50),
+            Loan(userId: owner, companyId: company, role: "Lender", remainingBalance: 70, status: "Paid Off"),
+            Loan(userId: owner, companyId: company, role: "Bank Loan", remainingBalance: 100)
+        ]
+        let report = DuoBriefingBalances(institutions: [bank], cards: [], loans: loans)
+        XCTAssertEqual(report.receivables, ["EUR": 300, "USD": 50])
+        XCTAssertEqual(report.borrowed, ["CAD": 200, "USD": 100])
+        XCTAssertEqual(report.owed(), report.borrowed)
+        XCTAssertNil(report.loanLines.first?.paid)
     }
 
     func testDuoDebtResolvesCardAndLoanAliasesAndSeparatesCurrencies() {

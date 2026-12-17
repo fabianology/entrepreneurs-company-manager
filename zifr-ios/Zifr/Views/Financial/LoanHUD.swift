@@ -33,24 +33,8 @@ struct LoanHUD: View {
                                 text: $draft.name
                             )
 
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("ROLE")
-                                    .font(.system(size: 12, weight: .regular))
-                                    .foregroundStyle(Color.white.opacity(0.45))
-                                Picker("", selection: $draft.role) {
-                                    ForEach(Loan.roles, id: \.self) { t in
-                                        Text(t).tag(t)
-                                    }
-                                }
-                                .labelsHidden()
-                                .padding(.leading, 6)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .frame(height: 44)
-                                .background(Color(hex: "#2C2C2E"))
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.06), lineWidth: 1))
-                                .contentShape(RoundedRectangle(cornerRadius: 12))
-                            }
+                            LoanDirectionToggle(loan: $draft)
+                            LoanDirectionNote(lending: draft.isLender)
 
                             HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 4) {

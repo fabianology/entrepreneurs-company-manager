@@ -2831,7 +2831,7 @@ struct CompanyDetailView: View {
 
         case .financial:
             let creditCards = cards.filter { $0.type == "Credit" }
-            let totalDebt = loans.filter { $0.isLender }.reduce(0.0) { $0 + $1.remainingBalance } + creditCards.reduce(0.0) { $0 + $1.balance }
+            let totalDebt = loans.filter { $0.countsAsDebt }.reduce(0.0) { $0 + $1.remainingBalance } + creditCards.reduce(0.0) { $0 + $1.balance }
             let totalCredit = creditCards.reduce(0.0) { $0 + $1.limit }
 
             HStack(spacing: 8) {

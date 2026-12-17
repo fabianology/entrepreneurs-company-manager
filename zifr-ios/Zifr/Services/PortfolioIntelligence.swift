@@ -189,7 +189,8 @@ enum PortfolioObligationEngine {
                 sourceType: .loan, sourceId: loan.id, companyId: loan.companyId,
                 kind: "loan_payment", dueAt: loan.nextPaymentAt,
                 title: "\(loan.name) payment is approaching",
-                summary: "Review the payment amount and funding source.", maximumDays: 14
+                summary: loan.isLender ? "Check whether the borrower has paid."
+                    : "Review the payment amount and funding source.", maximumDays: 14
             )
             append(
                 sourceType: .loan, sourceId: loan.id, companyId: loan.companyId,

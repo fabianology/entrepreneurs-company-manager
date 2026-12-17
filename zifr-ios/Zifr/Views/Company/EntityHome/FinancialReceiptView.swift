@@ -30,7 +30,7 @@ struct FinancialReceiptView: View {
     private var credit: FinancialCreditMetrics { FinancialCreditMetrics(cards: cards) }
     
     private var totalDebt: Double {
-        loans.filter { $0.isLender }.reduce(0) { $0 + $1.remainingBalance }
+        loans.filter { $0.countsAsDebt }.reduce(0) { $0 + $1.remainingBalance }
         + credit.balances
     }
     
@@ -112,7 +112,7 @@ struct FinancialReceiptView: View {
         ForEach(institutions) { inst in institutionItem(inst: inst) }
         let relationships = institutionRelationships
         let orphanedCards = cards.filter { relationships.banks(for: .card, id: $0.id).isEmpty }
-        let orphanedLoans = loans.filter { $0.isLender && relationships.banks(for: .loan, id: $0.id).isEmpty }
+        let orphanedLoans = loans.filter { $0.countsAsDebt && relationships.banks(for: .loan, id: $0.id).isEmpty }
         if !orphanedCards.isEmpty || !orphanedLoans.isEmpty {
             otherAccountsItem(cards: orphanedCards, loans: orphanedLoans)
         }
@@ -154,7 +154,7 @@ struct FinancialReceiptView: View {
 
                     let relationships = institutionRelationships
                     let orphanedCards = cards.filter { relationships.banks(for: .card, id: $0.id).isEmpty }
-                    let orphanedLoans = loans.filter { $0.isLender && relationships.banks(for: .loan, id: $0.id).isEmpty }
+                    let orphanedLoans = loans.filter { $0.countsAsDebt && relationships.banks(for: .loan, id: $0.id).isEmpty }
 
                     if !orphanedCards.isEmpty || !orphanedLoans.isEmpty {
                         otherAccountsItem(cards: orphanedCards, loans: orphanedLoans)
@@ -209,7 +209,7 @@ struct FinancialReceiptView: View {
     private func institutionItem(inst: Institution) -> some View {
         let relationships = institutionRelationships
         let instCards = cards.filter { relationships.banks(for: .card, id: $0.id).contains(inst.id) }
-        let instLoans = loans.filter { $0.isLender && relationships.banks(for: .loan, id: $0.id).contains(inst.id) }
+        let instLoans = loans.filter { $0.countsAsDebt && relationships.banks(for: .loan, id: $0.id).contains(inst.id) }
         
         let instDebt = instLoans.reduce(0) { $0 + $1.remainingBalance } + instCards.reduce(0) { $0 + $1.balance }
         let instCredit = instCards.reduce(0) { $0 + $1.limit }

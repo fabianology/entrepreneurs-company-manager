@@ -39,7 +39,7 @@ struct PhoneStandaloneLoanPage: View {
             VStack(spacing: PhoneBentoSpacing.label) {
                 Text(loan.name.isEmpty ? "Loan" : loan.name)
                     .font(PhoneBentoStyle.detailTitle).accessibilityAddTraits(.isHeader)
-                let party = [loan.borrower, loan.lender].compactMap { $0 }.first { !$0.isEmpty }
+                let party = loan.counterparty
                 if let party { Text(party).font(.subheadline).foregroundStyle(.secondary) }
             }
             .multilineTextAlignment(.center)
@@ -64,7 +64,7 @@ struct PhoneStandaloneLoanPage: View {
     private var balance: some View {
         panel {
             VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
-                caption("Remaining balance")
+                caption(loan.isLender ? "Owed to you" : "Remaining balance")
                 Text(loan.remainingBalance.currencyString)
                     .font(PhoneBentoStyle.primaryAmount).monospacedDigit()
                     .lineLimit(1).minimumScaleFactor(0.65)

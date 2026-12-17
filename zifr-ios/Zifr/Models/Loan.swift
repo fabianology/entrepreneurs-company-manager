@@ -264,15 +264,37 @@ struct Loan: Identifiable, Codable, Hashable {
         }
     }
 
-    var isBorrower: Bool {
-        role == "Borrower" || role == "I'm Lending"
-    }
-    
-    var isLender: Bool {
-        role == "Lender" || role == "Bank Loan"
+    // Role describes the owner of the loan record. Older records use action labels.
+    private var roleKey: String { role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+
+    var isBorrower: Bool { ["", "borrower", "bank loan"].contains(roleKey) }
+    var isLender: Bool { ["lender", "i'm lending", "i’m lending"].contains(roleKey) }
+
+    var hasOutstandingBalance: Bool {
+        remainingBalance > 0 && paidOffDate == nil
+            && status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "paid off"
     }
 
-    static let roles = ["Lender", "Borrower"]
+    var countsAsDebt: Bool { isBorrower && hasOutstandingBalance }
+
+    var counterparty: String? {
+        let name = isLender ? borrower : lender
+        return name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? name : nil
+    }
+
+    mutating func setLending(_ lending: Bool) {
+        guard lending != isLender else { return }
+        // A single counterparty follows the switch. Preserve explicit names on both sides.
+        if lending, borrower == nil, let name = counterparty {
+            borrower = name
+            lender = nil
+        } else if !lending, (lender ?? "").isEmpty, let name = counterparty {
+            lender = name
+            borrower = nil
+        }
+        role = lending ? "Lender" : "Borrower"
+    }
+
     static let statuses = ["Active", "Paid Off", "Default"]
     static let frequencies = ["Weekly", "Monthly", "Yearly", "N/A"]
     static let interestTypes = ["Percentage", "Fixed"]

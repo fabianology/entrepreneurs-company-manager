@@ -234,6 +234,6 @@ struct InstitutionRelationships {
                                 explicitBankIDs: explicit, banks: banks)
         }
         for card in cards { associations["card:\(card.id.uuidString)"] = resolve(.card, card.id, card.companyId, card.institutionName, card.plaidAccountId) }
-        for loan in loans { associations["loan:\(loan.id.uuidString)"] = resolve(.loan, loan.id, loan.companyId, loan.lender, loan.plaidAccountId) }
+        for loan in loans { associations["loan:\(loan.id.uuidString)"] = resolve(.loan, loan.id, loan.companyId, loan.counterparty, loan.plaidAccountId) }
     }
 }

@@ -491,7 +491,7 @@ private struct ExecutiveBriefingReceipt: View {
 
     private var totalDebt: Double {
         activeCreditCards.reduce(0) { $0 + max(0, $1.balance) }
-            + snapshot.loans.filter { $0.isLender && ExecutiveBriefingSnapshot.isActive($0.status) }
+            + snapshot.loans.filter { $0.countsAsDebt }
                 .reduce(0) { $0 + max(0, $1.remainingBalance) }
     }
 
@@ -3099,7 +3099,7 @@ private struct DuoDebtBreakdown: View {
             ForEach(categories, id: \.self) { category in
                 let debts = groups[category] ?? []
                 HStack {
-                    Label(category.rawValue, systemImage: icon(category))
+                    Label(category == .loans ? "Borrowed" : category.rawValue, systemImage: icon(category))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white, Color.miloomGold)
                     Spacer()
@@ -3332,8 +3332,8 @@ struct DuoBriefingAccounts: View {
             values = balances.owed(.cards)
             caption = "Credit card debt"
         case .loans:
-            values = balances.owed(.loans).merging(balances.owed(.creditLines), uniquingKeysWith: +)
-            caption = "Borrowed balance"
+            values = balances.borrowed
+            caption = "Borrowed"
         case .debt:
             values = balances.owed()
             caption = BriefingFormat.count(balances.debts.count, "balance")
@@ -3345,19 +3345,25 @@ struct DuoBriefingAccounts: View {
                         Circle().fill(kind.color).frame(width: 9, height: 9)
                     }
                     Text(section.rawValue).font(.subheadline.weight(.medium))
+                    if section == .loans {
+                        Spacer()
+                        Image(systemName: "chevron.forward").font(.caption.bold())
+                            .foregroundStyle(PhoneBentoStyle.secondaryInk).accessibilityHidden(true)
+                    }
                 }
-                if values.isEmpty {
-                    Text(section.isAsset ? "—" : "$0").font(.title2.bold())
+                if section == .loans {
+                    let layout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                        : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+                    layout {
+                        figures(values, caption: caption, section: section)
+                        Divider().overlay(Color.white.opacity(0.13))
+                        figures(balances.receivables, caption: "Owed to you", section: section)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    figures(values, caption: caption, section: section)
                 }
-                ForEach(values.keys.sorted(), id: \.self) { code in
-                    let value = values[code, default: 0]
-                    Text(code == "USD" ? value.formatted(.currency(code: code).precision(.fractionLength(0...2)))
-                         : BriefingFormat.money(value, code))
-                        .font(.title2.bold()).monospacedDigit().minimumScaleFactor(0.65)
-                        .lineLimit(code == "USD" ? 1 : 2)
-                        .foregroundStyle(selection == section ? .white : PhoneBentoStyle.inactiveReportAmount)
-                }
-                Text(caption).font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
             }
             .padding(PhoneBentoSpacing.tileInset)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -3368,6 +3374,26 @@ struct DuoBriefingAccounts: View {
         .accessibilityIdentifier("duo.briefing.filter.\(section.rawValue)")
     }
 
+    private func figures(_ values: [String: Double], caption: String, section: Records) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if values.isEmpty {
+                Text(section.isAsset ? "—" : "$0").font(.title2.bold())
+            }
+            ForEach(values.keys.sorted(), id: \.self) { code in
+                Text(amount(values[code, default: 0], code))
+                    .font(.title2.bold()).monospacedDigit().minimumScaleFactor(0.65)
+                    .lineLimit(code == "USD" ? 1 : 2)
+                    .foregroundStyle(selection == section ? .white : PhoneBentoStyle.inactiveReportAmount)
+            }
+            Text(caption).font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func amount(_ value: Double, _ code: String) -> String {
+        code == "USD" ? value.formatted(.currency(code: code).precision(.fractionLength(0...2)))
+            : BriefingFormat.money(value, code)
+    }
+
     @ViewBuilder private var tiles: some View {
         let sections = Records.allCases.filter { section in
             guard section.isAsset == selection.isAsset else { return false }
@@ -3376,21 +3402,27 @@ struct DuoBriefingAccounts: View {
         }
         if typeSize.isAccessibilitySize {
             VStack(spacing: 8) { ForEach(sections, id: \.self) { tile($0) } }
+        } else if !selection.isAsset {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 8) { tile(.debt); tile(.cards) }.frame(maxWidth: .infinity)
+                    tile(.loans)
+                }.frame(minWidth: 570)
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) { tile(.debt); tile(.cards) }
+                    tile(.loans)
+                }
+            }.fixedSize(horizontal: false, vertical: true)
         } else {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { ForEach(sections, id: \.self) { tile($0) } }
-                    .frame(minWidth: selection.isAsset ? CGFloat(sections.count) * 160 : 500)
+                    .frame(minWidth: CGFloat(sections.count) * 160)
                     .fixedSize(horizontal: false, vertical: true)
                 VStack(spacing: 8) {
-                    if selection.isAsset {
-                        let fullWidthTotal = !sections.count.isMultiple(of: 2)
-                        if fullWidthTotal { tile(.accounts) }
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
-                            ForEach(sections.dropFirst(fullWidthTotal ? 1 : 0), id: \.self) { tile($0) }
-                        }
-                    } else {
-                        tile(.debt)
-                        HStack(spacing: 8) { tile(.cards); tile(.loans) }
+                    let fullWidthTotal = !sections.count.isMultiple(of: 2)
+                    if fullWidthTotal { tile(.accounts) }
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
+                        ForEach(sections.dropFirst(fullWidthTotal ? 1 : 0), id: \.self) { tile($0) }
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -3414,6 +3446,8 @@ struct DuoBriefingAccounts: View {
             switch selection {
             case .debt:
                 DuoDebtBreakdown(balances: balances, onOpen: onOpen)
+                loanGroup(balances.loanLines.filter { $0.loan.isLender && $0.balance > 0 },
+                          title: "Owed to you", compact: true)
             case .accounts, .cash, .savings, .retirement, .investments, .other:
                 let institutions = snapshot.institutions.filter {
                     !rows($0, section: selection).isEmpty || (selection == .accounts && $0.accounts.isEmpty)
@@ -3440,26 +3474,98 @@ struct DuoBriefingAccounts: View {
                 }
                 importedSections(.cards)
             case .loans:
-                if snapshot.loans.isEmpty && balances.bankRows[.loans] == nil { empty("No loans") }
-                if !snapshot.loans.isEmpty {
-                    Text("Remaining balances · \(snapshot.loans.count)").phoneSectionHeading()
-                    DuoBriefingList {
-                        ForEach(snapshot.loans) { loan in
-                            if loan.id != snapshot.loans.first?.id { Divider() }
-                            DuoBriefingRow(
-                                title: loan.name.isEmpty ? "Loan" : loan.name,
-                                detail: [loan.lender, loan.role, loan.status].compactMap { $0 }
-                                    .filter { !$0.isEmpty }.joined(separator: " · "),
-                                amount: storedBalance(loan.remainingBalance, kind: .loan, id: loan.id)
-                            ) { onOpen(.loan, loan.id) }
-                        }
-                    }
-                }
+                let active = balances.loanLines.filter { $0.balance > 0 }
+                if balances.loanLines.isEmpty && balances.bankRows[.loans] == nil { empty("No loans") }
+                loanGroup(active.filter { $0.loan.isBorrower }, title: "Borrowed")
+                loanGroup(active.filter { $0.loan.isLender }, title: "Owed to you")
+                loanGroup(balances.loanLines.filter { $0.balance == 0 || (!$0.loan.isLender && !$0.loan.isBorrower) },
+                          title: "Other loan records", compact: true)
                 importedSections(.loans)
             }
             if !selection.isAsset && balances.assumesUSD { currencyNote }
         }
         .accessibilityIdentifier("duo.briefing.accounts")
+    }
+
+    @ViewBuilder
+    private func loanGroup(_ lines: [DuoBriefingBalances.LoanLine], title: String, compact: Bool = false) -> some View {
+        let groups = Dictionary(grouping: lines, by: \.currency)
+        ForEach(groups.keys.sorted(), id: \.self) { code in
+            let rows = groups[code] ?? []
+            let total = rows.reduce(0) { $0 + $1.balance }
+            HStack {
+                Label(title, systemImage: rows.first?.loan.isLender == true ? "arrow.down.left.circle" : "banknote")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(.white, Color.miloomGold)
+                Spacer()
+                if total > 0 { Text(amount(total, code)).font(.subheadline.bold()).monospacedDigit() }
+            }
+            .accessibilityAddTraits(.isHeader)
+            .padding(.horizontal, PhoneBentoSpacing.panelInset)
+            DuoBriefingList {
+                ForEach(rows) { line in
+                    if line.id != rows.first?.id { Divider() }
+                    loanRow(line, compact: compact)
+                }
+            }
+        }
+    }
+
+    private func loanRow(_ line: DuoBriefingBalances.LoanLine, compact: Bool) -> some View {
+        let loan = line.loan
+        let lending = loan.isLender
+        let party = loan.counterparty.map { (lending ? "Borrower · " : "Lender · ") + $0 }
+        let status = loan.countsAsDebt ? "Included in debt" : "Excluded from debt"
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return Button { onOpen(.loan, loan.id) } label: {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    Image(systemName: lending ? "person.crop.circle" : "banknote")
+                        .font(.headline).foregroundStyle(Color.miloomGold)
+                        .frame(width: 36, height: 36)
+                        .background(PhoneBentoStyle.inactiveReportTile, in: RoundedRectangle(cornerRadius: 9))
+                        .accessibilityHidden(true)
+                    layout {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(loan.name.isEmpty ? "Loan" : loan.name).font(PhoneBentoStyle.rowTitle)
+                            let info = [party, loan.status == "Active" ? nil : loan.status, compact ? status : nil]
+                            Text(info.compactMap { $0 }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        if compact {
+                            Text(amount(line.balance, line.currency)).font(.headline.bold()).monospacedDigit()
+                        } else {
+                            Text(status).font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                        }
+                    }
+                    Image(systemName: "chevron.forward").font(.caption.bold())
+                        .foregroundStyle(PhoneBentoStyle.secondaryInk).accessibilityHidden(true)
+                }
+                if !compact {
+                    Divider()
+                    layout {
+                        loanMetric("Original loan", loan.principalAmount > 0 ? loan.principalAmount : nil, line.currency)
+                        loanMetric(lending ? "Received" : "Paid", line.paid, line.currency)
+                        loanMetric("Remaining balance", line.balance, line.currency)
+                    }
+                    if loan.principalAmount > 0 {
+                        ProgressView(value: loan.progressPercent).tint(.zifrGreen)
+                    }
+                }
+            }
+            .padding(.vertical, 10).frame(minHeight: 62).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("duo.briefing.loan.\(loan.id)")
+    }
+
+    private func loanMetric(_ label: String, _ value: Double?, _ currency: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            Text(value.map { amount($0, currency) } ?? "—")
+                .font(.headline).monospacedDigit().minimumScaleFactor(0.65)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func importedSections(_ ledger: DuoBriefingBalances.Ledger) -> some View {
@@ -3531,7 +3637,7 @@ struct DuoBriefingAccounts: View {
     }
 
     private var currencyNote: some View {
-        Text("Debt balances without a linked currency are shown in USD.")
+        Text("Balances without a linked currency are shown in USD.")
             .font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
             .padding(.horizontal, PhoneBentoSpacing.panelInset)
     }

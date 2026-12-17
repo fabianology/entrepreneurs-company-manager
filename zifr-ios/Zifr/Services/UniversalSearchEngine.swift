@@ -635,7 +635,7 @@ struct UniversalSearchIndex: Sendable {
             var r = make(.loan, loan.id, cid, loan.name, "\(loan.role) · \(loan.status)", "\(loan.lender ?? "") \(loan.notes ?? "")")
             r.date = loan.nextPaymentAt; r.dueDate = loan.nextPaymentAt
             r.amount = SearchText.decimal(loan.remainingBalance)
-            r.balanceCategory = loan.role.lowercased() == "lender" ? .receivable : .loan
+            r.balanceCategory = loan.isLender ? .receivable : .loan
             r.balanceAliases = ["loan:\(loan.id.uuidString)"]
             if let plaid = loan.plaidAccountId, !plaid.isEmpty { r.balanceAliases.insert("plaid:\(plaid)") }
             r.financialFacts = ["currentBalance": SearchText.number(loan.remainingBalance), "principalAmount": SearchText.number(loan.principalAmount),
@@ -645,7 +645,7 @@ struct UniversalSearchIndex: Sendable {
                 "nextPayment": SearchText.day(loan.nextPaymentAt), "maturityDate": SearchText.day(loan.maturityDate),
                 "currencyBasis": "USD app default; loan has no currency field"]
             r.safeDetails = ["notes": redactor.clean(loan.notes ?? ""), "lender": redactor.clean(loan.lender ?? ""), "term": redactor.clean(loan.term), "startDate": SearchText.day(loan.startDate), "paidOffDate": SearchText.day(loan.paidOffDate)]
-            r.savedBankName = loan.lender.map(redactor.clean)
+            r.savedBankName = loan.counterparty.map(redactor.clean)
             records.append(r)
             for payment in loan.payments ?? [] {
                 var p = make(.payment, payment.id, cid, "\(loan.name) payment", "\(payment.date.formatted(date: .abbreviated, time: .omitted)) · \(payment.amount.formatted(.number.precision(.fractionLength(2))))", payment.source ?? "")

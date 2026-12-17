@@ -441,6 +441,12 @@ private struct DuoSplitPaneReader: UIViewRepresentable {
             // Optional synthetic report QA data, inside MILOOM_LAYOUT_PREVIEW only.
             // Normal app entry points never read this argument or these fixtures.
             if ProcessInfo.processInfo.arguments.contains("-duoReportFixtures") {
+                state.loans = [
+                    Loan(userId: owner, companyId: home.id, lender: "Summit Bank", name: "Equipment loan",
+                         principalAmount: 10_000, remainingBalance: 8_000),
+                    Loan(userId: owner, companyId: home.id, role: "Lender", borrower: "Atlas Studio",
+                         name: "Bridge loan", principalAmount: 12_500, remainingBalance: 12_500)
+                ]
                 state.subscriptions += [
                     Subscription(userId: owner, companyId: studio.id, name: "Sample Cloud Workspace",
                         cost: 24, paymentMethod: "Studio Card", paymentMethodId: state.cards[0].id,

@@ -865,9 +865,10 @@ enum OwnerHealthEngine {
             recurringSuggestions: []
         )
 
-        let loanObligations = categoryObligations(in: .loan)
+        let receivableIDs = Set(loans.filter(\.isLender).map(\.id))
+        let loanObligations = categoryObligations(in: .loan).filter { !receivableIDs.contains($0.sourceId) }
         let activeLoans = loans.filter {
-            $0.status.caseInsensitiveCompare("Active") == .orderedSame && $0.remainingBalance > 0
+            $0.status.caseInsensitiveCompare("Active") == .orderedSame && $0.countsAsDebt
         }
         let overdueLoans = activeLoans.filter { loan in
             (loan.nextPaymentAt.map { $0 < now } ?? false)
@@ -879,7 +880,7 @@ enum OwnerHealthEngine {
         let loanIssues = visibleIssues(loans.compactMap { loan in
             var fields: [String] = []
             if !nonempty(loan.name) { fields.append("Name") }
-            if loan.role.caseInsensitiveCompare("Borrower") == .orderedSame && !nonempty(loan.lender) { fields.append("Lender") }
+            if !nonempty(loan.counterparty) { fields.append(loan.isLender ? "Borrower" : "Lender") }
             if loan.principalAmount <= 0 { fields.append("Principal amount") }
             if loan.status.caseInsensitiveCompare("Active") == .orderedSame && loan.monthlyPayment <= 0 { fields.append("Monthly payment") }
             if loan.status.caseInsensitiveCompare("Active") == .orderedSame && loan.nextPaymentAt == nil { fields.append("Next payment date") }
@@ -907,7 +908,7 @@ enum OwnerHealthEngine {
         } else if !loanObligations.isEmpty {
             loanSummaryText = "Loan activity needs review."
         } else if activeLoans.isEmpty {
-            loanSummaryText = loans.isEmpty ? "No loans added." : "No active loan balances."
+            loanSummaryText = loans.isEmpty ? "No loans added." : "No active borrowed balances."
         } else {
             loanSummaryText = "No recorded loan payments are overdue."
         }

@@ -753,7 +753,7 @@ final class AppViewModel {
     }
 
     func totalDebt(for company: Company, loans: [Loan], cards: [FinancialCard]) -> Double {
-        let loanDebt = loans.filter { $0.companyId == company.id }.reduce(0) { $0 + $1.remainingBalance }
+        let loanDebt = loans.filter { $0.companyId == company.id && $0.countsAsDebt }.reduce(0) { $0 + $1.remainingBalance }
         let cardDebt = cards.filter { $0.companyId == company.id && $0.type == "Credit" }.reduce(0) { $0 + $1.balance }
         return loanDebt + cardDebt
     }
@@ -793,6 +793,9 @@ final class AppViewModel {
             let coLoans = appState.loans.filter { $0.companyId == company.id }
             if !coLoans.isEmpty {
                 let loansString = coLoans.map { loan in
+                    if loan.isLender {
+                        return "\(loan.name)(owed to owner, balance: $\(loan.remainingBalance))"
+                    }
                     let lender = loan.lender ?? "none"
                     return "\(loan.name)(lender: \(lender), balance: $\(loan.remainingBalance), monthly payment: $\(loan.monthlyPayment))"
                 }.joined(separator: ", ")

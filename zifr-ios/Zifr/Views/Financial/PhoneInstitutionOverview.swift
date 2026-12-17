@@ -64,7 +64,7 @@ struct PhoneInstitutionOverview<CardStack: View>: View {
             DebtLine(id: "account-\(account.id)", name: account.name.cleanAccountName, subtitle: subtitle(account.type, account.last4),
                      amount: CurrencyAmount(currency: DuoGlassReportStyle.currency(account.currency), value: account.balance))
         }
-        let loanLines = loans.filter { $0.isLender && $0.status != "Paid Off" }.map { loan in
+        let loanLines = loans.filter { $0.countsAsDebt }.map { loan in
             DebtLine(id: "loan-\(loan.id)", name: loan.name, subtitle: "Loan",
                      amount: CurrencyAmount(currency: "USD", value: loan.remainingBalance))
         }

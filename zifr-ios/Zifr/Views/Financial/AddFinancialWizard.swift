@@ -329,8 +329,12 @@ struct AddFinancialWizard: View {
             institutionName: institution.name.isEmpty ? "New Institution" : institution.name,
             onSave: {
                 if let idx = index {
+                    if loans[idx].principalAmount != loanDraft.principalAmount {
+                        loanDraft.recalculateBalance()
+                    }
                     loans[idx] = loanDraft
                 } else {
+                    loanDraft.recalculateBalance()
                     loans.append(loanDraft)
                 }
                 close()
@@ -458,7 +462,11 @@ struct AddFinancialWizard: View {
 
         var finalLoans = loans
         for i in 0..<finalLoans.count {
-            finalLoans[i].lender = instToSave.name
+            if finalLoans[i].isLender {
+                if finalLoans[i].borrower == nil { finalLoans[i].borrower = instToSave.name }
+            } else {
+                finalLoans[i].lender = instToSave.name
+            }
             finalLoans[i].companyId = instToSave.companyId
             finalLoans[i].userId = instToSave.userId
         }
@@ -921,7 +929,7 @@ struct AddFinancialWizard: View {
                     newLoan.userId = institution.userId
                     newLoan.companyId = institution.companyId
                     newLoan.name = pa.liability_details?.loan_name ?? pa.name
-                    newLoan.lender = instName
+                    if !newLoan.isLender { newLoan.lender = instName }
                     newLoan.plaidAccountId = pa.account_id
                     if let principal = pa.liability_details?.origination_principal_amount {
                         newLoan.principalAmount = principal

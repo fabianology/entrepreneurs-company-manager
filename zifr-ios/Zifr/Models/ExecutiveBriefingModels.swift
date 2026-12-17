@@ -1098,6 +1098,30 @@ struct DuoBriefingBalances: Sendable {
         var status = ""
     }
 
+    struct LoanLine: Identifiable, Sendable {
+        let loan: Loan
+        let currency: String
+        var id: UUID { loan.id }
+        var balance: Double { loan.hasOutstandingBalance ? loan.remainingBalance : 0 }
+        var paid: Double? {
+            // Prefer recorded payments. Only infer principal reduction for manual loans.
+            if loan.payments?.isEmpty == false { return loan.totalPayments }
+            guard (loan.plaidAccountId ?? "").isEmpty, loan.principalAmount > 0 else { return nil }
+            let original = loan.principalAmount + (loan.interestType == "Fixed" ? loan.interestRate : 0)
+            return original >= balance ? original - balance : nil
+        }
+    }
+
+    private(set) var loanLines: [LoanLine] = []
+    var borrowed: [String: Double] { owed(.loans).merging(owed(.creditLines), uniquingKeysWith: +) }
+    var receivables: [String: Double] {
+        loanLines.reduce(into: [:]) { sums, line in
+            if line.loan.isLender && line.balance > 0 {
+                sums[line.currency, default: 0] += line.balance
+            }
+        }
+    }
+
     enum Ledger { case accounts, cards, loans }
     private(set) var bankRows: [Ledger: [UUID: [InstitutionAccount]]] = [:]
     private(set) var debts: [Debt] = []
@@ -1194,11 +1218,10 @@ struct DuoBriefingBalances: Sendable {
         for loan in loans {
             let source = plaid(loan.plaidAccountId)
             if let source, !seen.insert(source).inserted { continue }
-            // Current records use Borrower. Bank Loan is its legacy equivalent.
-            guard ["borrower", "bank loan"].contains(key(loan.role)), loan.remainingBalance > 0,
-                  key(loan.status) != "paid off", loan.paidOffDate == nil else { continue }
             let account = source.flatMap { byPlaid[$0]?.first }
-            if account == nil { assumesUSD = true }
+            loanLines.append(LoanLine(loan: loan, currency: code(account)))
+            if account == nil && loan.hasOutstandingBalance { assumesUSD = true }
+            guard loan.countsAsDebt else { continue }
             let lender = bank(.loan, loan.id)
             debts.append(Debt(id: "loan-\(loan.id)", category: .loans, kind: .loan, resourceID: loan.id,
                               name: loan.name.isEmpty ? "Loan" : loan.name,

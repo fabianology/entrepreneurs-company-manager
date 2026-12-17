@@ -19,6 +19,7 @@ struct EditLoanSheet: View {
     
     @State private var showPhoneTerms = false
     @State private var showPhoneBreakdown = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var borrowerText = ""
     private var usesPhoneEditor: Bool { layout.usesV3Appearance }
 
@@ -39,7 +40,7 @@ struct EditLoanSheet: View {
     
     private var isConnectedToInstitution: Bool {
         if isInstitutionContext { return true }
-        guard let lender = loan.lender?.trimmingCharacters(in: .whitespaces).lowercased(), !lender.isEmpty else { return false }
+        guard let lender = loan.counterparty?.trimmingCharacters(in: .whitespaces).lowercased(), !lender.isEmpty else { return false }
         return institutions.contains { ($0.name ?? "").trimmingCharacters(in: .whitespaces).lowercased() == lender }
     }
     
@@ -99,9 +100,6 @@ struct EditLoanSheet: View {
             .onAppear {
                 if usesPhoneEditor && snapshot != nil { return }
                 borrowerText = loan.borrower ?? ""
-                if loan.role.isEmpty || loan.role == "Bank Loan" || loan.role == "I'm Lending" || loan.role == "Lender" {
-                    loan.role = "Borrower"
-                }
                 if (isNew && loan.remainingBalance == 0 && loan.principalAmount > 0) || (loan.remainingBalance == 0 && !(loan.payments ?? []).isEmpty) {
                     loan.recalculateBalance()
                 }
@@ -297,19 +295,7 @@ struct EditLoanSheet: View {
                                 .accessibilityLabel("Loan amount")
                         }
                     }
-                    PhoneReviewField("Lender") {
-                        TextField("e.g. Chase", text: Binding(get: { loan.lender ?? "" }, set: { loan.lender = $0 }))
-                            .accessibilityLabel("Lender")
-                    }
-                    PhoneReviewField("Borrower") {
-                        TextField("e.g. Acme Corp", text: $borrowerText)
-                            .onChange(of: borrowerText) { _, name in
-                                if (loan.borrower ?? "") != name.trimmingCharacters(in: .whitespacesAndNewlines) {
-                                    loan.borrower = name
-                                }
-                            }
-                            .accessibilityLabel("Borrower")
-                    }
+                    phoneLoanParties
                 }
                 VStack(alignment: .leading, spacing: PhoneBentoSpacing.item) {
                     DisclosureGroup("Loan terms & notes", isExpanded: $showPhoneTerms) {
@@ -363,6 +349,50 @@ struct EditLoanSheet: View {
                 }
                 .disabled(isSaving || isViewer)
             }
+        }
+    }
+
+    private var phoneLoanParties: some View {
+        Group {
+            VStack(alignment: .leading, spacing: PhoneBentoSpacing.label) {
+                HStack {
+                    Text("Lender").font(.footnote).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    Spacer()
+                    LoanDirectionToggle(loan: $loan) { borrowerText = loan.borrower ?? "" }
+                        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+                }
+                PhoneReviewField {
+                    if loan.isLender && (loan.lender ?? "").isEmpty {
+                        ownerLabel
+                    } else {
+                        TextField("Lender name", text: Binding(
+                            get: { loan.lender ?? "" }, set: { loan.lender = $0 }
+                        )).accessibilityLabel("Lender")
+                    }
+                }
+            }
+            PhoneReviewField("Borrower") {
+                if !loan.isLender && borrowerText.isEmpty {
+                    ownerLabel
+                } else {
+                    TextField("Borrower name", text: Binding(
+                        get: { borrowerText },
+                        set: { name in
+                            borrowerText = name
+                            loan.borrower = name
+                        }
+                    )).accessibilityLabel("Borrower")
+                }
+            }
+            LoanDirectionNote(lending: loan.isLender)
+        }
+    }
+
+    private var ownerLabel: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "person.crop.circle.fill").foregroundStyle(Color.miloomGold)
+                .accessibilityHidden(true)
+            Text("You")
         }
     }
 
@@ -426,7 +456,7 @@ struct EditLoanSheet: View {
 
     private var phoneSummary: some View {
         PhoneReviewPanel(title: Text("Loan summary")) {
-            Text("Remaining balance").font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
+            Text(loan.isLender ? "Owed to you" : "You owe").font(.subheadline).foregroundStyle(PhoneBentoStyle.secondaryInk)
             Text(loan.remainingBalance.currencyString).font(.largeTitle.weight(.semibold)).monospacedDigit()
             ProgressView(value: loan.progressPercent).tint(.miloomGold)
             HStack {
@@ -698,11 +728,9 @@ struct EditLoanSheet: View {
                             .foregroundStyle(.white)
                             .lineLimit(1)
                         
-                        // Counterparty (Borrower)
-                        let borrowerName = (loan.borrower ?? "").isEmpty ? (loan.lender ?? "") : (loan.borrower ?? "")
-                        let counterparty = borrowerName.isEmpty ? "—" : borrowerName
+                        let counterparty = loan.counterparty ?? "—"
                         HStack(spacing: 4) {
-                            Text("BORROWER")
+                            Text(loan.isLender ? "BORROWER" : "LENDER")
                                 .zifrLabel()
                                 .foregroundStyle(Color(hex: "#C1AA78"))
                             
@@ -933,6 +961,7 @@ struct EditLoanSheet: View {
     private func loanPrincipalSection() -> some View {
         ZifrSheetCard(title: "LOAN DETAILS", icon: "doc.text") {
             VStack(spacing: 14) {
+                LoanDirectionToggle(loan: $loan)
                 // Row 1: BORROWER & LENDER
                 HStack(spacing: 12) {
                     ZifrField(
@@ -947,6 +976,8 @@ struct EditLoanSheet: View {
                     )
                 }
                 
+                LoanDirectionNote(lending: loan.isLender)
+
                 // Row 2: LOAN AMOUNT & LOAN NAME
                 HStack(spacing: 12) {
                     moneyField(label: "LOAN AMOUNT", value: $loan.principalAmount)
@@ -1078,5 +1109,38 @@ struct EditLoanSheet: View {
         loan.termYears = y
         loan.termMonths = m
         DispatchQueue.main.async { isAutoUpdating = false }
+    }
+}
+
+struct LoanDirectionToggle: View {
+    @Binding var loan: Loan
+    var onChange: () -> Void = {}
+
+    var body: some View {
+        Toggle("I am the lender", isOn: Binding(
+            get: { loan.isLender },
+            set: { lending in
+                loan.setLending(lending)
+                onChange()
+            }
+        ))
+        .font(.subheadline.weight(.medium))
+        .tint(Color.zifrBG)
+        .frame(minHeight: 44)
+        .accessibilityIdentifier("loan.isLender")
+    }
+}
+
+struct LoanDirectionNote: View {
+    let lending: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: lending ? "arrow.down.left.circle.fill" : "arrow.up.right.circle.fill")
+                .foregroundStyle(Color.miloomGold).accessibilityHidden(true)
+            Text(lending ? "Owed to you. Excluded from your debt." : "You owe this amount. It counts as debt.")
+                .font(.footnote).foregroundStyle(.white.opacity(0.8))
+                .fixedSize(horizontal: false, vertical: true)
+        }.padding(.top, 4)
     }
 }
