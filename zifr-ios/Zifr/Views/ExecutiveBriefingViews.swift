@@ -1916,32 +1916,39 @@ private struct DuoPositionChart: View {
                     let canSelect = drawRing && amounts[kind, default: 0] > 0
                     let active = selected == kind && canSelect
                     HStack(spacing: 5) {
-                        Circle().fill(kind.color).frame(width: 9, height: 9)
-                            .overlay { if active { Circle().stroke(kind.color, lineWidth: 1).padding(-2) } }
-                        Text(kind.rawValue).font(.subheadline)
-                        Spacer(minLength: 0)
-                        Text(amounts[kind].map(money) ?? "—").font(PhoneBentoStyle.rowTitle)
-                            .monospacedDigit()
-                        Image(systemName: "chevron.forward").font(.caption2.bold())
-                            .foregroundStyle(PhoneBentoStyle.secondaryInk)
-                    }
-                    .lineLimit(1).allowsTightening(true).minimumScaleFactor(0.75)
-                    .frame(minHeight: 44).contentShape(Rectangle())
-                    .gesture(LongPressGesture(minimumDuration: 0.28).exclusively(before: TapGesture())
-                        .onEnded { action in
-                            switch action {
-                            case .first: if canSelect { selected = kind }
-                            case .second: open(kind)
+                        Button { selected = kind } label: {
+                            HStack(spacing: 5) {
+                                Circle().fill(kind.color).frame(width: 9, height: 9)
+                                    .overlay { if active { Circle().stroke(kind.color, lineWidth: 1).padding(-2) } }
+                                Text(kind.rawValue).font(.subheadline)
+                                Spacer(minLength: 0)
                             }
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                        .simultaneousGesture(LongPressGesture(minimumDuration: 0.28).onEnded { _ in
+                            if canSelect { selected = kind }
                         })
-                    .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
-                    .accessibilityAction { open(kind) }
-                    .accessibilityActions {
-                        if canSelect { Button("Select in chart") { selected = kind } }
+                        .disabled(!canSelect)
+                        .accessibilityAddTraits(active ? .isSelected : [])
+                        .accessibilityIdentifier("duo.assets.\(kind.rawValue)")
+                        .accessibilityHint(canSelect ? "Highlights this category in the chart" : "")
+
+                        Button { open(kind) } label: {
+                            HStack(spacing: 5) {
+                                Text(amounts[kind].map(money) ?? "—").font(PhoneBentoStyle.rowTitle)
+                                    .monospacedDigit()
+                                Image(systemName: "chevron.forward").font(.caption2.bold())
+                                    .foregroundStyle(PhoneBentoStyle.secondaryInk)
+                            }
+                            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("\(kind.rawValue), \(money(amounts[kind, default: 0]))")
+                        .accessibilityIdentifier("duo.assets.amount.\(kind.rawValue)")
+                        .accessibilityHint("Opens asset breakdown")
                     }
-                    .accessibilityIdentifier("duo.assets.\(kind.rawValue)")
-                    .accessibilityHint("Show accounts by institution")
+                    .buttonStyle(.plain)
+                    .lineLimit(1).allowsTightening(true).minimumScaleFactor(0.75)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -1976,20 +1983,10 @@ private struct DuoPositionChart: View {
         .frame(width: size, height: size)
         .animation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.14), value: selected)
         .overlay {
-            VStack(spacing: 3) {
-                Text(label).font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
-                Text(value).font(.headline.bold()).monospacedDigit()
-            }
-            .lineLimit(1).minimumScaleFactor(0.55)
-            .frame(width: 89)
-        }
-        .overlay {
             PositionRingTouch { point in
                 if let kind = ring.sector(at: point) { selected = kind }
             } tap: { point in
-                let kind = ring.sector(at: point)
-                if kind == nil && selected != nil { selected = nil }
-                else { open(kind) }
+                selected = ring.sector(at: point)
             }
             .contentShape(Circle())
         }
@@ -1997,7 +1994,8 @@ private struct DuoPositionChart: View {
         .accessibilityIdentifier("duo.assets.donut")
         .accessibilityLabel("Financial position")
         .accessibilityValue("\(label), \(value)")
-        .accessibilityAction { open(selected) }
+        .accessibilityAction { selected = nil }
+        .accessibilityHint("Swipe up or down to highlight a category. Double tap for Total.")
         .accessibilityAdjustableAction { direction in
             let options: [DuoAssetKind?] = [nil] + ring.slices.map(\.id)
             let index = options.firstIndex(of: selected) ?? 0
@@ -2006,6 +2004,23 @@ private struct DuoPositionChart: View {
             case .decrement: selected = options[max(0, index - 1)]
             @unknown default: break
             }
+        }
+        // Keep the amount above the gesture layer so only its own bounds navigate.
+        .overlay {
+            VStack(spacing: 3) {
+                Text(label).font(.caption).foregroundStyle(PhoneBentoStyle.secondaryInk)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+                Button { open(selected) } label: {
+                    Text(value).font(.headline.bold()).monospacedDigit()
+                        .frame(minWidth: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(label), \(value)")
+                .accessibilityIdentifier("duo.assets.centerAmount")
+                .accessibilityHint("Opens asset breakdown")
+            }
+            .lineLimit(1).minimumScaleFactor(0.55)
+            .frame(width: 89)
         }
         .padding(-8)
     }
